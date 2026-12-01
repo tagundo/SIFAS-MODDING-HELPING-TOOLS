@@ -3211,6 +3211,13 @@ _MV_EDITOR_A_TRANSLATIONS = {
     "Rename clip": ("클립 이름 변경", "クリップ名を変更"),
     "Edit value": ("값 편집", "値を編集"),
     "Revert clip": ("클립 되돌리기", "クリップを元に戻す"),
+    "Add event at playhead": ("재생 헤드에 이벤트 추가", "再生ヘッドにイベントを追加"),
+    "Move the playhead earlier to fit this event.": ("이벤트를 넣을 수 있도록 재생 헤드를 앞쪽으로 옮기세요.", "イベントが収まるように再生ヘッドを前に移動してください。"),
+    "Commit to camera": ("카메라에 확정", "カメラに確定"),
+    "This follow camera covers no editable shot or overlaps a shot that cannot be baked.": ("이 따라가기 카메라 구간에 편집할 수 없는 샷이 있거나 편집 가능한 샷이 없습니다.", "この追従カメラの範囲にベイクできないショットがあるか、編集可能なショットがありません。"),
+    "Commit the earlier overlapping follow camera first.": ("먼저 겹치는 앞 순서의 따라가기 카메라를 확정하세요.", "先に重なっている前の追従カメラを確定してください。"),
+    "The follow camera could not be baked. Check that its member is loaded and try again.": ("따라가기 카메라를 구울 수 없습니다. 멤버가 로드됐는지 확인하고 다시 시도하세요.", "追従カメラをベイクできませんでした。メンバーが読み込まれていることを確認して、もう一度お試しください。"),
+    "Use Apply all to apply added or deleted timeline events.": ("타임라인 이벤트의 추가와 삭제를 게임에 반영하려면 전체 적용을 사용하세요.", "追加または削除したタイムラインイベントを反映するには、すべて適用を使用してください。"),
     "Duplicate clip": ("클립 복제", "クリップを複製"),
     "Delete clip": ("클립 삭제", "クリップを削除"),
     "Move performer": ("출연자 위치 변경", "出演者の位置を変更"),
@@ -3669,6 +3676,15 @@ _MV_REGISTER_TRANSLATIONS = {
         "선택한 Unity 파일에 게임용 타임라인 컨테이너가 하나만 있지 않습니다.",
         "選んだUnityファイルにゲーム用タイムラインのコンテナーが1つだけではありません。"),
     "The selected Unity timeline container is empty.": ("선택한 Unity 타임라인 컨테이너가 비어 있습니다.", "選んだUnityタイムラインのコンテナーが空です。"),
+    "The independent camera objects do not match the selected stage template.": (
+        "독립 카메라 클립이 선택한 무대 템플릿과 일치하지 않습니다.",
+        "独立したカメラクリップが選択したステージテンプレートと一致しません。"),
+    "This timeline container cannot preload independent camera clips.": (
+        "이 타임라인 컨테이너는 독립 카메라 클립을 미리 로드할 수 없습니다.",
+        "このタイムラインでは独立したカメラクリップをプリロードできません。"),
+    "The camera copies need a native timeline preload table.": (
+        "카메라 클립을 복제하려면 원본 타임라인의 프리로드 테이블이 필요합니다.",
+        "カメラクリップを複製するには元のタイムラインのプリロードテーブルが必要です。"),
     "The native timeline and its dependencies must match the selected stage template.": (
         "게임용 타임라인과 그 의존 파일이 선택한 기본 무대와 맞아야 합니다.",
         "ゲーム用タイムラインとその依存ファイルは、選んだベースのステージと一致する必要があります。"),

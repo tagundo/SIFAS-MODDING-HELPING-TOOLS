@@ -744,9 +744,12 @@
     if (edited && history.originals.get(event.id)) {
       actions.append(button(t("Revert clip"), () => revertEvent(track, event), { id: "mv-revert-clip" }));
     }
-    if (project.nativeTimeline !== true && track.editable !== false && event.editable !== false) {
-      actions.append(button(t("Duplicate clip"), () => duplicateEvent(track, event), { id: "mv-duplicate-clip" }),
-        button(t("Delete clip"), () => deleteEvent(track, event), { id: "mv-delete-clip" }));
+    if (canChangeEvents(track) && event.editable !== false) {
+      if (project.nativeTimeline !== true) {
+        actions.append(button(t("Duplicate clip"), () => duplicateEvent(track, event), { id: "mv-duplicate-clip" }));
+      }
+      if (eventTemplate(event)) actions.append(addEventButton(track, event));
+      actions.append(button(t("Delete clip"), () => deleteEvent(track, event), { id: "mv-delete-clip" }));
     }
     if (actions.childElementCount) box.append(actions);
   }
@@ -975,37 +978,72 @@
     edit({ label: "Revert clip", changes });
   }
 
-  // Non-native projects only: the exporter refuses new or removed native clips. The copy gets an
-  // id the project never held: a deleted clip keeps its id in editor.originals (an added one as
-  // null), and editor state kept under that id for undo (a camera record) must not pass to it.
-  function duplicateEvent(track, event) {
-    if (project.nativeTimeline === true) return;
+  const NATIVE_EVENT_KINDS = new Set(["camera", "stage", "effects", "props"]);
+  const NATIVE_EVENT_TIMING = new Set(["clipIn", "timeScale", "easeIn", "easeOut", "blendIn", "blendOut",
+    "preExtrapolationMode", "postExtrapolationMode", "preExtrapolationTime", "postExtrapolationTime", "keyframes"]);
+
+  function canChangeEvents(track) {
+    return track.editable !== false && !Tabs.isGroup(track) &&
+      (project.nativeTimeline !== true || NATIVE_EVENT_KINDS.has(track.kind));
+  }
+
+  function eventTemplate(event) {
+    if (project.nativeTimeline !== true) return event;
+    const original = history.originals.get(event.sourceEvent || event.id);
+    const source = original || (!event.sourceEvent ? event : null);
+    return source && typeof source.values?.asset === "string" ? source : null;
+  }
+
+  function addEventButton(track, event) {
+    return button(t("Add event at playhead"), () => duplicateEvent(track, event, time),
+      { class: "mv-add-event", title: t("Add event at playhead") });
+  }
+
+  // Use a fresh id even if the undo history holds a previously deleted clip under that id.
+  function duplicateEvent(track, event, at) {
+    if (ctx.locked() || !canChangeEvents(track) || event.editable === false) return;
+    const native = project.nativeTimeline === true;
+    const source = eventTemplate(event) || (native && event.values?.asset && event.sourceEvent ? event : null);
+    if (!source) return;
+    if (finite(at) && at + source.duration > project.duration + 1e-7) {
+      ctx.report(t("Move the playhead earlier to fit this event."), true);
+      return;
+    }
     const ids = new Set(project.tracks.flatMap((item) => item.events.map((clip) => clip.id)));
     const used = (id) => ids.has(id) || history.originals.get(id) !== undefined;
     let number = 1;
     while (used(`${track.id}:u${number}`)) number++;
-    const clone = copy(event);
+    const clone = copy(source);
     clone.id = `${track.id}:u${number}`;
-    clone.start = clamp(event.start + event.duration, 0, Math.max(0, project.duration - event.duration));
+    clone.start = finite(at) ? at : clamp(event.start + event.duration, 0, Math.max(0, project.duration - event.duration));
     delete clone.editable;
-    const index = track.events.indexOf(event) + 1;
+    if (native) {
+      clone.sourceEvent = source.sourceEvent || source.id;
+      history.originals.ensure(clone.sourceEvent);
+      clone.editableValues = (clone.editableValues || []).filter((key) => NATIVE_EVENT_TIMING.has(key));
+    }
+    const index = native || finite(at) ? track.events.length : track.events.indexOf(event) + 1;
     const virtual = { ...track, events: [...track.events.slice(0, index), clone, ...track.events.slice(index)] };
     const changes = [{ target: { kind: "track", track: track.id }, path: ["events"], op: "insert", index, value: clone },
       ...derivedWrites(virtual, new Map())];
-    if (edit({ label: "Duplicate clip", changes })) {
+    if (native && clone.editableValues.includes("keyframes") && Array.isArray(clone.values.keyframes)) {
+      changes.push(global.MVStudioCameraKeys.cameraBaselineChange(clone, clone.values.keyframes));
+    }
+    if (edit({ label: finite(at) ? "Add event at playhead" : "Duplicate clip", changes })) {
       const found = findEvent(track.id, clone.id);
       if (found) chooseEvent(found.track, found.event);
     }
   }
 
   function deleteEvent(track, event) {
-    if (project.nativeTimeline === true) return;
+    if (ctx.locked() || !canChangeEvents(track) || event.editable === false) return;
     const index = track.events.indexOf(event);
-    if (index < 0) return;
+    if (index < 0) return false;
     const virtual = { ...track, events: track.events.filter((item) => item !== event) };
     const changes = [{ target: { kind: "track", track: track.id }, path: ["events"], op: "remove", index },
       ...derivedWrites(virtual, new Map())];
-    edit({ label: "Delete clip", changes });
+    history.originals.ensure(event.id);
+    return edit({ label: "Delete clip", changes });
   }
 
   function renderQuality() {
@@ -1276,11 +1314,18 @@
     if (!history || !project) return new Set();
     if (trackEdits && trackEdits.version === history.version && trackEdits.project === project) return trackEdits.ids;
     const ids = new Set();
+    const originals = Object.values(ctx.editor(false)?.originals || {});
+    const eventIds = new Set(project.tracks.flatMap((track) => track.events.map((event) => event.id)));
+    const removed = originals.filter((event) => event && !eventIds.has(event.id));
+    const deleted = new Set(removed.map((event) => event.id.slice(0, event.id.lastIndexOf(":"))));
+    let count = removed.length;
     for (const track of project.tracks) {
       const record = trackRecord(track);
-      if (record && record.muted !== !!track.muted) ids.add(track.id);
+      const muted = record && record.muted !== !!track.muted;
+      if (muted) count++;
+      if (muted || deleted.has(track.id)) ids.add(track.id);
     }
-    trackEdits = { version: history.version, project, ids };
+    trackEdits = { version: history.version, project, ids, count };
     return ids;
   }
 
@@ -1297,7 +1342,8 @@
   // is the same rule (tests/mv_studio_timeline_tabs_test.js compares them) and the fallback.
   function muteLock(track) {
     if (Tabs.isGroup(track)) return t("A group's mute does not reach the game: the game plays each track in it by its own mute.");
-    if (editedTracks().has(track.id)) return "";
+    const applied = trackRecord(track);
+    if (applied && applied.muted !== !!track.muted) return "";
     const rule = global.MVStudioEventFields && global.MVStudioEventFields.trackMuteNote;
     const note = typeof rule === "function" ? rule(track) : null, refusal = Tabs.muteRefusal(track);
     if (typeof rule === "function" ? note === null : !refusal) return "";
@@ -1435,6 +1481,19 @@
     } else body.append(make("span", full, { class: "mv-lane-name" }));
     const badge = qualityBadge(track);
     if (badge) body.append(document.createElement("wbr"), badge);
+    if (canChangeEvents(track) && (project.nativeTimeline === true || !track.events.length)) {
+      const template = track.events.find((event) => event.editable !== false && eventTemplate(event)) ||
+        Object.values(ctx.editor(false)?.originals || {}).find((event) =>
+          event?.id?.startsWith(track.id + ":") && eventTemplate(event));
+      if (template) {
+        const title = t("Add event at playhead");
+        body.append(document.createElement("wbr"), button("＋", () => {
+          const active = activeEvent();
+          const source = active?.track === track && active.event.editable !== false && eventTemplate(active.event) ? active.event : template;
+          duplicateEvent(track, source, time);
+        }, { class: "mv-lane-add", title, "aria-label": title }));
+      }
+    }
     label.append(body);
     return label;
   }
@@ -1467,7 +1526,9 @@
 
   // Edited clips, track settings (mutes) and plugin edits.
   function editCount() {
-    return (project ? history.editedEvents().size + editedTracks().size : 0) + pluginEditCount();
+    if (!project) return pluginEditCount();
+    editedTracks();
+    return history.editedEvents().size + trackEdits.count + pluginEditCount();
   }
 
   function editedTrackIds() {
@@ -1772,6 +1833,7 @@
       callPlugins("selectionChanged", null);
       selectedTouched = selectedTiming = true;
     }
+    if (structure) project.tracks = project.tracks.slice();
     seek(time, kinds.has("soundtrack"), false);
     // The Edit tab lists tracks by edit state: rebuild it only when that set changes
     // (a slider drag on an already edited clip keeps its lanes).
@@ -1837,12 +1899,27 @@
     for (const [id, original] of Object.entries(editor.originals || {})) {
       const current = before.get(id), fresh = after.get(id);
       if (!current) continue;
+      if (current.sourceEvent && !original) continue;
       if (!fresh || !original || keys(original.values) !== keys(fresh.values)) { complete = false; continue; }
       fresh.start = current.start;
       fresh.duration = current.duration;
       if ("label" in current) fresh.label = current.label;
       else delete fresh.label;
       fresh.values = copy(current.values);
+    }
+    if (previous.nativeTimeline === true && next.nativeTimeline === true) {
+      const prior = new Map(previous.tracks.map((track) => [track.id, track]));
+      for (const track of next.tracks) {
+        const old = prior.get(track.id);
+        if (!old || !NATIVE_EVENT_KINDS.has(track.kind)) continue;
+        const templates = new Set(track.events.map((event) => event.id));
+        track.events = track.events.filter((event) => before.has(event.id) || !editor.originals?.[event.id]);
+        for (const event of old.events) {
+          if (!event.sourceEvent) continue;
+          if (templates.has(event.sourceEvent)) track.events.push(copy(event));
+          else complete = false;
+        }
+      }
     }
     // Track mutes: the same track (by id) takes the mute the edited project had.
     const records = editor.tracks && typeof editor.tracks === "object" ? editor.tracks : {};
@@ -1901,6 +1978,14 @@
       event.preventDefault();
       redo();
       return;
+    }
+    if ((key === "delete" || key === "backspace") && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const clip = target.closest(".mv-clip[data-event]");
+      const found = clip && findEvent(clip.dataset.track, clip.dataset.event);
+      if (found && deleteEvent(found.track, found.event)) {
+        event.preventDefault();
+        return;
+      }
     }
     // The user moved on (see gestureBegan); a plugin key may write through ctx.history
     // directly, which no edit() check sees.

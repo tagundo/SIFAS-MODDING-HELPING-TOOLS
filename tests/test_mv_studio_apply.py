@@ -864,6 +864,50 @@ class RealSampleApplyTests(reg_tests.Case):
         return next(event for track in tracks if track["kind"] == "camera" for event in track["events"]
                     if "keyframes" in event["editableValues"])
 
+    def test_12035_add_delete_and_bake_through_apply_all(self):
+        project = self.imported()
+        camera = next(track for track in project["tracks"] if track["kind"] == "camera")
+        effect = next(track for track in project["tracks"]
+                      if track["nativeClass"] == "CustomControlTrack" and len(track["events"]) > 1)
+        templates = {track["id"]: copy.deepcopy(track["events"][0]) for track in (camera, effect)}
+        for track in (camera, effect):
+            template = templates[track["id"]]
+            track["events"].pop(1)
+            duplicate = {**copy.deepcopy(template), "id": track["id"] + ":u1",
+                         "sourceEvent": template["id"], "start": 1.25, "label": "New timeline event"}
+            track["events"].append(duplicate)
+        # The original shot gets independent camera data, while its new copy keeps its source motion.
+        for point in camera["events"][0]["values"]["keyframes"]:
+            point["fov"] += 2
+        plan = apply.plan(self.root, project)
+        self.assertEqual(plan["all"]["counts"]["clips"], 5)
+        self.assertIn(mv_studio_timeline.EVENT_LAYOUT, {item["message"] for item in plan["edits"]["blocked"]})
+        _, _, calls = self.job(project, "all", plan)
+        self.assertIn("stop", calls)
+        self.assertEqual(sorted(self.validations), [9, 13])
+        for platform, raw in self.served().items():
+            with self.subTest(platform=platform):
+                by_id = {track["id"]: track for track in register._parse(raw)["tracks"]}
+                for track in (camera, effect):
+                    checked = by_id[track["id"]]["events"]
+                    template = templates[track["id"]]
+                    self.assertEqual([event["label"] for event in checked], [event["label"] for event in track["events"]])
+                    self.assertEqual((checked[-1]["start"], checked[-1]["values"]["asset"]), (1.25, template["values"]["asset"]))
+                checked = by_id[camera["id"]]["events"]
+                self.assertNotEqual(checked[0]["values"]["asset"], checked[-1]["values"]["asset"])
+                before = templates[camera["id"]]["values"]["keyframes"][0]["fov"]
+                self.assertAlmostEqual(checked[0]["values"]["keyframes"][0]["fov"], before + 2, places=4)
+                self.assertEqual(checked[-1]["values"]["keyframes"][0]["fov"], before)
+        self.assertTrue(apply.plan(self.root, project)["all"]["unchanged"])
+        # Reimport the applied layout and delete its independently baked shot on both platforms.
+        reopened = self.imported()
+        camera = next(track for track in reopened["tracks"] if track["kind"] == "camera")
+        removed = camera["events"].pop(0)
+        self.job(reopened, "all")
+        for raw in self.served().values():
+            checked = next(track for track in register._parse(raw)["tracks"] if track["id"] == camera["id"])
+            self.assertNotIn(removed["values"]["asset"], {event["values"]["asset"] for event in checked["events"]})
+
     def test_12035_edits_on_top_conflicts_and_restore(self):
         # The unedited project is a no-op: no stop, no start, no write.
         job, summary, calls = self.job(self.imported(), "edits")

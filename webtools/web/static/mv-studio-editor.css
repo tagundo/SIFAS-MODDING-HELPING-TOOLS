@@ -93,7 +93,7 @@
 /* Track mute: a speaker toggle before the lane name. A track whose mute the game sets from a
    quality option, or a muted group's mark, shows its state only (aria-disabled; a press tells
    why). Toggle and quality badge sit in the label's text flow (mv-studio.js laneLabel). */
-#tab-mv :is(.mv-lane-mute, .mv-lane-quality) {
+#tab-mv :is(.mv-lane-mute, .mv-lane-quality, .mv-lane-add) {
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -105,7 +105,8 @@
   color: var(--muted);
 }
 #tab-mv .mv-lane-mute { width: 20px; height: 20px; margin-inline-end: 4px; }
-#tab-mv .mv-lane-mute:hover { border-color: var(--line); color: var(--text); }
+#tab-mv .mv-lane-add { width: 20px; height: 20px; margin-inline-start: 4px; }
+#tab-mv :is(.mv-lane-mute, .mv-lane-add):hover { border-color: var(--line); color: var(--text); }
 #tab-mv .mv-lane-mute[aria-pressed=true] { border-color: #f2b84b; background: #f2b84b33; color: var(--text); }
 /* The icon is dimmed, not the toggle: an opacity would make the toggle a stacking context and
    take its touch target layers (below) out of the label's. */

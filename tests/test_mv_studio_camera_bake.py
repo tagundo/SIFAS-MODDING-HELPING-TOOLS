@@ -600,7 +600,7 @@ class WriterRuleTests(unittest.TestCase):
             warnings = set()
             with mock.patch.object(studio, "_pointer", pointer):
                 event = studio._event(None, record, track_key, 0, "camera", {clip_key: animation_obj}, mono,
-                                      {asset_key: 1}, {clip_key: 1}, None, warnings, 100_000)
+                                      {asset_key: 2}, None, warnings, 100_000)
             return event, warnings
 
         cases = [

@@ -184,16 +184,17 @@
     });
   }
 
-  // The original samples of a resized shot on the 60 Hz grid of its new length. The grids agree up
+  // The original samples of a resized shot on its native sample grid at the new length. The grids agree up
   // to the shorter length, so each point keeps its original sample (the same arrays, bit for bit);
   // past the original end the last pose is held, as the game plays a longer clip of the same
   // source; a point between two samples (a length off the grid) is interpolated as the scene does.
-  function resizedGrid(frames, duration) {
-    const count = gridCount(duration);
-    if (frames.length === count && frames.every((frame, index) => frame.time === gridTime(index, duration))) return frames;
+  function resizedGrid(frames, duration, rate) {
+    const count = Math.max(2, Math.ceil(duration * rate - 1e-9) + 1);
+    const stamp = (index) => Math.min(index / rate, duration);
+    if (frames.length === count && frames.every((frame, index) => frame.time === stamp(index))) return frames;
     const last = frames[frames.length - 1];
     return Array.from({ length: count }, (_, index) => {
-      const time = gridTime(index, duration), own = frames[index];
+      const time = stamp(index), own = frames[index];
       const sample = own && Math.abs(own.time - time) <= 1e-9 ? own : time >= last.time ? last : null;
       if (sample) return { time, position: sample.position, rotation: sample.rotation, fov: finite(sample.fov) ? sample.fov : null };
       const pose = M.sampleFrames(frames, time);
@@ -203,9 +204,9 @@
 
   // Whether the native writer can write `duration` (mv_studio_timeline._camera_rewrite_refusal):
   // whole frames, the parse's own sample count.
-  function wholeFrames(duration) {
-    const count = Math.ceil(duration * FRAME_RATE - 1e-9) + 1;
-    return finite(duration) && duration > 0 && count === gridCount(duration) && Math.abs(duration * FRAME_RATE - (count - 1)) <= 1e-3;
+  function wholeFrames(duration, rate) {
+    const count = Math.ceil(duration * rate - 1e-9) + 1;
+    return finite(duration) && duration > 0 && count >= 2 && Math.abs(duration * rate - (count - 1)) <= 1e-3;
   }
 
   const sameNumberArray = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => value === b[index]));
@@ -269,13 +270,16 @@
     const project = ctx.project();
     const history = ctx.history;
     const original = history && history.originals ? history.originals.get(event.id) : undefined;
-    const user = original === null;
+    const baseline = ctx.editor(false)?.camera?.baselines?.[event.id];
+    const committed = baseline && finite(baseline.duration) && validFrames(baseline.keyframes) ? baseline : null;
+    const user = original === null && !event.sourceEvent && !committed;
     // Dense samples: the original ones (the event's are derived by the bake). A static pose
     // (non-native projects) is never written by the bake, so the event's own values are its source.
     const current = event.values || {};
     const values = original && original.values ? original.values : current;
     let source = null, staticSource = false, regrid = false;
-    if (validFrames(values.keyframes)) source = values.keyframes;
+    if (committed) source = committed.keyframes;
+    else if (validFrames(values.keyframes)) source = values.keyframes;
     else if (!user && vector(current.position, 3) && vector(current.rotation, 4) && project && project.nativeTimeline !== true) {
       source = staticGrid(current, event.duration);
       staticSource = true;
@@ -297,13 +301,16 @@
     // A resized shot bakes on the grid of its new length (the native writer writes that grid).
     // `base` keeps the grid before that: the poses past a shortened shot's end, under its hidden keys.
     const base = source;
-    const resized = !user && !staticSource && !!source && !!original && original.duration !== event.duration;
+    const native = project && project.nativeTimeline === true;
+    const firstStep = native && source?.[1]?.time;
+    const rate = firstStep >= 1 / FRAME_RATE && firstStep <= 1 ? Math.fround(1 / firstStep) : FRAME_RATE;
+    const sourceDuration = committed?.duration ?? original?.duration;
+    const resized = !user && !staticSource && !!source && finite(sourceDuration) && sourceDuration !== event.duration;
     if (resized) {
-      const grid = resizedGrid(source, event.duration);
+      const grid = resizedGrid(source, event.duration, rate);
       regrid = grid !== source;
       source = grid;
     }
-    const native = project && project.nativeTimeline === true;
     let editable = !!source && source.length >= 2 && track.editable !== false && event.editable !== false;
     let reason = "";
     if (editable && native && !(Array.isArray(event.editableValues) && event.editableValues.includes("keyframes"))) {
@@ -311,10 +318,10 @@
       reason = "The camera samples of this shot cannot be exported.";
     }
     // A native shot resized off the 60 Hz grid previews its edits, but they cannot be exported.
-    const partialFrame = !!(native && resized && !wholeFrames(event.duration));
+    const partialFrame = !!(native && resized && !wholeFrames(event.duration, rate));
     const count = source ? source.length : 0;
     const shots = cameraShots(ctx, cameraOf(track));
-    const info = { track, event, source, base, count, user, owned, native, staticSource, regrid, editable, reason, resized, partialFrame,
+    const info = { track, event, source, base, count, user, owned, native, staticSource, regrid, editable, reason, resized, partialFrame, committed,
       sub: subSlot(track), camera: cameraOf(track),
       record: source && (!user || owned) ? normalizeRecord(raw, count) : null,
       lens: M.nativeLens(track), index: shots.findIndex((item) => item.event === event), total: shots.length,
@@ -471,14 +478,13 @@
   }
 
   // The baked samples of a shot, or { restore: true } when nothing applies to it.
-  function bakeShot(ctx, shot) {
+  function bakeShot(ctx, shot, active = affecting(ctx, shot)) {
     // An added clip whose keys do not own its pose has no source but its own samples: a bake
     // (keys or layers) would build on its last output every time. Nothing is written to it.
     if (shot.user && !shot.owned) return { restore: true };
     const record = shot.record;
-    const active = affecting(ctx, shot);
-    // A shot whose keys own its pose always bakes (a resized one takes its new grid).
-    if (!hasKeys(record) && !active.length) return { restore: true };
+    // A shot with an authored baseline keeps its pose even when no layer or keys remain.
+    if (!shot.committed && !hasKeys(record) && !active.length) return { restore: true };
     // Layers get copies (they may write into the arrays); a rotation still equal to its
     // untouched source sample is kept as stored, bit for bit.
     const untouched = [];
@@ -510,6 +516,21 @@
       keyframes.push({ time: sample.time, position, rotation, fov });
     });
     return { keyframes };
+  }
+
+  function cameraBaselineChange(event, keyframes) {
+    return { target: { kind: "editor" }, path: ["camera", "baselines", event.id],
+      after: { duration: event.duration, keyframes } };
+  }
+
+  function commitLayerChanges(ctx, shot, layer) {
+    const { keyframes } = bakeShot(ctx, shot, [layer]);
+    if (!keyframes) return [];
+    return [
+      cameraBaselineChange(shot.event, keyframes),
+      { target: { kind: "editor" }, path: ["camera", "shots", shot.event.id], after: undefined },
+      { target: { kind: "event", track: shot.track.id, event: shot.event.id }, path: ["values", "keyframes"], after: keyframes },
+    ];
   }
 
   // Writes a bake outside history (spec §7.5); true when the shot's samples changed.
@@ -557,7 +578,7 @@
       if (events && !events.includes(event.id)) continue;
       const shot = shotInfo(ctx, track, event);
       if (!shot || !shot.source) continue;
-      if (shot.record || (shot.user && shot.regrid) || differs(ctx, event) || (layers.length && affecting(ctx, shot).length)) list.push(shot);
+      if (shot.committed || shot.record || (shot.user && shot.regrid) || differs(ctx, event) || (layers.length && affecting(ctx, shot).length)) list.push(shot);
     }
     return list;
   }
@@ -1506,6 +1527,7 @@
     const original = ctx.history.originals.get(event.id);
     const changes = [];
     if (recordOf(ctx, event.id) !== undefined) changes.push({ target: { kind: "editor" }, path: ["camera", "shots", event.id], after: undefined });
+    if (original && shot.committed) changes.push({ target: { kind: "editor" }, path: ["camera", "baselines", event.id], after: undefined });
     if (original) {
       const target = { kind: "event", track: track.id, event: event.id };
       for (const key of ["start", "duration", "label"]) {
@@ -2682,7 +2704,7 @@
   global.MVStudioCameraKeys = Object.freeze({
     plugin, STRINGS, USER_TRACK,
     // Lane D (follow camera) and other layers.
-    registerLayer, unregisterLayer, requestBake, mainCameraShots, ensureUserShot,
+    registerLayer, unregisterLayer, requestBake, mainCameraShots, ensureUserShot, cameraBaselineChange, commitLayerChanges,
     // Every editable camera (main and split-screen sub cameras), and the one being edited.
     // playheadShot(ctx, time) is the main camera's shot (the follow camera covers it);
     // editedShot(ctx, time) the shot of the camera being edited.

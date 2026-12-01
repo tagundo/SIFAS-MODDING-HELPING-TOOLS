@@ -1637,7 +1637,7 @@
     group.matrixAutoUpdate = false;
     root.add(group);
     // Each clip owns its clone, clock and meshes (PrefabControlPlayable per clip).
-    const cues = descriptor.cues.map((cue, cueIndex) => {
+    function makeCue(cue, cueIndex) {
       const template = descriptor.templates[cue.template];
       const poses = nodePoses(template.nodes, cue.offset);
       const systems = template.systems.map((system, systemIndex) => {
@@ -1653,7 +1653,10 @@
             system.main.randomSeed >>> 0};
       });
       return {cue, cueIndex, template, systems, animated: null};
-    });
+    }
+    const cues = descriptor.cues.map(makeCue);
+    const originals = new Map(descriptor.cues.map(cue => [cue.eventId, cue]));
+    const cueIds = new Set(originals.keys());
     const local = new T.Vector3(), center = new T.Vector3();
     let tracks, disposed = false;
     // Culling planes of every camera that draws the frame, per display frame
@@ -1914,6 +1917,14 @@
         if (tracks !== project?.tracks) {
           tracks = project?.tracks;
           const byId = new Map((tracks || []).map(track => [track.id, track]));
+          for (const track of byId.values()) {
+            for (const event of track.events) {
+              const source = originals.get(event.sourceEvent);
+              if (!source || source.trackId !== track.id || cueIds.has(event.id)) continue;
+              cues.push(makeCue({ ...source, eventId: event.id }, cues.length));
+              cueIds.add(event.id);
+            }
+          }
           for (const entry of cues) entry.track = byId.get(entry.cue.trackId);
         }
         const quality = project?.quality?.values;

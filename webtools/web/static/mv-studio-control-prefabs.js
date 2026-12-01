@@ -218,8 +218,8 @@
     root.add(group);
     const euler = new T.Euler(), quaternion = new T.Quaternion();
     const point = new T.Vector3(), center = new T.Vector3();
-    const entries = descriptor.cues.map(cue => ({cue, template: descriptor.templates[cue.template], clone: null,
-      frames: 0, fps: 0, event: null}));
+    const originals = new Map(descriptor.cues.map(cue => [cue.eventId, cue]));
+    const entries = new Map();
     const geometries = [];
     let tracks, disposed = false;
 
@@ -399,16 +399,25 @@
         if (disposed) return;
         if (tracks !== project?.tracks) {
           tracks = project?.tracks;
-          const byId = new Map((tracks || []).map(track => [track.id, track]));
-          for (const entry of entries) {
-            const track = byId.get(entry.cue.trackId);
-            entry.track = track;
-            entry.event = track?.events?.find(row => row.id === entry.cue.eventId) || null;
+          for (const entry of entries.values()) entry.event = null;
+          for (const track of tracks || []) {
+            for (const event of track.events) {
+              const source = originals.get(event.sourceEvent || event.id);
+              if (!source || source.trackId !== track.id) continue;
+              let entry = entries.get(event.id);
+              if (!entry) {
+                const cue = { ...source, eventId: event.id };
+                entry = {cue, template: descriptor.templates[cue.template], clone: null, frames: 0, fps: 0};
+                entries.set(event.id, entry);
+              }
+              entry.track = track;
+              entry.event = event;
+            }
           }
         }
         const quality = project?.quality?.values;
         const fps = quality?.frame_rate_60fps === true ? 60 : 30;
-        for (const entry of entries) {
+        for (const entry of entries.values()) {
           const {track, event, cue} = entry;
           const frames = track && !track.muted && event && quality?.[cue.quality] !== false ?
             systems.activeFrames(event, time, fps) : 0;
@@ -429,7 +438,7 @@
       },
       inspect(limit = 4) {
         const result = [];
-        for (const entry of entries) {
+        for (const entry of entries.values()) {
           if (!entry.frames || !entry.clone) continue;
           result.push({cue: entry.cue.eventId, track: entry.cue.trackId, template: entry.template.name,
             frames: entry.frames, animatorTimes: entry.template.animators.map(animator =>

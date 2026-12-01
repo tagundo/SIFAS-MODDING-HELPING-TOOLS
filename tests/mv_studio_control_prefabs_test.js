@@ -144,6 +144,13 @@ async function run() {
   assert.equal(shown(bar), false);
   prefabs.update(14.5, project());
   assert.equal(shown(bar), true);
+  const duplicated = project();
+  const track = duplicated.tracks[0];
+  track.events.push({...track.events[0], id: "track:u1", sourceEvent: "track:0", start: 11});
+  prefabs.update(12, duplicated);
+  assert.deepEqual(prefabs.inspect().map(row => row.cue), ["track:0", "track:u1"]);
+  prefabs.update(12, {...duplicated, tracks: [{...track, events: track.events.slice(1)}]});
+  assert.deepEqual(prefabs.inspect().map(row => row.cue), ["track:u1"]);
   // Display effects keep the material's stencil test (Equal 2 over the stage screens).
   const masked = descriptor();
   masked.templates[0].renderers[0].materials[0].stencil = [3, 2, 0, 0];

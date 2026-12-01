@@ -1,4 +1,5 @@
 """Read native Unity MV tracks and their existing scene events."""
+import copy
 import itertools
 import math
 import re
@@ -332,7 +333,7 @@ def _camera_frames(obj, clip, duration, deadline, remaining_frames, euler_order=
     return result
 
 
-def _event(track_obj, clip, key, index, kind, objects, mono, references, animations, deadline, warnings, remaining_frames):
+def _event(track_obj, clip, key, index, kind, objects, mono, references, deadline, warnings, remaining_frames):
     if not isinstance(clip, dict):
         raise ValueError("A native timeline event is not a clip record.")
     start = _time(clip.get("m_Start", 0), "clip start")
@@ -370,7 +371,7 @@ def _event(track_obj, clip, key, index, kind, objects, mono, references, animati
                         values["keyframes"] = _camera_frames(animation_obj, clip, duration, deadline, remaining_frames,
                                                              tree=camera_tree)
                         # Editable exactly when the writer can rewrite them (one shared rule).
-                        if (values["keyframes"] and references[asset] == 1 and animations[animation_key] == 1
+                        if (values["keyframes"] and asset[0] == animation_key[0] == key[0]
                                 and _camera_rewrite_refusal(camera_tree, clip, duration) is None):
                             editable.append("keyframes")
                     except (ValueError, KeyError, TypeError) as error:
@@ -450,13 +451,11 @@ def parse_timeline(raw: bytes, name: str, *, preview_split=False, preview_stage_
     if len(roots) > 1:
         warnings.add("The bundle contains more than one timeline. Their tracks retain separate native identities.")
     bindings = _bindings(mono, roots, warnings)
-    references, animations = Counter(), Counter()
-    for obj, tree, native in mono.values():
+    references = Counter()
+    for obj, tree, _ in mono.values():
         for clip in tree.get("m_Clips", []):
             if isinstance(clip, dict):
                 references[_pointer(obj, clip.get("m_Asset"))] += 1
-        if native == "AnimationPlayableAsset":
-            animations[_pointer(obj, tree.get("m_Clip"))] += 1
     tracks, events_count, camera_frames = [], 0, 0
     duration = max((_time(tree.get("m_FixedDuration", 0), "fixed duration", minimum=0)
                     for tree in roots.values()), default=0)
@@ -492,7 +491,7 @@ def parse_timeline(raw: bytes, name: str, *, preview_split=False, preview_stage_
         for index, clip in enumerate(clips):
             _remaining(deadline)
             try:
-                event = _event(obj, clip, key, index, kind, objects, mono, references, animations, deadline, warnings,
+                event = _event(obj, clip, key, index, kind, objects, mono, references, deadline, warnings,
                                _MAX_CAMERA_FRAMES - camera_frames)
             except (TypeError, ValueError, KeyError) as error:
                 if time.monotonic() >= deadline:
@@ -908,6 +907,39 @@ def _index_rows(items, name):
     return result
 
 
+STRUCTURAL_EVENT_KINDS = frozenset({"camera", "stage", "effects", "props"})
+EVENT_LAYOUT = "Use Apply all to apply added or deleted timeline events."
+
+
+def _event_pairs(before, after):
+    """Match the retained native slots and copies of original slots on the same track."""
+    original = _index_rows(before["events"], "event")
+    revised = _index_rows(after, "event")
+    structural = list(original) != list(revised)
+    if structural and before["kind"] not in STRUCTURAL_EVENT_KINDS:
+        raise ValueError("This native track does not support creating or deleting events.")
+    retained = [identity for identity in original if identity in revised]
+    if list(revised)[:len(retained)] != retained:
+        raise ValueError("Native events must keep their original order.")
+    for identity, event in revised.items():
+        if identity in original:
+            yield original[identity], event
+            continue
+        template = event.get("sourceEvent")
+        if (not re.fullmatch(re.escape(before["id"]) + r":u[1-9][0-9]{0,5}", identity)
+                or not isinstance(template, str) or template not in original
+                or not isinstance(original[template]["values"].get("asset"), str)):
+            raise ValueError("A new native event needs an asset from an original event on this track.")
+        source = original[template]
+        editable = [field for field in source["editableValues"] if field in _TIMING_NATIVE or field == "keyframes"]
+        yield {**source, "id": identity, "sourceEvent": template, "editableValues": editable}, event
+
+
+def changed_event_layout(base, revised):
+    return any([event["id"] for event in before["events"]] != [event["id"] for event in after["events"]]
+               for before, after in zip(base, revised))
+
+
 def _changes(original, revised):
     if not isinstance(revised, dict) or set(revised) != set(original):
         raise ValueError("The revision no longer matches the original timeline.")
@@ -926,21 +958,16 @@ def _changes(original, revised):
         if before.keys() != after.keys() or fixed(before) != fixed(after):
             raise ValueError("Track identity, binding, and original metadata are read-only in native exports.")
         _track_fields(before, after)
-        old_events = _index_rows(before["events"], "event")
-        new_events = _index_rows(after["events"], "event")
-        if list(old_events) != list(new_events):
-            raise ValueError("Native export can edit existing clip slots in their original order only.")
-        for event_id, old in old_events.items():
-            new = new_events[event_id]
+        for old, new in _event_pairs(before, after["events"]):
             last_event_end = max(last_event_end,
                 _time(new.get("start"), "clip start") + _time(new.get("duration"), "clip duration", minimum=0))
-            if new == old:
+            if new == old and "sourceEvent" not in new:
                 continue
             if set(new) != set(old) or not isinstance(new["values"], dict) or new["values"].keys() != old["values"].keys():
                 raise ValueError("The revision cannot replace a native clip's original identities or fields.")
             if new["editableValues"] != old["editableValues"]:
                 raise ValueError("The revision cannot change which native clip fields are editable.")
-            index = int(event_id.rsplit(":", 1)[1])
+            index = int(old.get("sourceEvent", old["id"]).rsplit(":", 1)[1])
             changes.append((identity, before["kind"], index, old, new))
     if revised["duration"] != original["duration"] and (not changes or revised["duration"] != last_event_end):
         raise ValueError("Change the original clip timings to set the native timeline duration.")
@@ -1366,6 +1393,9 @@ def needs_editable_values_sync(track, shared=None):
         saved = event.get("editableValues") if isinstance(event, dict) else None
         native = values.get("playableClass") if isinstance(values, dict) else None
         asset = values.get("asset") if isinstance(values, dict) else None
+        if (track.get("kind") == "camera" and isinstance(saved, list)
+                and isinstance(values, dict) and values.get("keyframes") and "keyframes" not in saved):
+            return True
         if (isinstance(native, str) and isinstance(saved, list) and not (isinstance(asset, str) and asset in shared)
                 and (_EDITABLE_VALUES.get(native, set()) & values.keys()) - set(saved)):
             return True
@@ -1641,8 +1671,8 @@ def merge_changes(base, ours, theirs, synced=None):
     tracks, conflicts, taken, theirs_only)``: merged is theirs with the taken fields;
     ``theirs_only`` counts the fields the game changed that the project does not hold. Raises
     ValueError(MERGE_LAYOUT) when theirs has other tracks, clips or value keys."""
-    import copy
-
+    if changed_event_layout(base, ours):
+        raise ValueError(EVENT_LAYOUT)
     if (not isinstance(theirs, list) or len(theirs) != len(base) or len(ours) != len(base)
             or any(track["id"] != other["id"] or [event["id"] for event in track["events"]]
                    != [event["id"] for event in other["events"]] for track, other in zip(base, theirs))):
@@ -1684,8 +1714,14 @@ def merge_changes(base, ours, theirs, synced=None):
                       {"track": track_label, "trackId": base_track["id"], "clip": "", "eventId": base_track["id"],
                        "start": 0.0, "scope": "track"})
         for before, mine, game in zip(base_track["events"], our_track["events"], merged_track["events"]):
-            if not isinstance(game.get("values"), dict) or before["values"].keys() - game["values"].keys():
+            old_values, game_values = before["values"], game.get("values")
+            if not isinstance(game_values, dict) or old_values.keys() - game_values.keys():
                 raise ValueError(MERGE_LAYOUT)
+            if old_values.get("asset") != game_values.get("asset"):
+                same_camera = (base_track["kind"] == "camera" and old_values.get("animationName")
+                               and old_values["animationName"] == game_values.get("animationName"))
+                if not same_camera:
+                    raise ValueError(MERGE_LAYOUT)
             for field in _merge_fields(before, mine):
                 target = game if field in _CLIP_FIELDS else game["values"]
                 merge(before["id"], field, _merge_value(before, field), _merge_value(mine, field),
@@ -1715,11 +1751,26 @@ def synced_fields(base, ours):
     return result
 
 
+def extend_camera_preloads(tree, pointers):
+    """Extend a native timeline container's full preload range for local camera copies."""
+    entries = [info for _, info in tree["m_Container"]]
+    main = tree["m_MainAsset"]
+    if main["preloadSize"]:
+        entries.append(main)
+    table = tree["m_PreloadTable"]
+    if not entries or any(info["preloadIndex"] != 0 or info["preloadSize"] != len(table) for info in entries):
+        raise ValueError("This timeline container cannot preload independent camera clips.")
+    table.extend(pointers)
+    for info in entries:
+        info["preloadSize"] = len(table)
+
+
 def _rewrite_timeline(raw, original, revised):
     _check_values(original, revised)
     changes = _changes(original, revised)
     track_changes = _track_changes(original, revised)
-    if not changes and not track_changes:
+    structural = changed_event_layout(original["tracks"], revised["tracks"])
+    if not changes and not track_changes and not structural:
         return raw
     deadline = time.monotonic() + 45
     env, objects, source = _read(raw, "original", deadline)
@@ -1739,12 +1790,38 @@ def _rewrite_timeline(raw, original, revised):
         if native == "AnimationPlayableAsset":
             animations[_pointer(obj, tree.get("m_Clip"))] += 1
     by_id = {_id(key): key for key in objects}
-    dirty = {}
+    dirty, appended, clones = {}, defaultdict(list), defaultdict(list)
+    next_path = defaultdict(lambda: 1)
+
+    def clone_object(key):
+        obj = copy.copy(objects[key])
+        file = obj.assets_file
+        path = next_path[file.name]
+        while path in file.objects:
+            path += 1
+        next_path[file.name] = path + 1
+        obj.path_id = path
+        file.objects[path] = obj
+        new_key = selection._object_key(obj)
+        objects[new_key] = obj
+        clones[file.name].append({"m_FileID": 0, "m_PathID": path})
+        return new_key
+
+    templates = {(identity, index): copy.deepcopy(mono[by_id[identity]][0]["m_Clips"][index])
+                 for identity, _, index, _, new in changes if "sourceEvent" in new}
+    for identity, kind, index, _, new in changes:
+        if kind == "camera" and "sourceEvent" in new:
+            asset = _pointer(objects[by_id[identity]], templates[(identity, index)].get("m_Asset"))
+            references[asset] += 1
     for identity, kind, index, old, new in changes:
         animation._check(deadline)
         track = by_id[identity]
         tree, _ = mono[track]
         clip = tree["m_Clips"][index]
+        added = "sourceEvent" in new
+        if added:
+            clip = copy.deepcopy(templates[(identity, index)])
+            appended[identity].append(clip)
         if new["start"] != old["start"]:
             clip["m_Start"] = _time(new["start"], "clip start")
             dirty[track] = tree
@@ -1764,22 +1841,50 @@ def _rewrite_timeline(raw, original, revised):
         if not payload_fields:
             continue
         asset = _pointer(objects[track], clip.get("m_Asset"))
-        if asset not in mono or references[asset] != 1:
-            raise ValueError("An edited clip uses a shared or external playable asset. Edit its timing only.")
+        if asset not in mono:
+            raise ValueError("An edited clip uses an external playable asset. Edit its timing only.")
         asset_tree, asset_type = mono[asset]
         if payload_fields == {"keyframes"} and kind == "camera" and asset_type == "AnimationPlayableAsset":
             camera = _pointer(objects[asset], asset_tree.get("m_Clip"))
-            if camera not in objects or objects[camera].type.name != "AnimationClip" or animations[camera] != 1:
-                raise ValueError("This camera animation is shared or external. Edit its timing only.")
+            if (camera not in objects or objects[camera].type.name != "AnimationClip"
+                    or not objects[track].assets_file is objects[asset].assets_file is objects[camera].assets_file):
+                raise ValueError("This camera animation is external. Edit its timing only.")
             camera_tree = objects[camera].read_typetree()
+            if added or references[asset] != 1 or animations[camera] != 1:
+                playable_copy, camera_copy = clone_object(asset), clone_object(camera)
+                clip["m_Asset"] = {"m_FileID": 0, "m_PathID": objects[playable_copy].path_id}
+                dirty[track] = tree
+                dirty[playable_copy] = {**asset_tree, "m_Clip": {"m_FileID": 0, "m_PathID": objects[camera_copy].path_id}}
+                camera = camera_copy
             _write_camera(camera_tree, clip, old, new)
             dirty[camera] = camera_tree
+        elif added or references[asset] != 1:
+            raise ValueError("An edited clip uses a shared playable asset. Edit its timing only.")
         else:
             if not payload_fields <= _EDITABLE_VALUES.get(asset_type, set()) or not payload_fields <= asset_tree.keys():
                 raise ValueError(f"Some requested properties are read-only for {asset_type or 'this original playable'}.")
             for field in payload_fields:
                 _set_playable_value(asset_tree, asset_type, field, new["values"][field])
             dirty[asset] = asset_tree
+    if structural:
+        for before, after in zip(original["tracks"], revised["tracks"]):
+            if not changed_event_layout([before], [after]):
+                continue
+            track = by_id[before["id"]]
+            tree, _ = mono[track]
+            retained = {event["id"] for event in after["events"]}
+            removed = {int(event["id"].rsplit(":", 1)[1]) for event in before["events"] if event["id"] not in retained}
+            tree["m_Clips"] = [clip for index, clip in enumerate(tree["m_Clips"]) if index not in removed]
+            tree["m_Clips"].extend(appended[before["id"]])
+            dirty[track] = tree
+    for key, obj in objects.items():
+        if obj.type.name == "AssetBundle" and obj.assets_file.name in clones:
+            tree = obj.read_typetree()
+            extend_camera_preloads(tree, clones.pop(obj.assets_file.name))
+            dirty[key] = tree
+    if clones:
+        raise ValueError("The camera copies need a native timeline preload table.")
+
     for identity, field, value in track_changes:
         # The track MonoBehaviour's own TrackAsset.m_Muted (the only EXPORTABLE_TRACK_FIELDS entry).
         track = by_id[identity]

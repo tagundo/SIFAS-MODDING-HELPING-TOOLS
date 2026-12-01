@@ -91,7 +91,7 @@
     if (!original || !Array.isArray(ids)) return null;
     const allowed = new Set(ids);
     return { node: original, base: original.userData.mvStageNode.active, track,
-      events: track.events.filter((event) => allowed.has(event.id)) };
+      events: track.events.filter((event) => allowed.has(event.sourceEvent || event.id)) };
   }
 
   function materialValue(node, source, scope, requiresMaterial) {
@@ -158,8 +158,9 @@
         const track = animations[0];
         group.animation = { node: group.nodes.get(0), quality: stageMotion?.quality?.[track.id] };
         for (const event of track.events || []) {
-          if (!event.values || !Object.hasOwn(stageMotion?.mix || {}, event.id)) continue;
-          const clip = stageMotion.clips?.[event.values.animation], mix = stageMotion.mix[event.id];
+          const source = event.sourceEvent || event.id;
+          if (!event.values || !Object.hasOwn(stageMotion?.mix || {}, source)) continue;
+          const clip = stageMotion.clips?.[event.values.animation], mix = stageMotion.mix[source];
           if (!clip || !mix || !Array.isArray(clip.channels) || !Number.isFinite(clip.start) ||
               !Number.isFinite(clip.duration) || clip.duration < 0) continue;
           const materialScope = mix.materialScope === undefined ? "overlay" : mix.materialScope;

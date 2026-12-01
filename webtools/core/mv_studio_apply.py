@@ -309,7 +309,8 @@ def _applied(snapshot, base, ours, synced, advanced):
     """``source.applied`` after a successful job: the platforms in ``advanced`` (written, or found
     to play the project already) now agree with the project; every other platform keeps its record
     (or has none). None when no platform has one."""
-    agreed = mv_studio_timeline.synced_fields(base["tracks"], ours)
+    structural = mv_studio_timeline.changed_event_layout(base["tracks"], ours)
+    agreed = {} if structural else mv_studio_timeline.synced_fields(base["tracks"], ours)
     platforms = {platform: (agreed if platform in advanced else synced[platform]) for platform in PLATFORMS
                  if platform in advanced or platform in synced}
     return {"source": _sha(snapshot)[:16], "platforms": platforms} if platforms else None
@@ -326,7 +327,7 @@ def _merge(base, ours, served_raw, synced=None):
 def _pending(base, ours, synced):
     """Edit counts (as register.count_edits) of what differs from one platform's last agreed values:
     the edits since loading (``synced`` None), or since this project's last apply to it."""
-    if synced is None:
+    if synced is None or mv_studio_timeline.changed_event_layout(base["tracks"], ours):
         return register.count_edits(base["tracks"], ours)
     agreed = mv_studio_timeline.synced_fields(base["tracks"], ours)
     counts = {"cameraShots": 0, "values": 0, "timing": 0, "clips": 0, "tracks": 0}
@@ -420,6 +421,7 @@ def plan(repo_root, project, *, unbaked=(), language="en", target=None):
     # An unedited game import bakes nothing: every platform plays the stock rows, no original is read.
     stock_unchanged = register._unchanged_stock(blob, project["tracks"])
     parsed, served_tracks = {}, {}
+    structural = mv_studio_timeline.changed_event_layout(base["tracks"], ours)
     for platform in _catalogued(target):
         descriptor = target["facts"]["timelines"][platform]
         stock_raw, stock_status = _stock(repo_root, target, platform, blob, download=False)
@@ -437,9 +439,15 @@ def plan(repo_root, project, *, unbaked=(), language="en", target=None):
         if served_raw is not None:
             try:
                 served = served_tracks[platform] = register._parse(served_raw, "served")["tracks"]
-                current, _ = register.normalize(served, ours)
-                if register.has_edits(register.count_edits(served, current)):
-                    every["unchanged"] = False
+                if structural:
+                    fingerprint = register.timeline_fingerprint(platform, register._timeline_identity(descriptor, platform, blob),
+                                                                project["tracks"])
+                    if target["game"].get("fingerprints", {}).get(platform) != fingerprint:
+                        every["unchanged"] = False
+                else:
+                    current, _ = register.normalize(served, ours)
+                    if register.has_edits(register.count_edits(served, current)):
+                        every["unchanged"] = False
             except (register.StructureError, ValueError, KeyError, TypeError):
                 every["unchanged"] = False
         else:

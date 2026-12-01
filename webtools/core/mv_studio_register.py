@@ -1,7 +1,7 @@
 """MV-only song registration ("MV 전용 곡으로 등록"): plan, bake, audio, jacket and the store jobs.
 
 A registered song is a stock base MV (stage, choreography, props, members) plus the
-project's edits that fit inside the base timeline's existing slots, a title, an optional
+project's native timeline edits, a title, an optional
 credit, jacket and audio. The Elichika store (``mv_studio_live``) writes the catalogs;
 this module decides what to send it.
 
@@ -505,8 +505,8 @@ def normalize(original_tracks, tracks):
     or that of a track the game's quality settings switch, goes back and is reported). A value is baked only when its key is
     editable both in the base parse and in the posted clip (the editor only offers the
     posted clip's keys, and ``timeline_fingerprint`` hashes exactly those); every other
-    value goes back to the base, and extra keys are dropped. Added, removed or reordered
-    tracks or clips are refused with their track labels.
+    value goes back to the base, and extra keys are dropped. Native camera and asset clips
+    may be deleted or created from a template on the same track.
     """
     if not isinstance(tracks, list) or any(not isinstance(track, dict) for track in tracks):
         raise ValueError(REQUEST)
@@ -525,8 +525,9 @@ def normalize(original_tracks, tracks):
         before = base[track["id"]]
         exportable = frozenset(mv_studio_timeline.exportable_track_fields(before))
         events = track.get("events")
-        if (not isinstance(events, list) or any(not isinstance(event, dict) for event in events)
-                or [event.get("id") for event in events] != [event["id"] for event in before["events"]]):
+        try:
+            pairs = list(mv_studio_timeline._event_pairs(before, events))
+        except ValueError:
             labels.append(_label(before))
             continue
         result, restored = {}, False
@@ -542,7 +543,7 @@ def normalize(original_tracks, tracks):
         if restored:
             settings.append(_label(before))
         output, edited_preview = [], False
-        for event, original in zip(events, before["events"]):
+        for original, event in pairs:
             editable = set(original.get("editableValues") or ()) & _editable(event)
             values = event.get("values") if isinstance(event.get("values"), dict) else {}
             merged = {}
@@ -573,8 +574,10 @@ def count_edits(original_tracks, tracks):
     for before, after in zip(original_tracks, tracks):
         if any(field in before and after.get(field) != before[field] for field in mv_studio_timeline.EXPORTABLE_TRACK_FIELDS):
             counts["tracks"] += 1
-        for old, new in zip(before["events"], after["events"]):
-            if old == new:
+        retained = {event["id"] for event in after["events"]}
+        counts["clips"] += sum(event["id"] not in retained for event in before["events"])
+        for old, new in mv_studio_timeline._event_pairs(before, after["events"]):
+            if old == new and "sourceEvent" not in new:
                 continue
             counts["clips"] += 1
             changed = {key for key in old["values"] if new["values"].get(key) != old["values"][key]}
@@ -608,8 +611,11 @@ def _exportable_view(tracks):
             if not isinstance(event, dict):
                 continue
             values = event.get("values") if isinstance(event.get("values"), dict) else {}
-            events.append([event.get("id"), event.get("start"), event.get("duration"), event.get("label"),
-                           {key: values[key] for key in sorted(_editable(event)) if key in values}])
+            entry = [event.get("id"), event.get("start"), event.get("duration"), event.get("label"),
+                     {key: values[key] for key in sorted(_editable(event)) if key in values}]
+            if "sourceEvent" in event:
+                entry.append(event["sourceEvent"])
+            events.append(entry)
         settings = {field: track[field] for field in fields if field in track}
         view.append([track.get("id"), events, settings] if settings else [track.get("id"), events])
     return view
@@ -1322,11 +1328,14 @@ def _bake(job, progress, repo_root, project, base, facts, request, song, *, left
     if len(timelines) == len(catalogued):
         return timelines, originals, fingerprints
 
+    reference_tracks = None
+
     def reference_from(raw):
-        reference = _parse(raw)
-        result, _ = normalize(reference["tracks"], tracks)
+        nonlocal reference_tracks
+        reference_tracks = _parse(raw)["tracks"]
+        result, _ = normalize(reference_tracks, tracks)
         # Without edits the platforms not kept play the stock rows: nothing to bake or download.
-        unchanged = mod_raw is None and not has_edits(count_edits(reference["tracks"], result))
+        unchanged = mod_raw is None and not has_edits(count_edits(reference_tracks, result))
         return result, unchanged
 
     def left_out(platform):
@@ -1366,8 +1375,15 @@ def _bake(job, progress, repo_root, project, base, facts, request, song, *, left
             normalized, unchanged = reference_from(stock)
             if unchanged:
                 return unchanged_result()
+        base_raw = mod_raw if own else stock
+        if mod_raw is not None and not own and platform in registered:
+            # A reimported override can have native slot and camera identities absent from stock.
+            # Use the other platform's served bundle only when it contains the imported snapshot.
+            other = registered[platform]
+            if _parse(other)["tracks"] == reference_tracks:
+                base_raw = other
         try:
-            output = _export(mod_raw if own else stock, request["title"], normalized)
+            output = _export(base_raw, request["title"], normalized)
         except ValueError:
             if mod_raw is not None and not own:
                 raise ValueError(OTHER_PLATFORM_FAILED_IOS if platform == "ios" else OTHER_PLATFORM_FAILED_ANDROID)

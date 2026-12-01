@@ -105,12 +105,12 @@
         root.visible = !!owner && (activation.length
           ? activation.some((track) => track.events.some((event) => active(event, time))) : !!spec.defaultVisible);
         if (!root.visible) return;
-        const event = motion?.events.find((candidate) => active(candidate, time) && spec.curves[candidate.id]);
+        const event = motion?.events.find((candidate) => active(candidate, time) && spec.curves[candidate.sourceEvent || candidate.id]);
         if (!event) {
           deform(spec.defaultAngle);
           return;
         }
-        const curve = spec.curves[event.id], timing = event.values || {};
+        const curve = spec.curves[event.sourceEvent || event.id], timing = event.values || {};
         if (curve.mode !== "constant" && (!Array.isArray(curve.keys) || !curve.keys.length)) {
           deform(spec.defaultAngle);
           return;

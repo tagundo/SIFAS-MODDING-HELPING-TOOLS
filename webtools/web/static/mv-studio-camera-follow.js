@@ -551,9 +551,9 @@
   }
 
   // Layer apply: every rig over the shot, in array order (later rigs blend over earlier ones).
-  function apply(ctx, shot, frames) {
+  function apply(ctx, shot, frames, rigs = rigsOf(ctx)) {
     const state = stateOf(ctx);
-    for (const rig of rigsOf(ctx)) {
+    for (const rig of rigs) {
       if (!overlapsShot(rig, shot)) continue;
       const evaluated = state.evals.get(rig.id);
       if (!evaluated || evaluated.rig !== stable(rig)) continue;
@@ -705,6 +705,42 @@
   }
 
   // A copy right after the original (same length), or over it when the MV ends there.
+  async function commitRig(ctx, id) {
+    const keys = Keys(), state = stateOf(ctx), project = ctx.project();
+    const rig = findRig(ctx, id);
+    if (!keys || !rig || ctx.locked() || state.committing) return false;
+    const historyVersion = ctx.history.version;
+    const fail = (message) => { ctx.report(t(ctx, message), true); return false; };
+    const shots = keys.mainCameraShots(ctx)
+      .map(({track, event}) => keys.shotInfo(ctx, track, event))
+      .filter((shot) => shot && overlapsShot(rig, shot));
+    if (!shots.length || shots.some((shot) => !shot.editable || shot.partialFrame || (shot.user && !shot.owned))) {
+      return fail("This follow camera covers no editable shot or overlaps a shot that cannot be baked.");
+    }
+    const rigs = rigsOf(ctx);
+    if (rigs.slice(0, rigs.findIndex((item) => item.id === id)).some((other) => overlaps(other, rig.start, rig.end))) {
+      return fail("Commit the earlier overlapping follow camera first.");
+    }
+    state.committing = true;
+    syncPanel(ctx);
+    try {
+      state.cancelled = false;
+      await requestBake(ctx, "commit");
+      if (ctx.project() !== project || ctx.history.version !== historyVersion || ctx.locked()) return false;
+      if (state.dirty || state.evals.get(id)?.rig !== stable(rig)) {
+        return fail("The follow camera could not be baked. Check that its member is loaded and try again.");
+      }
+      const selected = { ...layer, apply: (context, shot, frames) => apply(context, shot, frames, [rig]) };
+      const changes = shots.flatMap((shot) => keys.commitLayerChanges(ctx, shot, selected));
+      const remaining = cleanList(rigs.filter((item) => item.id !== id));
+      changes.push({ target: { kind: "editor" }, path: ["camera", "rigs"], after: remaining.length ? remaining : undefined });
+      return ctx.history.apply({ label: "Commit to camera", detail: rig.label, changes });
+    } finally {
+      state.committing = false;
+      syncPanel(ctx);
+    }
+  }
+
   function duplicateRig(ctx, id) {
     const rigs = rigsOf(ctx), project = ctx.project();
     const source = rigs.find((rig) => rig.id === id);
@@ -1066,7 +1102,8 @@
     refs.duplicate = ctx.button(t(ctx, "Duplicate rig"), () => { const copy = duplicateRig(ctx, rig.id); if (copy) drawLane(ctx); }, { id: "mv-follow-duplicate" });
     refs.remove = ctx.button(t(ctx, "Delete rig"), () => { deleteRig(ctx, rig.id); drawLane(ctx); }, { id: "mv-follow-delete" });
     refs.duplicate.disabled = refs.remove.disabled = locked;
-    tools.append(refs.duplicate, refs.remove);
+    refs.commit = ctx.button(t(ctx, "Commit to camera"), () => commitRig(ctx, rig.id), { id: "mv-follow-commit" });
+    tools.append(refs.commit, refs.duplicate, refs.remove);
     root.append(tools);
 
     // Target.
@@ -1212,6 +1249,7 @@
     const state = stateOf(ctx), refs = state.panel && state.panel.refs;
     if (!refs) return;
     const rig = selectedRig(ctx);
+    if (refs.commit) refs.commit.disabled = ctx.locked() || !!state.committing;
     if (rig) {
       const focused = global.document ? document.activeElement : null;
       for (const [path, { range, input }] of Object.entries(refs.fields)) {
@@ -1355,7 +1393,10 @@
 
   // Every UI string of this module (English sources of webtools/i18n.py).
   const STRINGS = Object.freeze([
-    "Follow camera", "Camera rigs (editor)",
+    "Follow camera", "Camera rigs (editor)", "Commit to camera",
+    "This follow camera covers no editable shot or overlaps a shot that cannot be baked.",
+    "Commit the earlier overlapping follow camera first.",
+    "The follow camera could not be baked. Check that its member is loaded and try again.",
     "Follow cameras are editor rigs. They are baked into the camera shots they cover, which is what the game plays.",
     "Add follow camera", "Follow camera {index}", "{label} copy",
     "Makes a camera that follows a member, like a Cinemachine follow camera. It covers the shot at the playhead.",
@@ -1392,7 +1433,7 @@
     // Model and evaluation (also used by the tests).
     normalizeRig, evaluateRig, poseAt, weight, mix, lookRotation, alpha, frameRange, pathKey, stable,
     // Commands.
-    rigs: (ctx) => rigsOf(ctx).map(clone), addRig, deleteRig, duplicateRig, setField, setView, setFraming, setRange, selectRig,
+    rigs: (ctx) => rigsOf(ctx).map(clone), addRig, deleteRig, commitRig, duplicateRig, setField, setView, setFraming, setRange, selectRig,
     requestBake, cancel,
     state: (ctx) => { const state = stateOf(ctx); return { dirty: state.dirty, cancelled: state.cancelled, selected: state.selected,
       unavailable: [...state.unavailable.keys()], cache: state.cache.size, progress: progress(ctx) }; },

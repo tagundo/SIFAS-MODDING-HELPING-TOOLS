@@ -481,6 +481,86 @@ async function synthetic(browser, url) {
   const controls = await panelEnabled(page, 'after reopening a project with a rig, the panel open');
   assert(controls > 20, `the rig controls are shown (${controls})`);
   assert.equal(await page.locator('#mv-follow-name').inputValue(), '따라가기 카메라 1');
+  await settle(page);
+  const beforeCommit = (await state(page)).project.tracks[0].events;
+  await page.locator('#mv-follow-commit').click();
+  await page.waitForFunction(() => !MVStudio.getState().project.editor.camera.rigs);
+  current = await state(page);
+  assert.equal(current.history.undoLabel, 'Commit to camera');
+  assert.deepEqual(current.project.tracks[0].events, beforeCommit, 'the shots keep their baked motion');
+  await page.locator('#mv-timeline-label').click();
+  await page.keyboard.press('Control+z');
+  await settle(page);
+  assert.equal((await state(page)).project.editor.camera.rigs.length, 1);
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForFunction(() => !MVStudio.getState().project.editor.camera.rigs);
+  assert.deepEqual((await state(page)).project.tracks[0].events, beforeCommit, 'redo restores the committed camera motion');
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+// The native 12035 timeline, with the synthetic preview actor so this test needs only the bundle.
+async function nativeEvents(browser, url, sample) {
+  const errors = [];
+  const page = await newPage(browser, errors);
+  await page.goto(url + '/#mv');
+  await page.waitForFunction(() => MVStudio.getState().visible);
+  const name = '12035-live_timeline.unity';
+  fs.copyFileSync(sample, path.join(modded, name));
+  const open = (name) => page.request.post(url + '/api/mv-studio/open', { data: { path: path.isAbsolute(name) ? name : path.join(modded, name) } }).then((reply) => reply.json());
+  const native = await open(name);
+  const preview = gameProject(await open('stage-fixture.glb'));
+  assert.equal(native.nativeTimeline, true);
+  const project = { ...native, name: '12035 timeline events', stage: preview.stage, assets: preview.assets,
+    performers: preview.performers, source: { ...preview.source, liveId: 12035, assetId: 1203503 } };
+  await importGame(page, project);
+  for (const [tab, track] of [['camera', native.tracks.find((row) => row.kind === 'camera')],
+    ['effects', native.tracks.find((row) => row.nativeClass === 'CustomControlTrack' && row.events.length > 1)]]) {
+    await page.locator('#mv-tab-' + tab).click();
+    const select = (id) => page.locator(`.mv-clip[data-track="${track.id}"][data-event="${id}"]`);
+    await select(track.events[0].id).click();
+    await seek(page, 1.25);
+    await page.locator('#mv-event-header .mv-add-event').click();
+    let current = (await state(page)).project.tracks.find((row) => row.id === track.id);
+    let created = current.events.at(-1);
+    assert.equal(created.sourceEvent, track.events[0].id);
+    assert.equal(created.start, 1.25);
+    await select(track.events[1].id).focus();
+    await page.keyboard.press('Delete');
+    assert.equal(await select(track.events[1].id).count(), 0);
+    await page.keyboard.press('Control+z');
+    assert.equal(await select(track.events[1].id).count(), 1);
+    await page.keyboard.press('Control+Shift+z');
+    assert.equal(await select(track.events[1].id).count(), 0);
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+    assert.equal(await select(created.id).count(), 0);
+  }
+  const cameraTrack = native.tracks.find((row) => row.kind === 'camera');
+  const original = cameraTrack.events.find((event) => event.editableValues.includes('keyframes') && event.duration >= .5);
+  await seek(page, original.start + original.duration / 2);
+  await page.evaluate(() => { document.getElementById('mv-panel-follow').open = true; });
+  await page.locator('#mv-follow-add').click();
+  await settle(page);
+  await page.locator('#mv-follow-commit').click();
+  await page.waitForFunction(() => !MVStudio.getState().project.editor.camera.rigs);
+  const committed = (await state(page)).project.tracks.find((row) => row.id === cameraTrack.id)
+    .events.find((event) => event.id === original.id);
+  const middle = Math.floor(committed.values.keyframes.length / 2);
+  assert(distance(committed.values.keyframes[middle].position, original.values.keyframes[middle].position) > .1);
+  const link = page.locator('#mv-save-result a');
+  await page.locator('#mv-save').click();
+  await link.waitFor();
+  const reopened = await open(await link.getAttribute('title'));
+  const saved = reopened.tracks.find((row) => row.id === cameraTrack.id).events.find((event) => event.id === original.id);
+  assert.deepEqual(saved.values.keyframes, committed.values.keyframes);
+  const exportReply = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/mv-studio/export-timeline');
+  await page.locator('#mv-export-timeline').click();
+  const result = await (await exportReply).json();
+  assert(result.path, JSON.stringify(result));
+  const checked = await open(result.path);
+  const exported = checked.tracks.find((row) => row.id === cameraTrack.id).events.find((event) => event.id === original.id);
+  assert(distance(exported.values.keyframes[middle].position, committed.values.keyframes[middle].position) < 1e-4);
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -552,6 +632,9 @@ async function run() {
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined, headless: true,
       args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
     await synthetic(browser, server.url);
+    const sampleDir = process.env.ELICHIKA_STUDIO_TIMELINE_DIR;
+    const sample = sampleDir && path.join(sampleDir, 'a-1203503-live_timeline.unity');
+    if (sample && fs.existsSync(sample)) await nativeEvents(browser, server.url, sample);
     await springsKept(browser, server.url);
     console.log(JSON.stringify({ status: 'PASS', evidence }));
   } finally {
