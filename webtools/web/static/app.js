@@ -109,11 +109,15 @@ async function loadI18n() {
   }
 }
 
-// re-translate the static markup (anything tagged with data-i18n / data-i18n-ph)
+// Re-translate text, tooltips and accessible names when the app language changes.
 function applyStaticI18n() {
   document.documentElement.lang = state.lang;
   document.querySelectorAll("[data-i18n]").forEach((n) => { n.textContent = T(n.dataset.i18n); });
-  document.querySelectorAll("[data-i18n-ph]").forEach((n) => { n.placeholder = T(n.dataset.i18nPh); });
+  for (const [marker, attribute] of Object.entries({
+    "data-i18n-ph": "placeholder", "data-i18n-title": "title", "data-i18n-aria-label": "aria-label",
+  })) {
+    document.querySelectorAll(`[${marker}]`).forEach((n) => n.setAttribute(attribute, T(n.getAttribute(marker))));
+  }
 }
 
 function buildLangSelect() {
@@ -830,12 +834,12 @@ async function loadDynamicOptions(field, sel) {
       const label = (o && typeof o === "object") ? o.label : o;
       sel.appendChild(el("option", { value: String(value), text: String(label) }));
     }
-    if (data.error) sel.appendChild(el("option", { value: "", text: "(" + data.error + ")" }));
+    if (data.error) sel.appendChild(el("option", { value: "", text: "(" + T(data.error) + ")" }));
     if (prev) sel.value = prev;   // keep the current choice if it's still offered
   } catch (e) {
     if (gen !== sel._optGen) return;
     sel.innerHTML = "";
-    sel.appendChild(el("option", { value: "", text: "(error: " + e + ")" }));
+    sel.appendChild(el("option", { value: "", text: T("Could not load options.") + " " + T(e.message || String(e)) }));
   }
 }
 
@@ -891,7 +895,7 @@ function renderField(field) {
       // options may be plain strings (value == label) or {value, label} objects
       const value = (opt && typeof opt === "object") ? opt.value : opt;
       const label = (opt && typeof opt === "object") ? opt.label : opt;
-      const o = el("option", { value: String(value), text: String(label) });
+      const o = el("option", { value: String(value), text: typeof opt === "string" ? T(label) : String(label) });
       if (value === field.default) o.selected = true;
       sel.appendChild(o);
     }

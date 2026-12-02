@@ -162,8 +162,9 @@ async function run() {
     assert.equal(await page.evaluate(() => __nativeSurface), 'viewer', 'Gallery View in 3D selects native model destination');
     assert.equal(await page.locator('#lang-select').inputValue(), 'ko');
     const invalid = await page.evaluate(async () => {
-      try { await ElichikaPlatform.request('setEditorSurface', { editorSurface: 'gallery' }); return false; } catch (_) { return true; }
-    }); assert(invalid);
+      try { await ElichikaPlatform.request('setEditorSurface', { editorSurface: 'gallery' }); }
+      catch (error) { return error.message; }
+    }); assert.equal(invalid, '사용 가능한 편집 화면을 선택하세요.');
     await page.screenshot({ path: path.join(evidence, 'native-model-ko.png') });
     await hostNavigate(page, 'tools'); await page.screenshot({ path: path.join(evidence, 'native-tools-gallery-ko.png') });
     report.cases.push({ name: 'native shared editor surfaces', modelPreserved: true, galleryPreserved: true, preferencesPreserved: true,
@@ -178,6 +179,27 @@ async function run() {
     await phone.locator('.tab[data-tab=viewer]').click(); assert(await phone.locator('#tab-viewer').isVisible());
     await phone.locator('.tab[data-tab=mv]').click(); assert(await phone.locator('#tab-mv').isVisible());
     report.cases.push({ name: 'browser and Android layout', threeWebTabs: true, galleryInToolList: true, nativeHeaderUnaffected: true });
+    for (const [lang, words] of Object.entries({
+      ko: ['맷캡', '미리보기의 조명 설정입니다.', 'MV 무대 미리보기', '닫기', '미디엄 톤'],
+      ja: ['マットキャップ', 'プレビューの照明設定です。', 'MVステージのプレビュー', '閉じる', '中間色'],
+      en: ['MatCap', 'Preview lighting only;', 'MV stage preview', 'Close', 'medium_tone'],
+    })) {
+      await phone.evaluate(async lang => { await changeLang(lang); }, lang);
+      const matcap = phone.locator('.viewer-matcap-option');
+      assert.equal(await matcap.textContent(), words[0]);
+      assert((await matcap.getAttribute('title')).startsWith(words[1]));
+      assert.equal(await phone.locator('#mv-scene').getAttribute('aria-label'), words[2]);
+      await phone.locator('.tab[data-tab=viewer]').click();
+      await phone.locator('#viewer-game-assets').click();
+      await phone.locator('#viewer-game-assets-dialog .modal-head').getByRole('button', { name: words[3], exact: true }).click();
+      await phone.locator('.tab[data-tab=tools]').click();
+      await phone.locator('#tool-list [data-id=skin_tone]').click();
+      const tone = phone.locator('#tool-form select[data-name=dst]');
+      assert.equal(await tone.locator('option[value=medium_tone]').textContent(), words[4]);
+      await tone.selectOption({ label: words[4] });
+      assert.equal(await tone.inputValue(), 'medium_tone', 'translated option retains the value dispatched to the tool');
+    }
+    report.cases.push({ name: 'live Korean, Japanese and English updates of viewer tooltips, MV accessible labels, dynamic dialogs and tool options' });
     assert.deepStrictEqual(errors, []); report.status = 'PASS';
   } catch (error) { report.status = 'FAIL'; report.error = String(error.stack || error); throw error; }
   finally { if (browser) await browser.close(); if (server) { server.child.kill(); server.log.end(); } fs.writeFileSync(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify({ status: report.status, evidence })); }

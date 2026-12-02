@@ -224,7 +224,7 @@ _TABLES = {
         "Named band presets, like the desktop tool. 'Custom' uses the Cut low/high Y + Region fields below. Y guide: ankle .11 · calf .30 · knee .50 · thigh .67 · crotch .85 · belly .92 · waist 1.05.":
             "데스크톱 도구처럼 이름 붙은 밴드 프리셋. 'Custom'은 아래의 하단/상단 Y + 영역 필드를 사용합니다. Y 가이드: 발목 .11 · 종아리 .30 · 무릎 .50 · 허벅지 .67 · 사타구니 .85 · 아랫배 .92 · 허리 1.05.",
         "Which bones may be replaced (used when Cut preset = Custom). 'lower' keeps the target's torso; 'lower_belly'/'central' reach up into the belly.":
-            "교체할 수 있는 본(Cut 프리셋 = Custom일 때 사용). 'lower'는 대상 상체를 유지하고, 'lower_belly'/'central'은 아랫배까지 올라갑니다.",
+            "절단 범위를 직접 지정할 때 교체할 본을 선택합니다. ‘하체’는 대상의 몸통을 유지하고, 나머지 두 옵션은 아랫배까지 포함합니다.",
         "Used when Cut preset = Custom. World-space Y of the lower cut; blank = floor. e.g. 0.50 = knee.":
             "Cut 프리셋 = Custom일 때 사용. 하단 절단의 월드 공간 Y; 비우면 바닥. 예: 0.50 = 무릎.",
         "Used when Cut preset = Custom. Blank = no upper limit. e.g. 0.96 = just below waist.":
@@ -407,7 +407,7 @@ _TABLES = {
             "이식한 의상에 대상 캐릭터의 피부가 나오도록, 바디 스킨을 공여 캐릭터의 톤에서 착용 캐릭터의 톤으로 재색상화합니다(스킨톤 변경). 기본 켜짐 — 끄면 공여자의 원래 피부를 유지합니다. 이제 피부 전체를 덮으며, 변화량은 대상의 공식 톤 클래스까지 이동합니다(스탠드얼론 Skin Tone Changer와 동일).",
         "Donor skin tone": "공여 스킨톤",
         "auto = the donor character's official tone (pixel detection only when that is unknown). Set explicitly if the donor bundle was already recoloured.":
-            "auto = 공여 캐릭터의 공식 톤 (알 수 없을 때만 픽셀에서 감지). 공여 번들이 이미 재색상화된 경우 직접 지정하세요.",
+            "자동 감지는 도너 캐릭터의 공식 스킨톤을 우선 사용하고, 공식 톤을 알 수 없으면 픽셀에서 추정합니다. 도너가 이미 색상 편집을 거쳤다면 스킨톤을 직접 지정하세요.",
         # --- desktop-parity options added to existing tools ---
         "Blank = leave unchanged. Desktop default 0.02 (the Soft feel).":
             "비우면 변경 안 함. 데스크톱 기본값 0.02 (Soft 느낌).",
@@ -520,7 +520,7 @@ _TABLES = {
         "Replacement images named after the texture (e.g. ch0107_co0001_body.png).": "텍스처 이름과 동일한 교체 이미지(예: ch0107_co0001_body.png).",
         "In the phone app pick RGBA32 (uncompressed) or an ASTC format (what SIFAS uses — encoded on-device). ETC/DXT/BC and Keep Original need the desktop tools.":
             "폰 앱에서는 RGBA32(비압축 — 기기에서 작동)를 고르세요. 압축 포맷(ASTC/ETC/DXT)과 Keep Original은 데스크톱 도구가 필요합니다.",
-        "rebase = re-anchor to current local; neutralize = reset; none = scan only.": "rebase = 현재 로컬 기준 재설정, neutralize = 초기화, none = 검사만.",
+        "rebase = re-anchor to current local; neutralize = reset; none = scan only.": "현재 로컬 값을 기준으로 다시 설정하거나 초기화할 수 있습니다. ‘검사만’은 값을 바꾸지 않습니다.",
         "Used when auto-detect is off or fails.": "자동 감지가 꺼져 있거나 실패할 때 사용됩니다.",
         "One per line: Bone;s=1.1,1.1,1.1;r=0,0,0;t=0,0,0;comp=1": "한 줄에 하나씩: Bone;s=1.1,1.1,1.1;r=0,0,0;t=0,0,0;comp=1",
         "e.g. slim:thick (optional; slim/default/thick).": "예: slim:thick (선택; slim/default/thick).",
@@ -777,7 +777,7 @@ _TABLES = {
         "Named band presets, like the desktop tool. 'Custom' uses the Cut low/high Y + Region fields below. Y guide: ankle .11 · calf .30 · knee .50 · thigh .67 · crotch .85 · belly .92 · waist 1.05.":
             "デスクトップ版のような名前付きバンドプリセット。'Custom'は下の下部/上部Y + 領域フィールドを使用。Yガイド: 足首 .11 · ふくらはぎ .30 · 膝 .50 · 太もも .67 · 股 .85 · 下腹 .92 · 腰 1.05。",
         "Which bones may be replaced (used when Cut preset = Custom). 'lower' keeps the target's torso; 'lower_belly'/'central' reach up into the belly.":
-            "置換できるボーン（Cutプリセット = Customのとき使用）。'lower'は対象の胴を維持し、'lower_belly'/'central'は下腹まで届く。",
+            "カット範囲を指定するときに置き換えるボーンを選びます。「下半身」は対象の胴を維持し、残りの2つは下腹部まで含めます。",
         "Used when Cut preset = Custom. World-space Y of the lower cut; blank = floor. e.g. 0.50 = knee.":
             "Cutプリセット = Customのとき使用。下部カットのワールド空間Y; 空欄で床。例: 0.50 = 膝。",
         "Used when Cut preset = Custom. Blank = no upper limit. e.g. 0.96 = just below waist.":
@@ -960,7 +960,7 @@ _TABLES = {
             "移植した衣装に対象キャラの肌が出るよう、ボディの肌を提供元のトーンから着用キャラのトーンへ再着色します（肌色チェンジャー）。既定でオン — オフにすると提供元の元の肌を保持します。今は肌全体をカバーし、変化量は対象の公式トーンクラスまで移動します（スタンドアロンのSkin Tone Changerと同じ）。",
         "Donor skin tone": "提供元の肌トーン",
         "auto = the donor character's official tone (pixel detection only when that is unknown). Set explicitly if the donor bundle was already recoloured.":
-            "auto = 提供元キャラの公式トーン（不明な場合のみピクセルから検出）。提供元バンドルが既に再着色済みの場合は明示的に指定してください。",
+            "自動検出では移植元キャラクターの公式の肌色を優先し、不明なときはピクセルから推定します。すでに色を編集している場合は肌色を指定してください。",
         # --- desktop-parity options added to existing tools ---
         "Blank = leave unchanged. Desktop default 0.02 (the Soft feel).":
             "空欄で変更なし。デスクトップ既定値 0.02（Soft の感触）。",
@@ -1073,7 +1073,7 @@ _TABLES = {
         "Replacement images named after the texture (e.g. ch0107_co0001_body.png).": "テクスチャ名と同名の置換画像（例: ch0107_co0001_body.png）。",
         "In the phone app pick RGBA32 (uncompressed) or an ASTC format (what SIFAS uses — encoded on-device). ETC/DXT/BC and Keep Original need the desktop tools.":
             "スマホアプリではRGBA32（非圧縮 — 端末で動作）を選んでください。圧縮形式（ASTC/ETC/DXT）とKeep Originalはデスクトップ版が必要です。",
-        "rebase = re-anchor to current local; neutralize = reset; none = scan only.": "rebase=現在のローカルに再アンカー、neutralize=リセット、none=スキャンのみ。",
+        "rebase = re-anchor to current local; neutralize = reset; none = scan only.": "現在のローカル値を基準にするか、初期化します。「検査のみ」では値を変更しません。",
         "Used when auto-detect is off or fails.": "自動検出がオフ、または失敗した場合に使用します。",
         "One per line: Bone;s=1.1,1.1,1.1;r=0,0,0;t=0,0,0;comp=1": "1行に1つ: Bone;s=1.1,1.1,1.1;r=0,0,0;t=0,0,0;comp=1",
         "e.g. slim:thick (optional; slim/default/thick).": "例: slim:thick（任意; slim/default/thick）。",
@@ -2548,7 +2548,7 @@ _VIEWER_MODEL_SAVE_TRANSLATIONS = {
     "Fit full character": ["전신에 맞춤", "全身を表示"],
     "Include the whole character. Off keeps the face and upper costume larger.": ["전신을 화면에 맞춥니다. 끄면 얼굴과 의상 상반신을 더 크게 표시합니다.", "全身を画面内に収めます。オフでは顔と衣装の上半身を大きく表示します。"],
     "Rimlight": ["림라이트", "リムライト"],
-    "MatCap": ["MatCap", "マットキャップ"],
+    "MatCap": ["맷캡", "マットキャップ"],
     "Clip nearby surfaces": ["가까운 표면 잘라내기", "近くの表面をクリップ"],
     "Near clip distance (model units)": ["절단 거리 (모델 단위)", "クリップ距離（モデル単位）"],
     "Hide surfaces closer than this distance to see and select the mesh behind them. Preview only.": ["카메라에서 이 거리보다 가까운 표면을 숨겨 뒤쪽 메시를 보고 선택합니다. 미리보기에만 적용됩니다.", "カメラからこの距離より近い表面を隠し、奥のメッシュを表示・選択します。プレビューのみに適用されます。"],
@@ -4623,3 +4623,112 @@ _MODEL_LABEL_TRANSLATIONS = {
 for _source, (_korean, _japanese) in _MODEL_LABEL_TRANSLATIONS.items():
     _TABLES["ko"].setdefault(_source, _korean)
     _TABLES["ja"].setdefault(_source, _japanese)
+
+
+_EDITOR_UI_TRANSLATIONS = {
+    "Close": ("닫기", "閉じる"),
+    "Console": ("콘솔", "コンソール"),
+    "Progress": ("진행 상태", "進捗"),
+    "Cancelled": ("취소됨", "キャンセル済み"),
+    "Save progress": ("저장 진행 상태", "保存の進捗"),
+    "MV stage preview": ("MV 무대 미리보기", "MVステージのプレビュー"),
+    "Texture": ("텍스쳐", "テクスチャ"),
+    "Character outline": ("캐릭터 외곽선", "キャラクターの輪郭線"),
+    "Body": ("몸체", "ボディ"),
+    "Faces": ("면", "面"),
+    "Selected bones": ("선택한 본", "選択したボーン"),
+    "Selected faces": ("선택한 면", "選択した面"),
+    "Save mesh edits and finish loading before restoring a transplant.": (
+        "메시 편집을 저장하고 불러오기가 끝난 뒤 이식 내용을 복원하세요.", "メッシュの編集を保存し、読み込みが終わってから移植内容を復元してください。"),
+    "The model has no verified source identity.": (
+        "이 모델의 원본을 확인할 수 없습니다.", "このモデルの元ファイルを確認できません。"),
+    "Correct invalid body values before transplanting.": (
+        "체형 조절값을 올바르게 입력한 뒤 이식하세요.", "体型の調整値を正しく入力してから移植してください。"),
+    "The model inspection snapshot is invalid.": (
+        "저장된 모델 검사 정보가 올바르지 않습니다.", "保存されたモデルの検査情報が正しくありません。"),
+    "The previous model could not be reloaded.": (
+        "이전 모델을 다시 불러오지 못했습니다.", "前のモデルを読み込み直せませんでした。"),
+    "The original model files changed. The displayed model was kept.": (
+        "원본 모델 파일이 바뀌어 화면에는 기존 모델을 유지했습니다.", "元のモデルファイルが変わったため、画面には以前のモデルを表示しています。"),
+    "Save mesh edits before changing UVs.": (
+        "메시 편집을 저장한 뒤 UV를 변경하세요.", "メッシュの編集を保存してからUVを変更してください。"),
+    "Choose a PNG smaller than 8 MiB.": ("8 MiB보다 작은 PNG를 선택하세요.", "8 MiB未満のPNGを選んでください。"),
+    "The PNG was not saved to a downloadable file.": ("PNG를 다운로드할 수 있는 파일로 저장하지 못했습니다.", "PNGをダウンロードできるファイルとして保存できませんでした。"),
+    "The lossless texture pixel reader is unavailable.": ("텍스쳐를 손실 없이 읽는 기능을 사용할 수 없습니다.", "テクスチャを可逆で読み込む機能を使用できません。"),
+    "The lossless texture PNG writer is unavailable.": ("텍스쳐를 손실 없이 PNG로 저장하는 기능을 사용할 수 없습니다.", "テクスチャを可逆PNGとして保存する機能を使用できません。"),
+    "This UV triangle repeats too many times to select safely.": ("이 UV 삼각형이 너무 많이 반복되어 선택할 수 없습니다.", "このUV三角形は繰り返しが多すぎるため選択できません。"),
+    "Finish texture editing before changing motions.": ("텍스쳐 편집을 마친 뒤 모션을 바꾸세요.", "テクスチャの編集を終えてからモーションを変更してください。"),
+    "The texture editor is unavailable for the prepared model. The current model was kept.": (
+        "새로 준비한 모델에서 텍스쳐를 편집할 수 없어 기존 모델을 유지했습니다.", "新しく準備したモデルではテクスチャを編集できないため、現在のモデルを保持しました。"),
+    "The texture catalogue could not be restored.": ("텍스쳐 목록을 복원하지 못했습니다.", "テクスチャ一覧を復元できませんでした。"),
+    "The texture documents changed while loading this motion.": ("모션을 불러오는 동안 텍스쳐 편집 내용이 바뀌었습니다.", "モーションの読み込み中にテクスチャの編集内容が変わりました。"),
+    "The texture documents could not be bound to the new model.": ("텍스쳐 편집 내용을 새 모델에 연결하지 못했습니다.", "テクスチャの編集内容を新しいモデルに引き継げませんでした。"),
+    "Invalid texture document snapshot.": ("저장된 텍스쳐 편집 정보가 올바르지 않습니다.", "保存されたテクスチャ編集情報が正しくありません。"),
+    "Invalid texture recipe.": ("텍스쳐 편집 레시피가 올바르지 않습니다.", "テクスチャの編集レシピが正しくありません。"),
+    "The costume operation could not be started.": ("의상 편집 작업을 시작하지 못했습니다.", "衣装の編集処理を開始できませんでした。"),
+    "The costume operation did not publish a model.": ("의상 편집 결과에 저장된 모델이 없습니다.", "衣装の編集結果に保存されたモデルがありません。"),
+    "Change a model value before saving.": ("모델에서 값을 변경한 뒤 저장하세요.", "モデルの値を変更してから保存してください。"),
+    "The 3D preview could not start.": ("3D 미리보기를 시작하지 못했습니다.", "3Dプレビューを開始できませんでした。"),
+    "The member to follow is not loaded.": ("따라갈 멤버를 불러오지 않았습니다.", "追従するメンバーが読み込まれていません。"),
+    "The preview asset address is invalid.": ("미리보기 에셋 주소가 올바르지 않습니다.", "プレビュー用アセットのアドレスが正しくありません。"),
+    "The preview asset is unavailable. Load it again.": ("미리보기 에셋을 사용할 수 없습니다. 다시 불러오세요.", "プレビュー用アセットを使用できません。読み込み直してください。"),
+    "The 3D preview asset is too large.": ("3D 미리보기 에셋이 너무 큽니다.", "3Dプレビュー用アセットが大きすぎます。"),
+    "The animated prop preview could not be opened.": ("애니메이션 소품의 미리보기를 열지 못했습니다.", "アニメーション付き小道具のプレビューを開けませんでした。"),
+    "The game motion timeline is unavailable.": ("게임 모션 타임라인을 사용할 수 없습니다.", "ゲームモーションのタイムラインを使用できません。"),
+    "The outline editor is unavailable.": ("외곽선 편집기를 사용할 수 없습니다.", "輪郭線エディターを使用できません。"),
+    "The model has no compatible physics editor.": ("이 모델에서 사용할 수 있는 물리 편집 기능이 없습니다.", "このモデルに対応する物理編集機能がありません。"),
+    "The original motion is no longer available.": ("원래 모션을 더 이상 사용할 수 없습니다.", "元のモーションを使用できなくなりました。"),
+    "The original expression state is no longer compatible.": ("이 모델에서 원래 표정 설정을 다시 사용할 수 없습니다.", "このモデルでは元の表情設定を再適用できません。"),
+    "The file selection response is invalid.": ("파일 선택 결과가 올바르지 않습니다.", "ファイル選択の結果が正しくありません。"),
+    "The native request failed.": ("앱 요청에 실패했습니다.", "アプリへのリクエストに失敗しました。"),
+    "This action is unavailable in this window.": ("이 창에서 이 작업을 실행할 수 없습니다.", "このウィンドウではこの操作を実行できません。"),
+    "Finish the current native action first.": ("진행 중인 작업을 먼저 마치세요.", "実行中の操作を先に終えてください。"),
+    "Choose a saved file to reveal.": ("폴더에서 표시할 저장 파일을 선택하세요.", "フォルダに表示する保存済みファイルを選んでください。"),
+    "Choose a supported language.": ("지원되는 언어를 선택하세요.", "対応言語を選んでください。"),
+    "The panel width is invalid.": ("패널 너비가 올바르지 않습니다.", "パネルの幅が正しくありません。"),
+    "Choose a valid editor view.": ("사용 가능한 편집 화면을 선택하세요.", "使用できる編集画面を選んでください。"),
+    "The panel settings are invalid.": ("패널 설정이 올바르지 않습니다.", "パネル設定が正しくありません。"),
+    "Choose an available app section.": ("사용 가능한 앱 화면을 선택하세요.", "使用できるアプリの画面を選んでください。"),
+    "The native action did not finish. Try again.": ("앱 작업이 끝나지 않았습니다. 다시 시도하세요.", "アプリの操作が完了しませんでした。もう一度お試しください。"),
+    "(auto)": ("(자동)", "（自動）"),
+    "(none)": ("(없음)", "（なし）"),
+    "Could not load options.": ("선택 항목을 불러오지 못했습니다.", "選択肢を読み込めませんでした。"),
+    "Keep Original": ("원본 형식 유지", "元の形式を維持"),
+    "rebase": ("현재 로컬 값으로 기준 재설정", "現在のローカル値を基準にする"),
+    "neutralize": ("초기화", "初期化"),
+    "none": ("검사만", "検査のみ"),
+    "auto": ("자동 감지", "自動検出"),
+    "bright": ("밝은 톤", "明るめ"),
+    "default": ("기본 톤", "標準"),
+    "slight": ("살짝 어두운 톤", "やや暗め"),
+    "medium_tone": ("미디엄 톤", "中間色"),
+    "lower": ("하체", "下半身"),
+    "lower_belly": ("하체와 아랫배", "下半身と下腹部"),
+    "central": ("몸통 중앙까지", "胴の中央まで"),
+    "slim → default": ("가늘게 → 기본", "細め → 標準"),
+    "slim → thick": ("가늘게 → 굵게", "細め → 太め"),
+    "default → slim": ("기본 → 가늘게", "標準 → 細め"),
+    "default → thick": ("기본 → 굵게", "標準 → 太め"),
+    "thick → slim": ("굵게 → 가늘게", "太め → 細め"),
+    "thick → default": ("굵게 → 기본", "太め → 標準"),
+    "Package costume bundles into installer .zip packs (with thumbnail). "
+    "Rina (209) needs BOTH the masked and no-mask bundles selected together or in one Batch folder. "
+    "Costume content and verified source receipts identify companions on the same native platform. "
+    "Ambiguous or missing companions are reported before packing.": (
+        "의상 번들을 썸네일이 포함된 설치용 ZIP으로 묶습니다. 리나(209)는 보드가 있는 번들과 없는 번들을 함께 선택하거나 같은 일괄 처리 폴더에 넣으세요. 의상 내용과 확인된 원본 기록을 바탕으로 같은 플랫폼의 짝을 찾습니다. 짝을 특정할 수 없거나 파일이 빠지면 압축 전에 알려줍니다.",
+        "衣装バンドルをサムネイル付きのインストール用ZIPにまとめます。璃奈（209）はボードあり・なしの両方を選ぶか、同じ一括処理フォルダに入れてください。衣装の内容と確認済みの元ファイル記録から、同じプラットフォームの組み合わせを探します。組み合わせを特定できない場合やファイルが足りない場合は、圧縮前に表示します。"),
+    "Recolour the body skin from the donor's tone to the wearer's, so the transplanted costume shows "
+    "the target character's skin (skin tone changer). Off by default to preserve the donor's original colours. "
+    "It covers the whole skin now; the shift lands on the target's official tone class (same as the standalone Skin Tone Changer).": (
+        "이식한 의상의 몸체 피부색을 착용할 캐릭터의 공식 스킨톤에 맞춥니다. 피부 전체에 독립 스킨톤 변경 도구와 같은 변환을 적용합니다. 기본값은 끔으로, 도너의 원래 색상을 유지합니다.",
+        "移植した衣装のボディ全体の肌色を、着用するキャラクターの公式の肌色に合わせます。単体の肌色変更ツールと同じ変換を使います。初期設定はオフで、移植元の色を維持します。"),
+    "Restrict the recolour to the skin region, using the mesh's bone weights when available "
+    "(excludes skirt / sleeves / ribbon / accessories) and never dropping real skin. NOTE: torso-tight clothing "
+    "on body bones (a bodice) can't be told from chest skin, so its colour may still shift. For an exact result, "
+    "export the texture and edit it with the Skin Tone Changer. Enabled by default when matching is requested.": (
+        "메시의 본 가중치를 사용할 수 있으면 피부를 남기면서 치마·소매·리본·액세서리를 색상 변경에서 제외합니다. 몸통 본을 사용하는 몸에 붙는 의상은 가슴 피부와 구분이 어려워 색이 바뀔 수 있습니다. 영역을 정확히 지정하려면 텍스쳐를 내보낸 뒤 스킨톤 변경 도구에서 편집하세요. 스킨톤 맞추기를 켜면 기본으로 적용됩니다.",
+        "メッシュのボーンウェイトが使える場合は、肌を範囲に含めたうえでスカート・袖・リボン・アクセサリーを色変更から除外します。胴のボーンを使う体に密着した衣装は胸元の肌と区別できず、色が変わることがあります。範囲を正確に指定するには、テクスチャを書き出して肌色変更ツールで編集してください。肌色を合わせる場合は既定で有効です。"),
+}
+for _source, (_korean, _japanese) in _EDITOR_UI_TRANSLATIONS.items():
+    _TABLES["ko"][_source] = _korean
+    _TABLES["ja"][_source] = _japanese

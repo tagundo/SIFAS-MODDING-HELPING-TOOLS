@@ -33,7 +33,7 @@
   function chosenPaths(result) {
     if (result && result.cancelled === true) return [];
     if (!result || !Array.isArray(result.paths) || result.paths.length > 128 || !result.paths.every(validPath)) {
-      throw new Error("The file selection response is invalid.");
+      throw new Error(requestText("The file selection response is invalid."));
     }
     return result.paths.filter(function (path, index, list) { return list.indexOf(path) === index; });
   }
@@ -42,15 +42,15 @@
     var record = pending[message.id]; delete pending[message.id]; global.clearTimeout(record.timer);
     if (message.error) {
       var text = typeof message.error === "string" ? message.error : message.error.message;
-      record.reject(new Error(typeof text === "string" ? text.slice(0, 2048) : "The native request failed."));
+      record.reject(new Error(requestText(typeof text === "string" ? text.slice(0, 2048) : "The native request failed.")));
     } else record.resolve(message.result);
     return true;
   }
   function request(action, args) {
     if (!Object.prototype.hasOwnProperty.call(actions, action) || !supports(actions[action])) {
-      return Promise.reject(new Error("This action is unavailable in this window."));
+      return Promise.reject(new Error(requestText("This action is unavailable in this window.")));
     }
-    if (Object.keys(pending).length >= 8) return Promise.reject(new Error("Finish the current native action first."));
+    if (Object.keys(pending).length >= 8) return Promise.reject(new Error(requestText("Finish the current native action first.")));
     args = args || {};
     var message = { id: "elichika-" + (++sequence), action: action };
     if (action === "openFiles") {
@@ -61,29 +61,29 @@
     }
     if (action === "openFiles" || action === "chooseDirectory") message.title = String(args.title || "").slice(0, 160);
     if (action === "reveal") {
-      if (!validPath(args.path)) return Promise.reject(new Error("Choose a saved file to reveal."));
+      if (!validPath(args.path)) return Promise.reject(new Error(requestText("Choose a saved file to reveal.")));
       message.path = args.path;
     }
     if (action === "setFullscreen") message.enabled = args.enabled === true;
     if (action === "setLanguage") {
-      if (["en", "ko", "ja"].indexOf(args.language) < 0) return Promise.reject(new Error("Choose a supported language."));
+      if (["en", "ko", "ja"].indexOf(args.language) < 0) return Promise.reject(new Error(requestText("Choose a supported language.")));
       message.language = args.language;
     }
     if (action === "setViewerPanelWidth") {
-      if (!validPanelWidth(args.width)) return Promise.reject(new Error("The panel width is invalid."));
+      if (!validPanelWidth(args.width)) return Promise.reject(new Error(requestText("The panel width is invalid.")));
       message.width = args.width;
     }
     if (action === "setViewerFilesWidth") {
-      if (!validFilesWidth(args.width)) return Promise.reject(new Error("The panel width is invalid."));
+      if (!validFilesWidth(args.width)) return Promise.reject(new Error(requestText("The panel width is invalid.")));
       message.width = args.width;
     }
     if (action === "setEditorSurface") {
-      if (["tools", "viewer", "mv"].indexOf(args.editorSurface) < 0) return Promise.reject(new Error("Choose a valid editor view."));
+      if (["tools", "viewer", "mv"].indexOf(args.editorSurface) < 0) return Promise.reject(new Error(requestText("Choose a valid editor view.")));
       message.editorSurface = args.editorSurface;
     }
     if (action === "setPanelSettings") {
       if (["viewer", "tools", "content"].indexOf(args.panelScope) < 0 || !validPanelSettings(args.panelSettings)) {
-        return Promise.reject(new Error("The panel settings are invalid."));
+        return Promise.reject(new Error(requestText("The panel settings are invalid.")));
       }
       message.panelScope = args.panelScope;
       message.panelSettings = JSON.parse(JSON.stringify(args.panelSettings));
@@ -91,14 +91,14 @@
     if (action === "setSection") {
       if (["tools", "viewer", "mv"].indexOf(args.section) < 0 ||
           args.event !== undefined && ["ready", "change"].indexOf(args.event) < 0) {
-        return Promise.reject(new Error("Choose an available app section."));
+        return Promise.reject(new Error(requestText("Choose an available app section.")));
       }
       message.section = args.section;
       message.event = args.event || "change";
     }
     return new Promise(function (resolve, reject) {
       var timer = global.setTimeout(function () {
-        delete pending[message.id]; reject(new Error("The native action did not finish. Try again."));
+        delete pending[message.id]; reject(new Error(requestText("The native action did not finish. Try again.")));
       }, action === "openFiles" || action === "chooseDirectory" ? 300000 : 30000);
       pending[message.id] = { resolve: resolve, reject: reject, timer: timer };
       try { handler.postMessage(message); }
@@ -139,7 +139,7 @@
   function requestText(key) {
     var language = global.document && document.documentElement && document.documentElement.lang || "en";
     var index = language.split("-")[0] === "ko" ? 0 : language.split("-")[0] === "ja" ? 1 : -1;
-    return index >= 0 && REQUEST_TEXT[key] ? REQUEST_TEXT[key][index] : key;
+    return index >= 0 && REQUEST_TEXT[key] ? REQUEST_TEXT[key][index] : typeof global.T === "function" ? global.T(key) : key;
   }
   function endpoint(url) {
     try { return new global.URL(url, global.location.href).pathname; }
@@ -148,7 +148,7 @@
   function requestError(error, options, details) {
     if (error && (error.name === "AbortError" || error.viewerStale || error.requestContext)) return error;
     options = options || {}; details = details || {};
-    var reason = details.reason || error && error.message || String(error || requestText("The request failed"));
+    var reason = requestText(details.reason || error && error.message || String(error || requestText("The request failed")));
     var context = { operation: options.operation || "", stage: options.stage || "", filename: options.filename || "",
       method: details.method || "GET", url: endpoint(details.url), status: details.status || 0, code: details.code || "request_failed" };
     var prefix = [context.operation, context.stage, context.filename].filter(Boolean).join(" · ");

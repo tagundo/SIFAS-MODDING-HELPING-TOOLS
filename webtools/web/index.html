@@ -82,16 +82,16 @@
               <p class="viewer-render-note" data-i18n="The SIFAS preview pose loads automatically. You can add custom Unity motion/expression bundles. FBX motion files are not supported.">The SIFAS preview pose loads automatically. You can add custom Unity motion/expression bundles. FBX motion files are not supported.</p>
             </div>
           </details>
-          <div id="viewer-panel-width-tools" class="viewer-panel-width-tools" hidden><button id="viewer-panel-width-reset" type="button" aria-label="Restore default layout" title="Restore default layout"><span aria-hidden="true">↺</span> <span data-i18n="Default layout">Default layout</span></button></div>
+          <div id="viewer-panel-width-tools" class="viewer-panel-width-tools" hidden><button id="viewer-panel-width-reset" type="button" aria-label="Restore default layout" data-i18n-aria-label="Restore default layout" title="Restore default layout" data-i18n-title="Restore default layout"><span aria-hidden="true">↺</span> <span data-i18n="Default layout">Default layout</span></button></div>
           <p id="viewer-files-resize-help" class="sr-only" data-i18n="Drag to resize files. Left and right arrows adjust the width; Home restores the default layout.">Drag to resize files. Left and right arrows adjust the width; Home restores the default layout.</p>
           <div id="viewer-macos-save-slot" hidden></div>
         </aside>
-        <div id="viewer-files-resizer" class="viewer-files-resizer" role="separator" aria-orientation="vertical" aria-controls="viewer-files-panel" aria-label="File panel width" aria-describedby="viewer-files-resize-help" tabindex="0" hidden><span aria-hidden="true"></span></div>
+        <div id="viewer-files-resizer" class="viewer-files-resizer" role="separator" aria-orientation="vertical" aria-controls="viewer-files-panel" aria-label="File panel width" data-i18n-aria-label="File panel width" aria-describedby="viewer-files-resize-help" tabindex="0" hidden><span aria-hidden="true"></span></div>
         <div class="viewer-main">
           <div class="viewer-inspect-layout">
           <div class="viewer-model-panel">
           <button id="viewer-model-restore" class="viewer-model-restore" type="button" aria-controls="viewer-stage" aria-pressed="false" hidden><span class="viewer-model-restore-icon" aria-hidden="true"></span><span data-i18n="Show model">Show model</span></button>
-          <div id="viewer-stage" class="viewer-stage" aria-label="3D model">
+          <div id="viewer-stage" class="viewer-stage" aria-label="3D model" data-i18n-aria-label="3D model">
             <div id="viewer-empty" class="viewer-empty" data-i18n="Your model will appear here.">Your model will appear here.</div>
             <div id="viewer-busy" class="viewer-busy" hidden><span class="viewer-spinner" aria-hidden="true"></span><span data-i18n="Preparing model…">Preparing model…</span><button id="viewer-cancel" type="button" data-i18n="Cancel" hidden>Cancel</button></div>
             <div id="viewer-stage-tools-top" class="viewer-stage-tools viewer-stage-tools-top" data-viewer-hud-edge="top">
@@ -106,7 +106,7 @@
                 </div>
               </details>
               <div class="viewer-primary-tools">
-                <div id="viewer-pose-actions" class="viewer-pose-actions viewer-toolbar-segment" role="group" aria-label="Pose">
+                <div id="viewer-pose-actions" class="viewer-pose-actions viewer-toolbar-segment" role="group" aria-label="Pose" data-i18n-aria-label="Pose">
                   <button id="viewer-pose-basic" data-viewer-hud-control type="button" aria-pressed="false" data-i18n="Basic pose" disabled>Basic pose</button>
                   <button id="viewer-pose-preview" data-viewer-hud-control type="button" aria-pressed="false" aria-describedby="viewer-pose-help" data-i18n="Posed view" disabled>Posed view</button>
                 </div>
@@ -119,7 +119,7 @@
               </div>
             </div>
             <div id="viewer-stage-tools-bottom" class="viewer-stage-tools viewer-stage-tools-bottom" data-viewer-hud-edge="bottom">
-              <div class="viewer-camera-actions viewer-toolbar-segment" role="group" aria-label="Camera">
+              <div class="viewer-camera-actions viewer-toolbar-segment" role="group" aria-label="Camera" data-i18n-aria-label="Camera">
                 <button type="button" data-viewer-hud-control data-viewer-view="front" data-i18n="Front">Front</button>
                 <button type="button" data-viewer-hud-control data-viewer-view="back" data-i18n="Back">Back</button>
                 <button type="button" data-viewer-hud-control data-viewer-view="left" data-i18n="Left side">Left side</button>
@@ -144,7 +144,7 @@
             </div>
           </div>
           </div>
-          <div id="viewer-panel-resizer" class="viewer-panel-resizer" role="separator" aria-orientation="vertical" aria-controls="viewer-control-panel" aria-label="Adjustment panel width" aria-describedby="viewer-panel-resize-help" tabindex="0" hidden><span aria-hidden="true"></span></div>
+          <div id="viewer-panel-resizer" class="viewer-panel-resizer" role="separator" aria-orientation="vertical" aria-controls="viewer-control-panel" aria-label="Adjustment panel width" data-i18n-aria-label="Adjustment panel width" aria-describedby="viewer-panel-resize-help" tabindex="0" hidden><span aria-hidden="true"></span></div>
           <div id="viewer-control-panel" class="viewer-control-panel">
           <p id="viewer-panel-resize-help" class="sr-only" data-i18n="Drag to resize. Left and right arrows adjust the width; Home restores the default layout.">Drag to resize. Left and right arrows adjust the width; Home restores the default layout.</p>
           <details id="viewer-display-options" class="viewer-options">
@@ -154,8 +154,8 @@
               <label><input id="viewer-wireframe" type="checkbox"><span data-i18n="Wireframe">Wireframe</span></label>
               <label><span data-i18n="Background">Background</span><select id="viewer-background"><option value="light" data-i18n="Light">Light</option><option value="dark" data-i18n="Dark">Dark</option></select></label>
               <label><span data-i18n="Materials">Materials</span><select id="viewer-shader" disabled><option value="sifas" data-i18n="SIFAS material preview">SIFAS material preview</option><option value="basic" data-i18n="Basic textures">Basic textures</option></select></label>
-              <label class="viewer-rimlight-option" title="Preview lighting only; saved model materials stay unchanged."><input id="viewer-rimlight" type="checkbox"><span data-i18n="Rimlight">Rimlight</span></label>
-              <label class="viewer-matcap-option" title="Preview lighting only; saved model materials stay unchanged."><input id="viewer-matcap" type="checkbox" checked><span data-i18n="MatCap">MatCap</span></label>
+              <label class="viewer-rimlight-option" title="Preview lighting only; saved model materials stay unchanged." data-i18n-title="Preview lighting only; saved model materials stay unchanged."><input id="viewer-rimlight" type="checkbox"><span data-i18n="Rimlight">Rimlight</span></label>
+              <label class="viewer-matcap-option" title="Preview lighting only; saved model materials stay unchanged." data-i18n-title="Preview lighting only; saved model materials stay unchanged."><input id="viewer-matcap" type="checkbox" checked><span data-i18n="MatCap">MatCap</span></label>
               <label class="viewer-near-clip-option"><input id="viewer-near-clip" type="checkbox" aria-describedby="viewer-near-clip-help"><span data-i18n="Clip nearby surfaces">Clip nearby surfaces</span></label>
               <label><span data-i18n="Near clip distance (model units)">Near clip distance (model units)</span><input id="viewer-near-clip-distance" type="number" min="0.001" max="10" step="0.005" value="0.03" disabled style="width:90px"></label>
               <label class="viewer-fov"><span data-i18n="Perspective">Perspective</span><input id="viewer-fov" type="range" min="10" max="80" step="1" value="35"><output id="viewer-fov-value">35°</output></label>
@@ -215,7 +215,7 @@
             <p id="viewer-save-status" class="viewer-render-note" role="status" aria-live="polite"></p>
             <p id="viewer-save-result-note" class="viewer-render-note" hidden></p>
             <p id="viewer-save-held-note" class="viewer-render-note" hidden></p>
-            <progress id="viewer-save-progress" aria-label="Save progress" hidden></progress>
+            <progress id="viewer-save-progress" aria-label="Save progress" data-i18n-aria-label="Save progress" hidden></progress>
             <ul id="viewer-save-output-list" class="viewer-save-output-list" hidden></ul>
             <div class="viewer-save-actions">
               <button id="viewer-open-saved" type="button" data-i18n="Open saved result" hidden>Open saved result</button>
@@ -243,7 +243,7 @@
             <div id="viewer-pose-gaze"></div>
             <p id="viewer-rig-status" class="viewer-render-note" role="status"></p>
           </details>
-          <div id="viewer-texture-tool-slot" data-panel-setting="true" data-panel-title="Texture editor" aria-label="Texture editor"></div>
+          <div id="viewer-texture-tool-slot" data-panel-setting="true" data-panel-title="Texture editor" aria-label="Texture editor" data-i18n-aria-label="Texture editor"></div>
           <details id="viewer-expression-adjustments" class="viewer-adjustments viewer-expression-adjustments">
             <summary><span id="viewer-expression-title" data-i18n="Facial expression">Facial expression</span></summary>
             <section id="viewer-expression-panel" class="viewer-control-section" aria-labelledby="viewer-expression-title">
@@ -264,9 +264,9 @@
           </details>
           <details id="viewer-body-adjustments" class="viewer-adjustments viewer-body-adjustments" open>
             <summary data-i18n="Body and outfit">Body and outfit</summary>
-            <div id="viewer-editor-tabs" class="viewer-editor-tabs" role="tablist" aria-label="Body editing tools">
-              <button id="viewer-editor-node-tab" type="button" role="tab" aria-selected="true" aria-controls="viewer-editor-node-panel" tabindex="0"><span data-i18n="Node Scaling">Node Scaling</span><output id="viewer-editor-node-count" aria-label="Node edits">0</output></button>
-              <button id="viewer-editor-mesh-tab" type="button" role="tab" aria-selected="false" aria-controls="viewer-editor-mesh-panel" tabindex="-1"><span data-i18n="Mesh Baker">Mesh Baker</span><output id="viewer-editor-mesh-count" aria-label="Mesh edits">0</output></button>
+            <div id="viewer-editor-tabs" class="viewer-editor-tabs" role="tablist" aria-label="Body editing tools" data-i18n-aria-label="Body editing tools">
+              <button id="viewer-editor-node-tab" type="button" role="tab" aria-selected="true" aria-controls="viewer-editor-node-panel" tabindex="0"><span data-i18n="Node Scaling">Node Scaling</span><output id="viewer-editor-node-count" aria-label="Node edits" data-i18n-aria-label="Node edits">0</output></button>
+              <button id="viewer-editor-mesh-tab" type="button" role="tab" aria-selected="false" aria-controls="viewer-editor-mesh-panel" tabindex="-1"><span data-i18n="Mesh Baker">Mesh Baker</span><output id="viewer-editor-mesh-count" aria-label="Mesh edits" data-i18n-aria-label="Mesh edits">0</output></button>
             </div>
             <section id="viewer-editor-node-panel" class="viewer-editor-panel" role="tabpanel" aria-labelledby="viewer-editor-node-tab">
               <p class="viewer-render-note" data-i18n="New edits here use node settings. Existing edits keep their save method.">New edits here use node settings. Existing edits keep their save method.</p>
@@ -468,7 +468,7 @@
       <div id="mv-save-result" class="mv-save-result" hidden></div>
       <div class="mv-workspace" id="mv-workspace">
         <div class="mv-preview">
-          <div id="mv-scene" class="mv-scene"></div>
+          <div id="mv-scene" class="mv-scene" role="group" aria-label="MV stage preview" data-i18n-aria-label="MV stage preview"></div>
           <p id="mv-empty-preview" class="mv-empty-preview" data-i18n="Open an MV to preview its stage and timeline.">Open an MV to preview its stage and timeline.</p>
           <div id="mv-import-progress" class="mv-import-progress" role="group" aria-labelledby="mv-import-step" hidden>
             <div class="mv-import-head">

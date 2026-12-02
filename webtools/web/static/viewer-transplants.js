@@ -392,7 +392,7 @@
         var targets = c.targetMeshes || [], targetKey = JSON.stringify(targets);
         if (entry.targetMesh && entry.targetMeshKey !== targetKey) {
           entry.targetMeshKey = targetKey; var previous = entry.targetMesh.value;
-          entry.targetMesh.replaceChildren(element("option", { value: "", text: "Body" }));
+          entry.targetMesh.replaceChildren(element("option", { value: "", text: "Body", "data-transplant-label": "Body" }));
           targets.forEach(function (mesh) { entry.targetMesh.appendChild(element("option", { value: mesh.value, text: mesh.label, "data-head-mesh": mesh.head ? "true" : "false" })); });
           if (targets.some(function (mesh) { return mesh.value === previous; })) entry.targetMesh.value = previous;
           else { var bodyMesh = targets.find(function (mesh) { return /^Body(?:_|$)/i.test(mesh.label); }); entry.targetMesh.value = bodyMesh ? bodyMesh.value : ""; }

@@ -350,7 +350,6 @@
     const editorClear = 0x111522;
     renderer.setClearColor(editorClear);
     renderer.shadowMap.type = T.PCFSoftShadowMap;
-    renderer.domElement.setAttribute("aria-label", "MV stage preview");
     mount.appendChild(renderer.domElement);
     const split = global.MVStudioSplit?.create(T, renderer);
     const physicsClock = global.MVStudioPhysics?.createClock();
