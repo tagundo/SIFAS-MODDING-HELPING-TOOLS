@@ -208,7 +208,7 @@ def _source_mips(levels, level, scale, filter_mode):
     return [(np.asarray(levels[base]), 1. - weight), (np.asarray(levels[base + 1]), weight)]
 
 
-def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, budget, detail, color):
+def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, budget, detail, color, *, preserve_edges):
     width, height = image.size
     old = np.asarray(image)
     footprint = _triangle_texels(moved, selected, width, height, sampler[0] != 0, sampler[-2:], budget)
@@ -218,10 +218,10 @@ def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, b
     shared = int(np.count_nonzero(footprint & occupied))
     footprint &= ~occupied
     result = old.copy()
-    interior = None
-    if detail is not None:
+    detail_mask = footprint if detail is not None else None
+    if detail_mask is not None and preserve_edges:
         with Image.fromarray(footprint.astype(np.uint8) * 255) as mask, mask.filter(ImageFilter.MinFilter(5)) as eroded:
-            interior = np.asarray(eroded) != 0
+            detail_mask = np.asarray(eroded) != 0
     for start in range(0, height, 64):
         rows, cols = np.nonzero(footprint[start:start + 64])
         if not len(cols):
@@ -232,10 +232,10 @@ def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, b
         samples = [(_sample(level, u * level.shape[1] - .5, v * level.shape[0] - .5, sampler), weight)
                    for level, weight in source]
         values = samples[0][0] if len(samples) == 1 else np.rint(sum(pixels * weight for pixels, weight in samples)).astype(np.uint8)
-        if interior is not None:
-            inside = interior[rows, cols]
-            values[inside, :3] = _detail_values(values[inside], old, u[inside] * width - .5,
-                                                v[inside] * height - .5, detail, sampler, color)
+        if detail_mask is not None:
+            enhance = detail_mask[rows, cols]
+            values[enhance, :3] = _detail_values(values[enhance], old, u[enhance] * width - .5,
+                                                 v[enhance] * height - .5, detail, sampler, color)
         result[rows, cols] = values
     return result, shared
 
@@ -283,6 +283,7 @@ def apply(record, operation):
     tree["m_IndexBuffer"] = ordered.tobytes()
 
     written, shared_mips = [], 0
+    preserve_edges = operation.get("preserveEdges", True)
     for slot, obj, key in maps:
         sampler = key[5]
         payload = bytearray()
@@ -291,7 +292,8 @@ def apply(record, operation):
             for level, image in enumerate(levels):
                 detail = _detail_source(image, uv, selected) if level == 0 and operation["upscale"] == "waifu2x" else None
                 source = _source_mips(levels, level, operation["scale"], sampler[0])
-                pixels, shared = _patch_level(image, source, uv, moved, selected, kept, transform, sampler, budget, detail, slot == "_MainTex")
+                pixels, shared = _patch_level(image, source, uv, moved, selected, kept, transform, sampler,
+                                              budget, detail, slot == "_MainTex", preserve_edges=preserve_edges)
                 if not level and shared:
                     raise ValueError("The enlarged selection overlaps another face at the requested texture resolution.")
                 shared_mips += shared

@@ -68,6 +68,9 @@ class UVMoveTests(unittest.TestCase):
             texture = dict(ident, id=str(tex_id))
             state = {"version": 1, "meshes": [{"mesh": ident, "uvMove":
                      {"texture": texture, "faces": [1], "scale": 3, "upscale": "original"}}]}
+            invalid_move = dict(state["meshes"][0]["uvMove"], preserveEdges="false")
+            with self.assertRaisesRegex(ValueError, "Invalid UV enlargement selection"):
+                viewer_mesh_tools.export(token, dict(state, meshes=[{"mesh": ident, "uvMove": invalid_move}]), Path(root) / "copies")
             saved = viewer_mesh_tools.export(token, state, Path(root) / "copies")
             self.assertEqual(path.read_bytes(), raw)
             change = saved["summary"][0]
@@ -123,6 +126,36 @@ class UVMoveTests(unittest.TestCase):
         for _, obj, _ in viewer_uv_move._materials(record, operation["texture"]):
             reference = original_records[0][5][(0, str(obj.path_id))]
             self.assertEqual(obj.read().image.tobytes(), reference.read().image.tobytes())
+
+    def test_waifu_edge_option_extends_detail_to_moved_edges_on_all_maps(self):
+        raw, _, tex_id = fixture()
+
+        def move(upscale, **options):
+            env, records = viewer_mesh_tools._mesh_records(raw, 0)
+            record = records[0]
+            texture = dict(record[0], id=str(tex_id))
+            guide = (np.full((256, 256), 12, dtype=np.int16), 0, 0)
+            with patch.object(viewer_uv_move, "_detail_source", return_value=guide):
+                viewer_uv_move.apply(record, {"texture": texture, "faces": [1], "scale": 3, "upscale": upscale, **options})
+            _, saved = viewer_mesh_tools._mesh_records(env.file.save(packer="original"), 0)
+            return saved[0], {name: np.asarray(obj.read().image) for name, obj, _ in viewer_uv_move._materials(saved[0], texture)}
+
+        record, original = move("original")
+        _, protected = move("waifu2x")
+        _, enhanced = move("waifu2x", preserveEdges=False)
+        mesh = record[1]
+        tree = mesh.read_typetree()
+        faces, _, _ = viewer_mesh_tools._triangles(tree, tree["m_VertexData"]["m_VertexCount"])
+        _, uv, _, _ = viewer_mesh_tools._arrays(mesh, tree)
+        triangle = uv[faces[1]]
+        edges = [(1 - weight) * triangle[first] + weight * triangle[second]
+                 for first, second in ((0, 1), (1, 2), (2, 0)) for weight in np.linspace(0, 1, 21)]
+        for slot in viewer_uv_move.SLOTS:
+            base_samples = [linear_sample(original[slot], point) for point in edges]
+            np.testing.assert_allclose([linear_sample(protected[slot], point) for point in edges], base_samples, err_msg=slot)
+            self.assertTrue(any(np.any(linear_sample(enhanced[slot], point)[:3] > base[:3])
+                                for point, base in zip(edges, base_samples)), slot)
+            np.testing.assert_array_equal(enhanced[slot][..., 3], original[slot][..., 3], err_msg=slot)
 
 
 if __name__ == "__main__":
