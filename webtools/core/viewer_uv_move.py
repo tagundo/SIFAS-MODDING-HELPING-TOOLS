@@ -18,6 +18,7 @@ from graft_uv_reuse import _triangle_texels
 SLOTS = ("_MainTex", "_RimlightTex", "_MatcapMaskTex")
 SCALES = (2, 3, 4)
 UV_MODES = ("original", "waifu2x")
+EDGE_TRANSITION_TEXELS = 4
 
 
 def waifu_binary():
@@ -208,7 +209,26 @@ def _source_mips(levels, level, scale, filter_mode):
     return [(np.asarray(levels[base]), 1. - weight), (np.asarray(levels[base + 1]), weight)]
 
 
-def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, budget, detail, color, *, preserve_edges):
+def _edge_strengths(footprint, smooth_edges):
+    with Image.fromarray(footprint.astype(np.uint8)) as mask:
+        layer = mask.filter(ImageFilter.MinFilter(5))
+    try:
+        if not smooth_edges:
+            return np.asarray(layer) != 0
+        # Keep the existing two-texel protected edge. Each successive erosion
+        # adds a step of strength further inward without changing the samples.
+        strengths = np.array(layer)
+        for _ in range(EDGE_TRANSITION_TEXELS - 1):
+            smaller = layer.filter(ImageFilter.MinFilter(3))
+            layer.close()
+            layer = smaller
+            strengths += np.asarray(layer)
+        return strengths
+    finally:
+        layer.close()
+
+
+def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, budget, detail, color, *, preserve_edges, smooth_edges):
     width, height = image.size
     old = np.asarray(image)
     footprint = _triangle_texels(moved, selected, width, height, sampler[0] != 0, sampler[-2:], budget)
@@ -218,10 +238,9 @@ def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, b
     shared = int(np.count_nonzero(footprint & occupied))
     footprint &= ~occupied
     result = old.copy()
-    detail_mask = footprint if detail is not None else None
-    if detail_mask is not None and preserve_edges:
-        with Image.fromarray(footprint.astype(np.uint8) * 255) as mask, mask.filter(ImageFilter.MinFilter(5)) as eroded:
-            detail_mask = np.asarray(eroded) != 0
+    strengths = None
+    if detail is not None:
+        strengths = _edge_strengths(footprint, smooth_edges) if preserve_edges else footprint
     for start in range(0, height, 64):
         rows, cols = np.nonzero(footprint[start:start + 64])
         if not len(cols):
@@ -232,10 +251,16 @@ def _patch_level(image, source, uv, moved, selected, kept, transform, sampler, b
         samples = [(_sample(level, u * level.shape[1] - .5, v * level.shape[0] - .5, sampler), weight)
                    for level, weight in source]
         values = samples[0][0] if len(samples) == 1 else np.rint(sum(pixels * weight for pixels, weight in samples)).astype(np.uint8)
-        if detail_mask is not None:
-            enhance = detail_mask[rows, cols]
-            values[enhance, :3] = _detail_values(values[enhance], old, u[enhance] * width - .5,
-                                                 v[enhance] * height - .5, detail, sampler, color)
+        if strengths is not None:
+            weights = strengths[rows, cols]
+            enhance = weights > 0
+            base = values[enhance]
+            rgb = _detail_values(base, old, u[enhance] * width - .5, v[enhance] * height - .5, detail, sampler, color)
+            if smooth_edges:
+                base_rgb = base[:, :3].astype(np.int16)
+                delta = rgb - base_rgb
+                rgb = base_rgb + np.rint(delta * weights[enhance, None] / EDGE_TRANSITION_TEXELS)
+            values[enhance, :3] = rgb
         result[rows, cols] = values
     return result, shared
 
@@ -284,6 +309,7 @@ def apply(record, operation):
 
     written, shared_mips = [], 0
     preserve_edges = operation.get("preserveEdges", True)
+    smooth_edges = preserve_edges and operation.get("smoothEdges", False)
     for slot, obj, key in maps:
         sampler = key[5]
         payload = bytearray()
@@ -293,7 +319,8 @@ def apply(record, operation):
                 detail = _detail_source(image, uv, selected) if level == 0 and operation["upscale"] == "waifu2x" else None
                 source = _source_mips(levels, level, operation["scale"], sampler[0])
                 pixels, shared = _patch_level(image, source, uv, moved, selected, kept, transform, sampler,
-                                              budget, detail, slot == "_MainTex", preserve_edges=preserve_edges)
+                                              budget, detail, slot == "_MainTex", preserve_edges=preserve_edges,
+                                              smooth_edges=smooth_edges)
                 if not level and shared:
                     raise ValueError("The enlarged selection overlaps another face at the requested texture resolution.")
                 shared_mips += shared

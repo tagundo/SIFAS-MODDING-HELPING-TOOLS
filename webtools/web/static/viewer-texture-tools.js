@@ -231,6 +231,7 @@
     "Original sampling": ["원본 샘플링", "元のサンプリング"],
     "Local Waifu2x": ["로컬 Waifu2x", "ローカルWaifu2x"],
     "Preserve original edge samples": ["경계에 원본 샘플 유지", "境界の元のサンプルを保持"],
+    "Smooth edge transition": ["부드러운 경계 전환", "境界をなだらかに切り替える"],
     "Local Waifu2x is unavailable.": ["로컬 Waifu2x를 사용할 수 없습니다.", "ローカルWaifu2xを利用できません。"],
     "Waifu2x uses the executable on the device running Elichika.": ["Waifu2x는 Elichika가 실행 중인 기기의 로컬 실행 파일을 사용합니다.", "Waifu2xはElichikaを実行している端末のローカル実行ファイルを使います。"],
     "Save and open UV copy": ["UV 편집본 저장 후 열기", "UV編集コピーを保存して開く"],
@@ -460,7 +461,10 @@
     var uvMoveUpscale = select(uvMoveMenu, "Upscaling", [["original", "Original sampling"], ["waifu2x", "Local Waifu2x"]], "viewer-texture-uv-move-upscale");
     var uvMoveEdgeOptions = node("div", uvMoveMenu); uvMoveEdgeOptions.hidden = true;
     var uvMovePreserveEdges = check(uvMoveEdgeOptions, "Preserve original edge samples", true, "viewer-texture-uv-move-preserve-edges");
+    var uvMoveSmoothOptions = node("div", uvMoveEdgeOptions); uvMoveSmoothOptions.hidden = true;
+    var uvMoveSmoothEdges = check(uvMoveSmoothOptions, "Smooth edge transition", false, "viewer-texture-uv-move-smooth-edges");
     listen(uvMoveUpscale, "change", refreshButtons);
+    listen(uvMovePreserveEdges, "change", refreshButtons);
     var waifuStatus = node("p", uvMoveMenu, "Waifu2x uses the executable on the device running Elichika.", "viewer-texture-hint");
     var uvMoveApply = button(uvMoveMenu, "Save and open UV copy", moveUVSelection, "viewer-texture-uv-move-apply");
     var clipboardActions = node("div", paintPanel, null, "viewer-texture-actions"), clipboardButtons = {};
@@ -1091,7 +1095,10 @@
       }
       var move = { texture: Object.assign({}, active.record.texture), scale: Number(uvMoveScale.value), upscale: uvMoveUpscale.value,
         faces: rows.map(function (row) { return row.face + mapping.firstFace; }).sort(function (a, b) { return a - b; }) };
-      if (move.upscale === "waifu2x") move.preserveEdges = uvMovePreserveEdges.checked;
+      if (move.upscale === "waifu2x") {
+        move.preserveEdges = uvMovePreserveEdges.checked;
+        move.smoothEdges = move.preserveEdges && uvMoveSmoothEdges.checked;
+      }
       var born = epoch, pending, opened;
       try {
         pending = options.saveUVMove(mapping.mesh, move);
@@ -1670,6 +1677,8 @@
       if (!waifuAvailable) uvMoveUpscale.value = "original";
       uvMoveEdgeOptions.hidden = uvMoveUpscale.value !== "waifu2x";
       uvMovePreserveEdges.disabled = uvMoveEdgeOptions.hidden || blocked || pending;
+      uvMoveSmoothOptions.hidden = uvMoveEdgeOptions.hidden || !uvMovePreserveEdges.checked;
+      uvMoveSmoothEdges.disabled = uvMoveSmoothOptions.hidden || blocked || pending;
       waifuStatus.hidden = waifuAvailable;
       refreshToolstrip();
       if (pending !== notifiedPending) { notifiedPending = pending; if (options.onPendingChange) options.onPendingChange(pending); else if (options.onChange) options.onChange(); }

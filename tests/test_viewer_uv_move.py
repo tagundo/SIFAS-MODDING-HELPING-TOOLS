@@ -68,9 +68,10 @@ class UVMoveTests(unittest.TestCase):
             texture = dict(ident, id=str(tex_id))
             state = {"version": 1, "meshes": [{"mesh": ident, "uvMove":
                      {"texture": texture, "faces": [1], "scale": 3, "upscale": "original"}}]}
-            invalid_move = dict(state["meshes"][0]["uvMove"], preserveEdges="false")
-            with self.assertRaisesRegex(ValueError, "Invalid UV enlargement selection"):
-                viewer_mesh_tools.export(token, dict(state, meshes=[{"mesh": ident, "uvMove": invalid_move}]), Path(root) / "copies")
+            for key in ("preserveEdges", "smoothEdges"):
+                invalid_move = dict(state["meshes"][0]["uvMove"], **{key: "false"})
+                with self.assertRaisesRegex(ValueError, "Invalid UV enlargement selection"):
+                    viewer_mesh_tools.export(token, dict(state, meshes=[{"mesh": ident, "uvMove": invalid_move}]), Path(root) / "copies")
             saved = viewer_mesh_tools.export(token, state, Path(root) / "copies")
             self.assertEqual(path.read_bytes(), raw)
             change = saved["summary"][0]
@@ -156,6 +157,37 @@ class UVMoveTests(unittest.TestCase):
             self.assertTrue(any(np.any(linear_sample(enhanced[slot], point)[:3] > base[:3])
                                 for point, base in zip(edges, base_samples)), slot)
             np.testing.assert_array_equal(enhanced[slot][..., 3], original[slot][..., 3], err_msg=slot)
+
+    def test_smooth_edge_ramps_only_the_bounded_rgb_detail(self):
+        original = np.empty((64, 64, 4), dtype=np.uint8)
+        original[..., :3] = [40, 70, 100]
+        original[..., 3] = np.arange(64) * 3
+        uv = np.array([[.125, .125], [.375, .125], [.375, .375], [.125, .375]])
+        selected = [[0, 1, 2], [0, 2, 3]]
+        transform = viewer_uv_move.UVTransform((2, 2), (.1875, .1875))
+        moved = transform.remap_uv(uv)
+
+        def render(detail, smooth_edges):
+            with Image.fromarray(original) as image:
+                result, _ = viewer_uv_move._patch_level(image, [(original, 1)], uv, moved, selected, [],
+                    transform, (1, 1, 0, 0, 0), [1_000_000], detail, True,
+                    preserve_edges=True, smooth_edges=smooth_edges)
+            return result
+
+        guide = (np.zeros((1, 1)), 0, 0)
+        with patch.object(viewer_uv_move, "_detail_values", side_effect=lambda values, *_: values[:, :3] + 12):
+            base = render(None, False)
+            hard = render(guide, False)
+            smooth = render(guide, True)
+        row = 20  # Well inside the enlarged square in Y.
+        start = int(np.flatnonzero(base[row, :, 3] != original[row, :, 3])[0])
+        expected = np.array([0, 0, 3, 6, 9, 12, 12])
+        np.testing.assert_array_equal(smooth[row, start:start + 7, :3] - base[row, start:start + 7, :3],
+                                      np.repeat(expected[:, None], 3, axis=1))
+        np.testing.assert_array_equal(hard[row, start:start + 7, 0] - base[row, start:start + 7, 0],
+                                      [0, 0, 12, 12, 12, 12, 12])
+        np.testing.assert_array_equal(smooth[..., 3], base[..., 3])
+        np.testing.assert_array_equal(smooth[:3], original[:3])
 
 
 if __name__ == "__main__":

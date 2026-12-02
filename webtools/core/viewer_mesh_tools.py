@@ -504,8 +504,8 @@ def export(token, state, output_dir, *, body_state=None):
             from .viewer_uv_move import SCALES, UV_MODES, waifu_binary
             move = operation['uvMove']
             if (len(state['meshes']) != 1 or set(operation) != {'mesh', 'uvMove'} or
-                    not isinstance(move, dict) or set(move) - {'preserveEdges'} != {'texture', 'faces', 'scale', 'upscale'} or
-                    type(move.get('preserveEdges', True)) is not bool or
+                    not isinstance(move, dict) or set(move) - {'preserveEdges', 'smoothEdges'} != {'texture', 'faces', 'scale', 'upscale'} or
+                    type(move.get('preserveEdges', True)) is not bool or type(move.get('smoothEdges', False)) is not bool or
                     not isinstance(move['faces'], list) or not 1 <= len(move['faces']) <= MAX_TRIANGLES or
                     any(type(face) is not int or not 0 <= face < MAX_TRIANGLES for face in move['faces']) or
                     move['faces'] != sorted(set(move['faces'])) or type(move['scale']) is not int or
