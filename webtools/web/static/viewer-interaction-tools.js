@@ -170,13 +170,24 @@
       if (menu.style.top !== menuTop) menu.style.top = menuTop; if (menu.style.left !== menuLeft) menu.style.left = menuLeft;
     }
     function finishTouchZoom() { if (touchZoom && touchZoom.controls) touchZoom.controls.enabled = touchZoom.enabled; touchZoom = null; }
+    function endPointer(event) {
+      if (!pointers.delete(event.pointerId)) return;
+      if (touchZoom && touchZoom.id === event.pointerId) finishTouchZoom();
+      if (!pointers.size) {
+        if (!spaceHeld) restoreTemporary();
+        if (buttons.orbit.disabled) refresh();
+      }
+    }
+    function cancelInteraction() {
+      finishTouchZoom(); pointers.clear(); spaceHeld = false; restoreTemporary(); closeMenu(); refresh();
+    }
     function attachCanvas() {
       var next = runtime().domElement; if (next === canvas) return;
       canvasRemovers.forEach(function (remove) { remove(); }); canvasRemovers = []; finishTouchZoom(); pointers.clear(); canvas = next;
       if (!canvas) return;
       if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
       listen(canvas, "pointerdown", function (event) {
-        pointers.add(event.pointerId); canvas.focus({ preventScroll: true });
+        canvas.focus({ preventScroll: true });
         if (pointers.size > 1) { finishTouchZoom(); return; }
         if (navigation === "zoom" && mode !== "edit" && event.pointerType === "touch" && !context().disabled) {
           var r = runtime(); touchZoom = { id: event.pointerId, y: event.clientY, controls: r.controls, enabled: r.controls && r.controls.enabled };
@@ -194,7 +205,7 @@
         if (distance > 0) r.camera.position.copy(r.controls.target).add(delta.multiplyScalar(Math.max(minimum, Math.min(maximum, distance * factor)) / distance));
         r.controls.update(); if (r.requestRender) r.requestRender(); event.preventDefault(); event.stopImmediatePropagation();
       }, true, canvasRemovers);
-      ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (name) { listen(canvas, name, function (event) { pointers.delete(event.pointerId); if (touchZoom && touchZoom.id === event.pointerId) finishTouchZoom(); if (!pointers.size && !spaceHeld) restoreTemporary(); }, true, canvasRemovers); });
+      listen(canvas, "lostpointercapture", endPointer, true, canvasRemovers);
     }
     function viewportFocus(target) { return target === canvas || target === stage || host.contains(target); }
     function typing(target) { return target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)); }
@@ -222,8 +233,16 @@
       else if (key === "e") { event.preventDefault(); if (!lastEdit || !chooseEdit(lastEdit)) { menuItems(); menu.hidden = false; attr(buttons.edit, "aria-expanded", true); buttons.edit.focus(); } }
     }, true);
     listen(document, "keyup", function (event) { if (event.code === "Space") { spaceHeld = false; restoreTemporary(); } }, true);
-    listen(global, "blur", function () { finishTouchZoom(); pointers.clear(); spaceHeld = false; restoreTemporary(); closeMenu(); });
-    listen(document, "pointerdown", function (event) { if (!host.contains(event.target)) closeMenu(); }, true);
+    listen(global, "blur", cancelInteraction);
+    listen(document, "visibilitychange", function () { if (document.hidden) cancelInteraction(); });
+    // OrbitControls releases mouse drags on the document, including when
+    // the button comes up over the inspector. Track the same complete gesture.
+    listen(document, "pointerdown", function (event) {
+      if (event.target === canvas) pointers.add(event.pointerId);
+      if (!host.contains(event.target)) closeMenu();
+    }, true);
+    listen(document, "pointerup", endPointer, true);
+    listen(document, "pointercancel", endPointer, true);
     listen(document, "change", function (event) {
       var target = event.target; if (!target || !target.id || !/^(viewer-texture-scene-mode|viewer-mesh-(modify|deleter)-scene-mode|viewer-outline-scene-mode)$/.test(target.id)) return;
       var list = actions(), source = list.find(function (item) { return item.control === target.id && item.active; }); if (source) lastEdit = source.key; refresh();

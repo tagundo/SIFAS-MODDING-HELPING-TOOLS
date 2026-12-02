@@ -1654,6 +1654,7 @@
     }
     function setSceneMode(mode) {
       if (["orbit", "brush", "face", "uv-island", "connected", "skin", "exclude"].indexOf(mode) < 0) return sceneMode;
+      if (mode !== sceneMode) releaseModelPointer();
       if (brushStroke) cancelModelBrush();
       sceneMode = mode; sceneSelect.value = mode; modelCursor.hidden = true;
       skinSampleButton.setAttribute("aria-pressed", String(mode === "skin"));
@@ -2399,11 +2400,20 @@
         if (stroke.done) finishModelBrush(stroke); else refreshButtons();
       }).catch(function (err) { if (stroke === brushStroke) cancelModelBrush(); if (err.name !== "AbortError") say("", err.message); });
     }
+    function releaseModelPointer() {
+      var previous = pointer; pointer = null;
+      if (!previous) return;
+      if (previous.controls) previous.controls.enabled = previous.enabled;
+      if (sceneElement && sceneElement.hasPointerCapture && sceneElement.hasPointerCapture(previous.id)) sceneElement.releasePointerCapture(previous.id);
+    }
+    function cancelSceneGesture() {
+      releaseModelPointer(); cancelModelBrush(); modelCursor.hidden = true;
+    }
     function attachScene() {
       var r = runtime(), element = r.domElement; if (!element || element === sceneElement) return;
       sceneElement = element;
       function down(event) {
-        if (sceneMode === "orbit" || space || event.button !== 0 || !section.open || loading || pendingRestore) return;
+        if (pointer || sceneMode === "orbit" || space || event.button !== 0 || !section.open || loading || pendingRestore) return;
         if (options.isInteractive && !options.isInteractive() || options.isSceneInteractive && !options.isSceneInteractive() || options.isReadOnly && options.isReadOnly()) return;
         pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, controls: r.controls, enabled: r.controls && r.controls.enabled };
         if (r.controls) r.controls.enabled = false; event.preventDefault(); event.stopImmediatePropagation();
@@ -2418,14 +2428,15 @@
       }
       function up(event) {
         if (!pointer || pointer.id !== event.pointerId) return;
-        var previous = pointer; pointer = null; if (previous.controls) previous.controls.enabled = previous.enabled;
+        var previous = pointer; releaseModelPointer();
         event.preventDefault(); event.stopImmediatePropagation();
         if (brushStroke) { stampModelBrush(brushStroke, sceneHit(event)); brushStroke.done = true; if (brushStroke.entry) finishModelBrush(brushStroke); }
         else if (sceneMode !== "brush" && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 8) scenePick(event);
-        if (element.hasPointerCapture && element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
       }
-      function cancel() { if (pointer && pointer.controls) pointer.controls.enabled = pointer.enabled; pointer = null; cancelModelBrush(); modelCursor.hidden = true; }
-      listen(element, "pointerdown", down, true); listen(element, "pointermove", move, true); listen(element, "pointerup", up, true); listen(element, "pointercancel", cancel, true); listen(element, "pointerleave", function () { if (!pointer) modelCursor.hidden = true; }, true);
+      function cancel(event) { if (pointer && pointer.id === event.pointerId) cancelSceneGesture(); }
+      listen(element, "pointerdown", down, true); listen(element, "pointermove", move, true); listen(element, "pointerup", up, true);
+      listen(element, "pointercancel", cancel, true); listen(element, "lostpointercapture", cancel, true);
+      listen(element, "pointerleave", function () { if (!pointer) modelCursor.hidden = true; }, true);
     }
     function reset(keepStandalone, silent) {
       rebindingModel = false;
@@ -2433,7 +2444,7 @@
       entries.forEach(function (entry) { if (entry.liveTimer) global.clearTimeout(entry.liveTimer); entry.liveTimer = null; });
       var standalone = keepStandalone !== false && entries.get("-1:0:standalone");
       epoch++; sequence++; if (previewTimer) global.clearTimeout(previewTimer); previewTimer = null; requestControllers.forEach(function (c) { c.abort(); }); requestControllers.clear();
-      if (pointer && pointer.controls) pointer.controls.enabled = pointer.enabled; pointer = null;
+      releaseModelPointer();
       clearProxy(true); removeOverlays(); entries.forEach(function (entry) { if (entry === standalone) return; restoreLive(entry); destroyEngine(entry); });
       genericMaps.forEach(function (map, material) { material.map = map; material.needsUpdate = true; }); genericMaps.clear();
       entries.clear(); catalogue = []; active = standalone || null; if (standalone) { entries.set("-1:0:standalone", standalone); catalogue.push(standalone.record); if (standalone.pane) standalone.pane.hidden = false; }
@@ -2723,7 +2734,8 @@
     }
     ["fullscreenchange", "webkitfullscreenchange"].forEach(function (name) { listen(document, name, function () { if (global.requestAnimationFrame) global.requestAnimationFrame(positionExpandedEditor); else positionExpandedEditor(); }); });
     listen(document, "keyup", function (event) { if (event.code === "Space") space = false; });
-    listen(global, "blur", function () { space = false; if (pointer) { if (pointer.controls) pointer.controls.enabled = pointer.enabled; if (sceneElement && sceneElement.hasPointerCapture && sceneElement.hasPointerCapture(pointer.id)) { try { sceneElement.releasePointerCapture(pointer.id); } catch (_) {} } pointer = null; } if (brushStroke) cancelModelBrush(); modelCursor.hidden = true; });
+    listen(global, "blur", function () { space = false; cancelSceneGesture(); });
+    listen(document, "visibilitychange", function () { if (document.hidden) { space = false; cancelSceneGesture(); } });
     setTab("costume"); say("Open a model to edit textures.");
     return {
       getEdits: getEdits, getAppliedOperations: getAppliedOperations, restoreEdits: restoreEdits, captureDocuments: captureDocuments, restoreDocuments: restoreDocuments, prepareModelRebind: prepareModelRebind, commitModelRebind: commitModelRebind, hasPending: hasPending, getRevision: function () { return revision; }, refresh: refresh, reset: reset,

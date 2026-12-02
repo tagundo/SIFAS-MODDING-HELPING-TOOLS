@@ -257,9 +257,10 @@
 				scope.domElement.removeEventListener( 'wheel', onMouseWheel );
 				scope.domElement.removeEventListener( 'touchstart', onTouchStart );
 				scope.domElement.removeEventListener( 'touchend', onTouchEnd );
+				scope.domElement.removeEventListener( 'touchcancel', onTouchEnd );
 				scope.domElement.removeEventListener( 'touchmove', onTouchMove );
-				scope.domElement.ownerDocument.removeEventListener( 'pointermove', onPointerMove );
-				scope.domElement.ownerDocument.removeEventListener( 'pointerup', onPointerUp );
+				scope.domElement.ownerDocument.defaultView.removeEventListener( 'blur', onMouseUp );
+				removeMouseListeners();
 
 				if ( scope._domElementKeyEvents !== null ) {
 
@@ -818,6 +819,7 @@
 
 					scope.domElement.ownerDocument.addEventListener( 'pointermove', onPointerMove );
 					scope.domElement.ownerDocument.addEventListener( 'pointerup', onPointerUp );
+					scope.domElement.ownerDocument.addEventListener( 'pointercancel', onPointerUp );
 					scope.dispatchEvent( _startEvent );
 
 				}
@@ -850,14 +852,21 @@
 
 			}
 
-			function onMouseUp( event ) {
+			function removeMouseListeners() {
 
 				scope.domElement.ownerDocument.removeEventListener( 'pointermove', onPointerMove );
 				scope.domElement.ownerDocument.removeEventListener( 'pointerup', onPointerUp );
-				if ( scope.enabled === false ) return;
+				scope.domElement.ownerDocument.removeEventListener( 'pointercancel', onPointerUp );
+
+			}
+
+			function onMouseUp( event ) {
+
+				removeMouseListeners();
+				if ( state === STATE.NONE ) return;
 				handleMouseUp( event );
-				scope.dispatchEvent( _endEvent );
 				state = STATE.NONE;
+				scope.dispatchEvent( _endEvent );
 
 			}
 
@@ -982,10 +991,10 @@
 
 			function onTouchEnd( event ) {
 
-				if ( scope.enabled === false ) return;
+				if ( state === STATE.NONE ) return;
 				handleTouchEnd( event );
-				scope.dispatchEvent( _endEvent );
 				state = STATE.NONE;
+				scope.dispatchEvent( _endEvent );
 
 			}
 
@@ -1006,6 +1015,8 @@
 				passive: false
 			} );
 			scope.domElement.addEventListener( 'touchend', onTouchEnd );
+			scope.domElement.addEventListener( 'touchcancel', onTouchEnd );
+			scope.domElement.ownerDocument.defaultView.addEventListener( 'blur', onMouseUp );
 			scope.domElement.addEventListener( 'touchmove', onTouchMove, {
 				passive: false
 			} ); // force an update at start

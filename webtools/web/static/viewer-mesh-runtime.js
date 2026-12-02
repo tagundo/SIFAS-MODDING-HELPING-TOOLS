@@ -597,6 +597,8 @@
       if (!stroke) return;
       var previous = stroke; stroke = null;
       if (runtime && runtime.controls) runtime.controls.enabled = previous.controlsEnabled;
+      var canvas = runtime && (runtime.domElement || runtime.renderer.domElement);
+      if (canvas && canvas.hasPointerCapture(previous.pointerId)) canvas.releasePointerCapture(previous.pointerId);
       if (options.onEnd) options.onEnd(!!cancel); notify(); request();
     }
     function attachPointer() {
@@ -604,6 +606,7 @@
       brushCursor = document.createElement('div'); brushCursor.id = 'viewer-mesh-brush-cursor'; brushCursor.hidden = true; brushCursor.setAttribute('aria-hidden', 'true');
       brushCursor.style.cssText = 'position:fixed;z-index:12000;pointer-events:none;border:2px solid #ffdb52;box-shadow:0 0 0 1px #17202b;border-radius:50%;box-sizing:border-box;'; document.body.appendChild(brushCursor);
       listen(canvas, 'pointerdown', function (event) {
+        if (stroke) return;
         var context = sourceContext(); if (!context || !context.mesh || context.mode === 'orbit' || context.interactive === false || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey) return;
         if (!activeBindings(context).length) return;
         var pick = context.mode === 'drag' && pickGizmo(event, context) || (context.mode === 'pick' || context.mode === 'drag' ? pickVertex(event, context) : hitSurface(event, context));
@@ -640,6 +643,9 @@
         if (stroke) stroke.previous = { clientX: event.clientX, clientY: event.clientY }; request();
       }, true);
       ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (eventName) { listen(canvas, eventName, function (event) { if (!stroke || stroke.pointerId !== event.pointerId) return; event.preventDefault(); event.stopImmediatePropagation(); endStroke(eventName !== 'pointerup'); }, true); });
+      function cancelGesture() { endStroke(true); if (brushCursor) brushCursor.hidden = true; }
+      listen(global, 'blur', cancelGesture);
+      listen(document, 'visibilitychange', function () { if (document.hidden) cancelGesture(); });
       listen(canvas, 'pointerleave', function () { if (brushCursor && !stroke) brushCursor.hidden = true; });
       listen(canvas, 'contextmenu', function (event) { var context = sourceContext(); if (context && context.mode !== 'orbit') event.preventDefault(); });
     }
