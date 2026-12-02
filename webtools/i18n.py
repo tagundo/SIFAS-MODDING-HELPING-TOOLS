@@ -2522,6 +2522,8 @@ _VIEWER_ACCESSORY_TRANSLATIONS = {
     "Accessory correction is unavailable for this model.": ["이 모델은 액세서리 보정을 지원하지 않습니다.", "このモデルではアクセサリー補正を利用できません。"],
     "Checking accessory clipping…": ["액세서리 겹침 확인 중…", "アクセサリーの重なりを確認中…"],
     "Corrected accessory anchors": ["보정한 액세서리", "補正したアクセサリー"],
+    "Correct {accessory}": ["{accessory} 보정", "{accessory}を補正"],
+    "Reset inactive accessory overrides": ["보정이 적용되지 않은 액세서리의 개별 설정 초기화", "補正されていないアクセサリーの個別設定をリセット"],
     "Accessory anchors": ["액세서리 앵커", "アクセサリーのアンカー"],
     "Correct selected accessories": ["선택한 액세서리 보정", "選択したアクセサリーを補正"],
     "Affected anchors": ["보정 대상", "補正対象"],

@@ -1319,6 +1319,7 @@ function openPicker(type, onPick, rootName, startPath, options) {
   $("#picker-crumb").textContent = "";
   $("#picker-entries").textContent = "";
   refreshPickerSelection();
+  document.documentElement.classList.add("picker-open");
   $("#picker").classList.remove("hidden");
   renderRoots();
   const start = startPath || (rootName && state.roots[rootName]) || state.roots.home;
@@ -1327,6 +1328,7 @@ function openPicker(type, onPick, rootName, startPath, options) {
 function closePicker() {
   const picker = state.picker;
   $("#picker").classList.add("hidden"); state.picker = null; refreshPickerSelection();
+  document.documentElement.classList.remove("picker-open");
   if (picker && picker.importing) picker.importing.abort();
   if (picker && picker.trigger && picker.trigger.isConnected && typeof picker.trigger.focus === "function") {
     try { picker.trigger.focus({ preventScroll: true }); } catch (_) { picker.trigger.focus(); }

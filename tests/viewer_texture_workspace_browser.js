@@ -335,6 +335,41 @@ async function embeddedInspectorScroll() {
       assert.deepEqual(await page.locator('#viewer-stage').boundingBox(), stage);
       assert.deepEqual(await page.locator('#viewer-files-panel').boundingBox(), fileBar);
       report.cases.push({ name: 'independent UV move and bounded Android inspector scrolling, including swipes starting below the last item' });
+
+      // The same chooser also opens over the scrollable, stacked Android viewer.
+      // A swipe in the list or in the backdrop must stay inside the dialog.
+      await page.evaluate(() => { document.body.style.minHeight = ''; });
+      await page.setViewportSize({ width: 600, height: 850 });
+      await page.locator('#viewer-part-transplant').evaluate(element => { element.open = true; });
+      const donor = page.locator('#viewer-part-transplant').getByRole('button', { name: 'Choose donor costume' });
+      await donor.scrollIntoViewIfNeeded();
+      const folder = path.dirname(source);
+      for (let i = 1; i <= 36; i++) fs.copyFileSync(source, path.join(folder, 'donor-' + String(i).padStart(2, '0') + '.unity'));
+      await donor.tap();
+      const list = page.locator('#picker-entries');
+      await list.getByText('donor-36.unity', { exact: true }).waitFor();
+      const edges = () => list.evaluate(element => {
+        const picker = document.getElementById('picker').getBoundingClientRect();
+        return { y: scrollY, available: document.scrollingElement.scrollHeight - innerHeight - scrollY,
+          top: picker.top, bottom: picker.bottom, listY: element.scrollTop,
+          remaining: element.scrollHeight - element.clientHeight - element.scrollTop };
+      });
+      const start = await edges();
+      assert(start.available > 100 && start.remaining > 100, 'The list and background both have scrollable content: ' + JSON.stringify(start));
+      const listBox = await list.boundingBox(), x = listBox.x + listBox.width / 2;
+      await swipe(x, listBox.y + listBox.height - 24, 0, -150);
+      assert((await edges()).listY > start.listY, 'Rows scroll normally on touch');
+      await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      const endList = await edges();
+      assert(endList.remaining <= 1 && endList.y === start.y);
+      await swipe(x, listBox.y + listBox.height - 20, 0, -190);
+      await swipe(x, start.bottom - 7, 0, -210);
+      assert.deepEqual(await edges(), endList, 'Swiping past the last donor file or in the backdrop does not move the page');
+      await page.locator('#picker-cancel').tap();
+      assert.equal(await page.evaluate(() => scrollY), start.y, 'Closing restores the same background position');
+      await swipe(560, 800, 0, -120);
+      assert(await page.evaluate(() => scrollY) > start.y, 'Stacked viewer scrolling resumes once the picker closes');
+      report.cases.push({ name: 'Donor picker contains touch scrolling at the last row and in the backdrop', start, end: endList });
     } finally { await cdp.detach(); }
   } finally { await context.close(); }
 }

@@ -7,13 +7,13 @@
     var overlap = node("viewer-accessory-overlap"), gaps = node("viewer-accessory-close-gaps");
     var message = node("viewer-accessory-status"), retry = node("viewer-accessory-retry");
     var targets = node("viewer-accessory-targets"), targetList = node("viewer-accessory-target-list");
-    var clearSelection = node("viewer-accessory-clear-selection"), targetLabel = node("viewer-accessory-target-label");
+    var clearSelection = node("viewer-accessory-clear-selection"), targetHeading = node("viewer-accessory-target-heading");
     var individual = node("viewer-accessory-individual"), defaults = node("viewer-accessory-defaults");
     var individualLabel = node("viewer-accessory-individual-label");
-    if (!enabled || !strength || !overlap || !gaps || !message || !retry || !targets || !targetList || !clearSelection || !targetLabel || !individual || !defaults || !individualLabel) return null;
+    if (!enabled || !strength || !overlap || !gaps || !message || !retry || !targets || !targetList || !clearSelection || !targetHeading || !individual || !defaults || !individualLabel) return null;
     var disposed = false, refreshing = false, timer = null, flight = null, wanted = null;
     var currentRig = null, lastKey = "", lastResult = null, failedKey = "", error = "", draftError = "";
-    var phase = "idle", count = 0, lastNotification = "", events = [], accessories = [], targetKey = "", resetInputs = false;
+    var phase = "idle", count = 0, lastNotification = "", events = [], targetKey = "", resetInputs = false;
     var selectedAnchors = new Set(), targetControls = new Map(), invalidNumbers = new Set();
     var numberError = "Enter a correction strength from 0 to 3 and an overlap from 0 to 1.";
     var translate = options.translate;
@@ -40,7 +40,7 @@
       retry.disabled = !wanted || !!flight;
     }
     function resultDisplay() {
-      if (count) display("Corrected accessory anchors", ": " + count);
+      if (count) display("Corrected accessory anchors", "(" + count + ")");
       else {
         var status = lastResult && lastResult.summary && lastResult.summary.status;
         display(status === "no_scaling" ? "No resized saved body regions were found." :
@@ -50,30 +50,40 @@
     function overridesOf(config) {
       return new Map((config && config.overrides || []).map(function (row) { return [row.node, row]; }));
     }
-    function syncTargets(config, locked, metadata, overrides) {
-      var available = new Set(accessories.concat(Array.from(overrides.keys())));
-      var entries = (metadata.nodes || []).filter(function (row) { return available.has(row.node); });
+    function syncTargets(config, locked, entries, overrides) {
       var names = new Map(), key = JSON.stringify(entries.map(function (row) { return [row.node, row.name]; }));
       if (targetKey !== key) {
-        entries.forEach(function (row) { names.set(row.name, (names.get(row.name) || 0) + 1); });
-        var content = document.createDocumentFragment();
-        clearDraft(); targetControls.clear();
-        entries.forEach(function (entry) {
-          var id = entry.node, name = names.get(entry.name) > 1 ? entry.name + " (" + id + ")" : entry.name;
-          var row = document.createElement("li"), label = document.createElement("label");
-          var choose = document.createElement("input"), value = document.createElement("input");
-          choose.type = "checkbox"; choose.dataset.anchorSelection = id;
-          label.append(choose, document.createTextNode(name));
-          value.type = "number"; value.min = "0"; value.max = "3"; value.step = ".05"; value.inputMode = "decimal";
-          value.dataset.anchorStrength = id;
-          row.append(label, value); content.append(row);
-          targetControls.set(id, { choose: choose, strength: value, name: name });
+        var ids = new Set(entries.map(function (row) {
+          names.set(row.name, (names.get(row.name) || 0) + 1);
+          return row.node;
+        }));
+        targetControls.forEach(function (row, id) {
+          if (ids.has(id)) return;
+          row.element.remove(); targetControls.delete(id);
         });
-        targetList.textContent = ""; targetList.append(content); targetKey = key;
-        selectedAnchors.forEach(function (id) { if (!targetControls.has(id)) selectedAnchors.delete(id); });
+        entries.forEach(function (entry, index) {
+          var id = entry.node, name = names.get(entry.name) > 1 ? entry.name + " (" + id + ")" : entry.name;
+          var row = targetControls.get(id);
+          if (!row) {
+            var element = document.createElement("li"), label = document.createElement("label"), caption = document.createElement("span");
+            var choose = document.createElement("input"), value = document.createElement("input");
+            choose.type = "checkbox"; choose.dataset.anchorSelection = id;
+            label.append(choose, caption);
+            value.type = "number"; value.min = "0"; value.max = "3"; value.step = ".05"; value.inputMode = "decimal";
+            value.dataset.anchorStrength = id;
+            element.append(label, value);
+            row = { element: element, caption: caption, choose: choose, strength: value, name: "" };
+            targetControls.set(id, row);
+          }
+          if (row.name !== name) { row.name = name; row.caption.textContent = name; }
+          var at = targetList.children[index];
+          if (at !== row.element) targetList.insertBefore(row.element, at || null);
+        });
+        targetKey = key;
       }
-      targets.hidden = !config || !entries.length;
-      targetLabel.textContent = translate("Accessory anchors");
+      targets.hidden = !config || !entries.length && !selectedAnchors.size;
+      targetHeading.hidden = !entries.length;
+      targetList.setAttribute("aria-busy", String(phase === "pending"));
       clearSelection.hidden = !selectedAnchors.size;
       clearSelection.disabled = locked;
       targetControls.forEach(function (row, id) {
@@ -89,8 +99,9 @@
       if (resetInputs || document.activeElement !== input && !invalidNumbers.has(input)) input.value = value === undefined ? "" : String(value);
     }
     function syncControls(config, locked, metadata) {
-      var overrides = overridesOf(config);
-      syncTargets(config, locked, metadata, overrides);
+      var overrides = overridesOf(config), nodes = metadata.nodes || [];
+      var corrected = new Set(config && lastResult && (phase !== "error" || draftError) ? lastResult.corrections.map(function (row) { return row.node; }) : []);
+      syncTargets(config, locked, nodes.filter(function (row) { return corrected.has(row.node); }), overrides);
       var ids = Array.from(selectedAnchors), selected = !!config && !!ids.length;
       var values = selected ? ids.map(function (id) { return Object.assign({}, config, overrides.get(id)); }) : config ? [config] : [];
       var enabledCount = values.filter(function (row) { return row.enabled !== false; }).length;
@@ -98,9 +109,12 @@
       individual.disabled = locked || !selected;
       individual.checked = !!values.length && enabledCount === values.length;
       individual.indeterminate = enabledCount > 0 && enabledCount < values.length;
-      individualLabel.textContent = translate(ids.length > 1 ? "Correct selected accessories" : "Correct this accessory");
-      defaults.hidden = !selected;
-      defaults.disabled = locked || !ids.some(function (id) { return overrides.has(id); });
+      var one = ids.length === 1 && nodes.find(function (row) { return row.node === ids[0]; });
+      individualLabel.textContent = one ? translate("Correct {accessory}").replace("{accessory}", one.name) : translate("Correct selected accessories");
+      var inactive = phase === "ready" && Array.from(overrides.keys()).some(function (id) { return !corrected.has(id); });
+      defaults.hidden = !selected && !inactive;
+      defaults.disabled = locked || selected && !ids.some(function (id) { return overrides.has(id); });
+      defaults.textContent = translate(selected ? "Use default correction settings" : "Reset inactive accessory overrides");
       [strength, overlap, gaps].forEach(function (input) { input.disabled = locked || !config; });
       if (config) {
         function common(field) { return values.every(function (row) { return row[field] === values[0][field]; }) ? values[0][field] : undefined; }
@@ -135,7 +149,6 @@
         // A successful key is installed before the rig's change callback. Its
         // replacement overlay cannot recursively enqueue the same calculation.
         lastKey = request.key; lastResult = data; failedKey = ""; error = "";
-        accessories = Array.isArray(data.accessories) ? data.accessories : data.corrections.map(function (row) { return row.node; });
         phase = "ready"; count = data.corrections.length;
         request.rig.setAccessoryCorrections(data.corrections);
         refresh();
@@ -143,7 +156,7 @@
         if (disposed || !wanted || wanted.key !== request.key || currentRig !== request.rig) return;
         lastKey = ""; lastResult = null; failedKey = request.key;
         error = String(failure.message || failure); phase = "error"; count = 0;
-        clearPreview(request.rig); display(error);
+        clearPreview(request.rig); refresh();
       } finally {
         flight = null;
         if (!disposed) {
@@ -163,16 +176,16 @@
         if (currentRig !== rig) {
           currentRig = rig || null; wanted = null; lastKey = ""; lastResult = null;
           failedKey = ""; error = ""; clearDraft(); count = 0; stopTimer();
-          accessories = []; selectedAnchors.clear();
+          selectedAnchors.clear();
         }
         var config = rig && rig.getAccessoryUnclip && rig.getAccessoryUnclip();
         var ready = !!(context.current && !context.reviewingSaved && metadata.available && metadata.token &&
           rig && rig.getAuthoringState && rig.getState().authoringEnabled !== false);
         var locked = !ready || context.busy;
         enabled.disabled = locked; enabled.checked = !!config;
-        syncControls(config, locked, metadata);
         if (!ready || !config) {
-          wanted = null; stopTimer(); failedKey = ""; error = ""; draftError = ""; count = 0;
+          wanted = null; stopTimer(); failedKey = ""; error = ""; draftError = ""; count = 0; lastKey = ""; lastResult = null;
+          if (!config) selectedAnchors.clear();
           phase = !ready ? "idle" : "off"; clearPreview(rig);
           display(!ready ? context.reviewingSaved ? "Reviewing the saved copy. Re-edit from original to continue." :
             context.current ? "Accessory correction is unavailable for this model." : "Open a model to check accessories." : "Accessory correction is off.");
@@ -204,7 +217,10 @@
           phase = "pending"; display("Checking accessory clipping…");
           timer = global.setTimeout(dispatch, 300);
         }
-      } finally { refreshing = false; notify(); }
+      } finally {
+        try { if (metadata) syncControls(config, locked, metadata); }
+        finally { refreshing = false; notify(); }
+      }
     }
     function listen(target, name, callback) {
       target.addEventListener(name, callback);
@@ -283,8 +299,10 @@
     });
     listen(defaults, "click", function () {
       var config = currentRig && currentRig.getAccessoryUnclip();
-      if (!config || !selectedAnchors.size || defaults.disabled) return;
-      clearDraft(); writeOverrides(config, selectedAnchors, function () { return {}; }); refresh();
+      if (!config || defaults.disabled || defaults.hidden) return;
+      var activeIds = new Set(lastResult ? lastResult.corrections.map(function (row) { return row.node; }) : []);
+      var ids = selectedAnchors.size ? selectedAnchors : Array.from(overridesOf(config).keys()).filter(function (id) { return !activeIds.has(id); });
+      clearDraft(); writeOverrides(config, ids, function () { return {}; }); refresh();
     });
     listen(retry, "click", function () { failedKey = ""; error = ""; wanted = null; refresh(); });
     refresh();

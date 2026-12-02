@@ -369,6 +369,7 @@ async function main(){let server,browser,context,androidContext,page;const error
   await (await show(page,'#viewer-texture-show-uv')).check();
   const outline = () => page.evaluate(() => window.__uvOutline);
   const originalOutline = await outline();
+  const selectedTextureLabel = () => page.locator('#viewer-texture-select').evaluate(select => select.selectedOptions[0].textContent);
   assert(originalOutline && originalOutline.length >= 6, 'Read the UV path actually stroked on the image');
   const scaledOutline = (sx, sy) => originalOutline.map(([x, y]) => [x * sx, y * sy]);
   await (await show(page,'#viewer-texture-resize-width')).fill('32');
@@ -377,6 +378,7 @@ async function main(){let server,browser,context,androidContext,page;const error
   assert.deepStrictEqual([resized.width,resized.height],[32,16]);
   assert.deepStrictEqual(resized.rgba.slice(31*4,32*4),painted.slice(15*4,16*4));
   assert.equal((await shaderState(page)).shaders.find(s=>s.rgba).width,32);
+  assert.match(await selectedTextureLabel(), / · 32×16(?: · |$)/, 'The texture list shows the applied dimensions');
   assert.deepStrictEqual(await outline(), scaledOutline(2, 1), 'The drawn UV preview follows the horizontal resize');
   await page.evaluate(()=>ModelViewer.getTextureTools().setTab('costume'));
   await (await show(page,'#viewer-texture-compare')).check();await frames(page);
@@ -386,12 +388,15 @@ async function main(){let server,browser,context,androidContext,page;const error
   py("from PIL import Image;import sys;Image.new('RGBA',(8,16),(31,73,92,0)).save(sys.argv[1]);print('{}')",[resizedPath]);
   await pickPNG(page,resizedPath);
   assert.equal((await toolsState(page)).selection.width,8);
+  assert.match(await selectedTextureLabel(), / · 8×16(?: · |$)/, 'The texture list follows a PNG replacement');
   assert.deepStrictEqual(await outline(), scaledOutline(.5, 1), 'A different-size PNG refreshes the drawn UV preview');
   assert.deepStrictEqual((await pixels(page)).slice(0,4),[31,73,92,0]);
   await (await show(page,'#viewer-texture-undo')).click();await idle(page);
   assert.deepStrictEqual(await pixels(page),resized.rgba);
+  assert.match(await selectedTextureLabel(), / · 32×16(?: · |$)/);
   await (await show(page,'#viewer-texture-undo')).click();await idle(page);
   assert.deepStrictEqual(await pixels(page),painted);
+  assert.match(await selectedTextureLabel(), / · 16×16(?: · |$)/);
   assert.deepStrictEqual(await outline(), originalOutline, 'Undo restores the original UV preview');
   report.cases.push({name:'File menu resize, original comparison and different-size PNG import update the bound texture and undo independently'});
   await (await show(page, '#viewer-texture-layer-add')).click();
@@ -411,6 +416,7 @@ async function main(){let server,browser,context,androidContext,page;const error
   await page.waitForFunction(() => ModelViewer.getTextureTools().getState().selection.width === 32);
   await idle(page);
   const enlarged = await project();
+  assert.match(await selectedTextureLabel(), / · 32×32(?: · |$)/, 'Waifu2x updates the texture list too');
   assert.deepStrictEqual(await outline(), scaledOutline(2, 2), 'Waifu2x resizes both axes of the drawn UV preview');
   assert.deepStrictEqual([enlarged.width, enlarged.height, enlarged.layers.length, enlarged.activeLayer], [32, 32, 2, beforeWaifu.activeLayer]);
   for (const index of [0, 1]) {
@@ -423,8 +429,10 @@ async function main(){let server,browser,context,androidContext,page;const error
   }
   await (await show(page, '#viewer-texture-undo')).click(); await idle(page);
   assert.deepStrictEqual(await project(), beforeWaifu, 'Undo restores exact original dimensions, layers and pixels');
+  assert.match(await selectedTextureLabel(), / · 16×16(?: · |$)/);
   await (await show(page, '#viewer-texture-redo')).click(); await idle(page);
   assert.deepStrictEqual(await project(), enlarged);
+  assert.match(await selectedTextureLabel(), / · 32×32(?: · |$)/);
   await (await show(page, '#viewer-texture-undo')).click(); await idle(page);
   await (await show(page, '#viewer-texture-undo')).click(); await idle(page);
   assert.deepStrictEqual(await pixels(page), painted);
@@ -506,6 +514,38 @@ async function main(){let server,browser,context,androidContext,page;const error
   }
   for(const body of [{path:'/etc/passwd'},{path:source},{path:pickerPNG,extra:true}]){const response=await fetch(server.url+'/api/texture/editor/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});assert([400,403].includes(response.status),'path open rejects forbidden files, non-PNGs and unsupported fields');guardResults.push({body,status:response.status});}
   report.cases.push({name:'native PNG endpoints bound requests and reject forbidden paths and cross-origin operations',guardResults});
+  const largeSource = path.join(models, 'texture-size-1024.unity');
+  py(`import json,sys,UnityPy
+from pathlib import Path
+from PIL import Image
+env=UnityPy.load(Path(sys.argv[1]).read_bytes())
+for obj in env.objects:
+ if obj.type.name=='Texture2D':
+  texture=obj.read(); texture.image=Image.new('RGBA',(1024,1024),(91,120,185,255)); texture.save()
+Path(sys.argv[2]).write_bytes(env.file.save(packer='original'))
+print('{}')`, [source, largeSource]);
+  await page.evaluate(file => openModelViewer([file]), largeSource);
+  await page.waitForFunction(() => !ModelViewer.getState().loading && document.querySelector('#viewer-texture-select option[value]:not([value=""])')?.textContent.includes('1024×1024'));
+  await (await show(page, '#viewer-texture-select')).selectOption({ index: 1 });
+  await idle(page);
+  await page.evaluate(() => ModelViewer.getTextureTools().setTab('paint'));
+  await (await show(page, '#viewer-texture-resize-width')).fill('2048');
+  await (await show(page, '#viewer-texture-resize-height')).fill('2048');
+  await (await show(page, '#viewer-texture-resize-upscale')).selectOption('original');
+  await (await show(page, '#viewer-texture-resize-apply')).click();
+  await idle(page);
+  assert.match(await selectedTextureLabel(), / · 2048×2048(?: · |$)/);
+  const enlargedCopy = await saveModel(page);
+  const savedSize = py(`import json,sys,UnityPy
+from pathlib import Path
+env=UnityPy.load(Path(sys.argv[1]).read_bytes()); t=next(obj.read() for obj in env.objects if obj.type.name=='Texture2D'); print(json.dumps([t.m_Width,t.m_Height]))`, [enlargedCopy.previewPaths[0]]);
+  assert.deepStrictEqual(savedSize, [2048, 2048], 'The saved Unity Texture2D has the applied dimensions');
+  await (await show(page, '#viewer-open-saved')).click();
+  await page.waitForFunction(() => ModelViewer.getState().persistence.reviewingSaved && !ModelViewer.getState().loading);
+  await (await show(page, '#viewer-texture-select')).selectOption({ index: 1 });
+  await idle(page);
+  assert.match(await selectedTextureLabel(), / · 2048×2048(?: · |$)/);
+  report.cases.push({ name: 'A real 1024→2048 resize updates the list, Unity save and reopened copy', savedSize });
   assert(report.debounceRace.immediatelyDisabled,'Apply is disabled during debounce so a previous preview cannot be committed');
   assert.deepStrictEqual(errors,[]);assert.equal(sha(fs.readFileSync(source)),originalSourceSHA);
   report.final=await toolsState(page);report.pageErrors=errors;report.sourceAfter=sourceHashes();assert.deepStrictEqual(report.sourceAfter,report.sourceBefore,'production source changed during QA; rerun against one revision');report.status='PASS';

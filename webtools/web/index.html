@@ -423,11 +423,8 @@
                 <p id="viewer-accessory-status" class="viewer-render-note" role="status" aria-live="polite" data-i18n="Open a model to check accessories.">Open a model to check accessories.</p>
                 <button id="viewer-accessory-retry" type="button" data-i18n="Check accessories again" hidden disabled>Check accessories again</button>
                 <div id="viewer-accessory-targets" hidden>
-                  <div class="viewer-accessory-target-heading">
-                    <span id="viewer-accessory-target-label" data-i18n="Accessory anchors">Accessory anchors</span>
-                    <span data-i18n="Correction strength">Correction strength</span>
-                  </div>
-                  <ul id="viewer-accessory-target-list" aria-labelledby="viewer-accessory-target-label"></ul>
+                  <p id="viewer-accessory-target-heading" data-i18n="Correction strength">Correction strength</p>
+                  <ul id="viewer-accessory-target-list" aria-labelledby="viewer-accessory-status"></ul>
                   <button id="viewer-accessory-clear-selection" type="button" data-i18n="Clear selection" hidden>Clear selection</button>
                 </div>
                 <details class="viewer-scale-details">
@@ -436,7 +433,7 @@
                   <label><span data-i18n="Correction strength">Correction strength</span><input id="viewer-accessory-strength" type="number" min="0" max="3" step="0.05" value="1" inputmode="decimal" disabled></label>
                   <label><span data-i18n="Minimum overlap (0–1)">Minimum overlap (0–1)</span><input id="viewer-accessory-overlap" type="number" min="0" max="1" step="0.01" value="0.15" inputmode="decimal" disabled></label>
                   <label><input id="viewer-accessory-close-gaps" type="checkbox" disabled><span data-i18n="Also close gaps after shrinking">Also close gaps after shrinking</span></label>
-                  <button id="viewer-accessory-defaults" type="button" data-i18n="Use default correction settings" hidden disabled>Use default correction settings</button>
+                  <button id="viewer-accessory-defaults" type="button" hidden disabled>Use default correction settings</button>
                 </details>
               </div>
             </details>

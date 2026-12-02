@@ -1352,8 +1352,7 @@
       }); if (path) { entry.uvPath = path; entry.uvPathSignature = signature; context.stroke(path); } else context.stroke(); context.restore();
     }
     function layerChanged(entry, state) {
-      if (entry.editWidth !== state.width || entry.editHeight !== state.height) {
-        entry.editWidth = state.width; entry.editHeight = state.height;
+      if (setEditDimensions(entry, state.width, state.height)) {
         entry.seeds = []; entry.exclusions = []; entry.lastUVSelection = null; entry.lastModelSelection = null;
         removeOverlays();
       }
@@ -1642,7 +1641,7 @@
       }
       ["pointerdown", "pointermove", "pointerup", "pointercancel"].forEach(function (name) { canvas.addEventListener(name, liveStroke); entry.events.push(function () { canvas.removeEventListener(name, liveStroke); }); });
       entry.hasSelection = false; entry.hasFloatingSelection = false;
-      entry.editWidth = image.width; entry.editHeight = image.height;
+      setEditDimensions(entry, image.width, image.height);
       entry.engine.setImage(image); syncDefaultSelection(entry);
       entry.initialLayerSignature = entry.engine.getLayers ? JSON.stringify(entry.engine.getLayers()) : "";
       if (entry.engine.setSelectionVisible) entry.engine.setSelectionVisible(showSelection.checked); entry.pane.hidden = entry !== active; return entry.engine;
@@ -2570,12 +2569,24 @@
       var label = options.sourceLabel && typeof source === "number" ? options.sourceLabel(source) : "";
       return label || record && record.sourceName || "";
     }
+    function labelTextureOption(option, record, entry) {
+      var source = sourceLabel(record), width = entry && entry.editWidth || record.width, height = entry && entry.editHeight || record.height;
+      option.textContent = record.name + " · " + width + "×" + height + (source ? " · " + source : "");
+    }
+    function setEditDimensions(entry, width, height) {
+      if (entry.editWidth === width && entry.editHeight === height) return false;
+      entry.editWidth = width; entry.editHeight = height;
+      var identity = key(entry.record.texture);
+      var choice = Array.from(textureSelect.options).find(function (option) { return option.value === identity; });
+      if (choice) labelTextureOption(choice, entry.record, entry);
+      return true;
+    }
     function rebuildTextureSelect() {
       var previous = textureSelect.value;
       textureSelect.innerHTML = ""; var blank = node("option", textureSelect, "Choose a texture"); blank.value = "";
       catalogue.forEach(function (record) {
-        var option = node("option", textureSelect), source = sourceLabel(record);
-        option.value = key(record.texture); option.textContent = record.name + " · " + record.width + "×" + record.height + (source ? " · " + source : "");
+        var option = node("option", textureSelect);
+        option.value = key(record.texture); labelTextureOption(option, record, entries.get(option.value));
         option.disabled = record.available === false; option.title = [record.reason || "", record.sourceName || ""].filter(Boolean).join("\n");
       });
       if (active) textureSelect.value = key(active.record.texture);
@@ -2703,6 +2714,7 @@
           if (entry.standalone || wanted.has(key(entry.record.texture))) return;
           entry.encodeGeneration = (entry.encodeGeneration || 0) + 1; entry.encoding = false; entry.encodeError = null;
           if (entry.engine && entry.original) { suppressed++; try { if (floating(entry)) entry.engine.cancelFloating(); replaceImage(entry, entry.original, { history: false }); } finally { suppressed--; } }
+          else setEditDimensions(entry, entry.record.width, entry.record.height);
           entry.savedProject = null; entry.png = null; entry.modified = false; entry.pixelModified = false; entry.blush = null; entry.applied = []; restoreLive(entry);
         });
         plans.forEach(function (plan) {
@@ -2764,6 +2776,7 @@
           if (wanted.has(key(entry.record.texture))) return;
           // Undoing the restore brings back the previous pixels and bake together.
           if (entry.engine && entry.original) { suppressed++; try { replaceImage(entry, entry.original, { label: "Restore original texture", custom: blushStep(entry, entry.blush, null) }); } finally { suppressed--; } }
+          else setEditDimensions(entry, entry.record.width, entry.record.height);
           entry.savedProject = null; entry.png = null; entry.modified = false; entry.pixelModified = false; entry.blush = null; entry.preview = null; entry.applied = []; restoreLive(entry);
         });
         plans.forEach(function (plan) {

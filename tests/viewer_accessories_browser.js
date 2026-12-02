@@ -113,7 +113,13 @@ function near(actual, expected, message) {
     const target = metadata.nodes.find(node => node.name === 'HipsSize') || metadata.nodes[0];
     assert(target, 'Real writable fixture node exists');
     const original = await bonePosition(page, target.node);
-    function success(strength) { return { corrections: [{ node: target.node, delta: [strength / 10, 0, 0] }], summary: { status: 'applied', changed: 1 } }; }
+    const [extraA, extraB, unchanged] = metadata.nodes.filter(node => node !== target);
+    assert(unchanged, 'The candidate list has at least one uncorrected node');
+    const changed = [target, extraA, extraB];
+    function success(strength) {
+      return { corrections: changed.map(row => ({ node: row.node, delta: [strength / 10, 0, 0] })),
+        accessories: [...changed.map(row => row.node), unchanged.node], summary: { status: 'applied', changed: changed.length } };
+    }
     async function request(number) {
       for (let n = 0; n < 150 && pending.length < number; n++) await wait(20);
       assert.equal(pending.length, number, 'Exactly the expected request is queued'); return pending[number - 1];
@@ -138,6 +144,16 @@ function near(actual, expected, message) {
     const three = await request(3); assert.equal(three.body.state.accessoryUnclip.strength, 1.4);
     three.resolve(success(1.4)); await ready();
     near(await bonePosition(page, target.node), [original[0] + .14, original[1], original[2]], 'Only latest desired correction applies');
+    const correctedList = page.locator('#viewer-accessory-target-list > li');
+    assert.deepStrictEqual((await correctedList.locator('label').allTextContents()).sort(), changed.map(row => row.name).sort());
+    assert.match(await page.locator('#viewer-accessory-status').textContent(), /\(3\)$/);
+    assert.equal(await correctedList.locator(`[data-anchor-strength="${unchanged.node}"]`).count(), 0, 'Unchanged candidates have no row or strength field');
+    assert(await correctedList.evaluateAll(rows => rows.every(row => {
+      const input = row.querySelector('input[type=number]').getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      return input.width <= 64 && input.height <= 40 && input.left >= bounds.left && input.right <= bounds.right;
+    })), 'Each affected accessory has a compact strength field in its own row');
+    report.cases.push('Only the three changed names and their compact strength controls appear, despite a larger reported candidate list');
     assert.equal(peak, 1, 'At most one accessory request is in flight');
     let authored = await page.evaluate(() => ModelViewer.getAuthoringState());
     assert.equal(authored.edits.length, 0, 'Derived offset is not a manual position edit');
@@ -262,9 +278,15 @@ print(json.dumps(result))
         await ready();
         near(await bonePosition(page, anchorB), baselineB, 'B alone is disabled');
         near(await bonePosition(page, anchorA), movedA, 'Disabling B does not change A');
+        assert.equal(await selectAnchor(anchorB).count(), 0, 'Disabling B removes it from the corrected list');
+        assert.match(await page.locator('#viewer-accessory-individual-label').textContent(), /PartsB_Offset/);
+        await (await show(page, 'viewer-accessory-clear-selection')).click();
+        assert.equal(await selectAnchor(anchorB).count(), 0, 'Clearing the selection does not expose unaffected anchors');
         await (await show(page, 'viewer-accessory-defaults')).click();
         await ready();
         near(await bonePosition(page, anchorB), defaultB, 'Reset restores the inherited settings');
+        assert.equal(await selectAnchor(anchorB).count(), 1, 'B returns when its correction applies again');
+        near(await bonePosition(page, anchorA), movedA, 'Resetting the inactive override preserves the active override');
         await anchorStrength(anchorB).fill('0.65');
         await ready();
         assert.notDeepEqual(await bonePosition(page, anchorB), defaultB, 'B can preview a different custom strength');

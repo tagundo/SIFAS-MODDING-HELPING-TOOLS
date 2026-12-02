@@ -237,6 +237,9 @@ main { padding: 14px; }
 .picker-file-name { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .picker-file-choice > .sz { flex: 0 0 auto; white-space: nowrap; }
 #picker-add-selected { min-height: 44px; margin-left: auto; }
+/* The list owns the gesture, including when it reaches the first or last row. */
+html.picker-open, #picker { overflow: hidden; overscroll-behavior: none; }
+#picker .entries { min-height: 0; overscroll-behavior: none; touch-action: pan-y; }
 #picker .modal-head { gap: 8px; }
 #picker-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #picker-device-files { flex: 0 0 auto; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); color: var(--text); cursor: pointer; }
@@ -503,16 +506,18 @@ main { padding: 14px; }
 .viewer-hips-axes > label { display: grid; gap: 3px; min-width: 0; font-weight: 400; }
 .viewer-hips-axes input { width: 100%; min-width: 0; max-width: 100%; text-align: right; }
 #viewer-accessory-targets { grid-column: 1 / -1; min-width: 0; }
-.viewer-accessory-target-heading, #viewer-accessory-target-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: center; }
-.viewer-accessory-target-heading { font-size: 12px; color: var(--muted); }
-#viewer-accessory-target-list { list-style: none; margin: 4px 0; padding: 0; }
-#viewer-accessory-target-list > li { border-top: 1px solid var(--line); }
+#viewer-accessory-status { grid-column: 1 / -1; margin: 0; }
+#viewer-accessory-target-heading { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+#viewer-accessory-target-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 4px 8px; list-style: none; margin: 0; padding: 0; }
+#viewer-accessory-target-list > li { display: grid; grid-template-columns: minmax(0, 1fr) 3.75rem; align-items: center; gap: 5px; padding: 0 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+#viewer-accessory-target-list > li:has(input:checked) { border-color: var(--accent); }
 #viewer-accessory-target-list label { display: flex; align-items: center; gap: 6px; min-height: 44px; overflow-wrap: anywhere; cursor: pointer; }
 #viewer-accessory-target-list label input { flex: none; }
-#viewer-accessory-target-list input[type="number"] { width: 5rem; max-width: 25vw; }
+#tab-viewer #viewer-accessory-target-list input[type="number"] { width: 100%; min-width: 0; min-height: 34px; font-size: 13px; padding: 4px 6px; text-align: end; font-variant-numeric: tabular-nums; }
 #viewer-accessory-card .viewer-scale-details > label { display: flex; align-items: center; gap: 8px; margin-block: 6px; }
+#viewer-accessory-individual-label { overflow-wrap: anywhere; }
 #viewer-accessory-card input[type="number"] { flex: 0 0 5rem; min-width: 0; margin-inline-start: auto; }
-#viewer-accessory-defaults { width: 100%; margin-block-start: 6px; }
+#viewer-accessory-defaults, #viewer-accessory-clear-selection { margin-block-start: 6px; }
 .viewer-scale-details { grid-column: 1 / -1; min-width: 0; }
 .viewer-scale-details > summary { min-height: 44px; padding: 10px 0; cursor: pointer; line-height: 1.5; }
 .viewer-value-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; line-height: 1.5; }
@@ -658,7 +663,7 @@ main { padding: 14px; }
 .viewer-short-workspace #picker .roots::-webkit-scrollbar { height: 0; }
 .viewer-short-workspace #picker .roots button { flex: 0 0 auto; min-width: 44px; min-height: 44px; margin: 0; padding: 6px 10px; }
 .viewer-short-workspace #picker .crumb { flex: 0 0 18px; min-height: 0; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 18px; }
-.viewer-short-workspace #picker .entries { flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; touch-action: pan-y; }
+.viewer-short-workspace #picker .entries { flex: 1 1 auto; }
 .viewer-short-workspace #picker .entries li { min-height: 44px; padding: 6px 8px; gap: 8px; font-size: 13px; line-height: 1.25; word-break: break-all; }
 .viewer-short-workspace #picker .entries .ic { flex: 0 0 18px; }
 .viewer-short-workspace #picker .entries .sz { flex: 0 0 auto; font-size: 11px; white-space: nowrap; }
@@ -953,7 +958,7 @@ body.viewer-active-page > main, body.viewer-active-page > .tools-console-layout 
 #tab-viewer.viewer-model-minimized.viewer-minimize-width .viewer-model-restore { height: 100%; flex-direction: column; padding: 8px 4px; }
 #tab-viewer.viewer-model-minimized.viewer-minimize-width .viewer-model-restore-icon { transform: rotate(-90deg); }
 #tab-viewer.viewer-model-minimized.viewer-minimize-width .viewer-model-restore > span:last-child { writing-mode: vertical-rl; text-orientation: mixed; }
-#tab-viewer.viewer-model-minimized.viewer-minimize-width:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) .viewer-control-panel { position: sticky; top: calc(var(--viewer-sticky-top, 0px) + 8px); height: var(--viewer-minimized-height); max-height: var(--viewer-minimized-height); overflow-y: auto; }
+#tab-viewer.viewer-model-minimized.viewer-minimize-width:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) .viewer-control-panel { position: sticky; top: calc(var(--viewer-sticky-top, 0px) + 8px); height: var(--viewer-minimized-height); max-height: var(--viewer-minimized-height); overflow-y: auto; overscroll-behavior-y: contain; }
 #tab-viewer.viewer-model-minimized .viewer-control-panel input, #tab-viewer.viewer-model-minimized .viewer-control-panel select, #tab-viewer.viewer-model-minimized .viewer-control-panel button, #tab-viewer.viewer-model-minimized .viewer-control-panel summary { scroll-margin-top: calc(var(--viewer-sticky-top, 0px) + 8px); }
 #tab-viewer.viewer-model-minimized.viewer-minimize-height:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) .viewer-control-panel input, #tab-viewer.viewer-model-minimized.viewer-minimize-height:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) .viewer-control-panel select, #tab-viewer.viewer-model-minimized.viewer-minimize-height:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) .viewer-control-panel button, #tab-viewer.viewer-model-minimized.viewer-minimize-height:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) .viewer-control-panel summary { scroll-margin-top: calc(var(--viewer-sticky-top, 0px) + var(--viewer-minimize-bar-height, 44px) + 16px); }
 #tab-viewer.viewer-model-minimized:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) .viewer-body-controls {
@@ -987,14 +992,12 @@ body.viewer-active-page > main, body.viewer-active-page > .tools-console-layout 
 .elichika-android .viewer-body-adjustments .viewer-control-section { margin-top: 8px; padding-top: 8px; }
 .elichika-android .viewer-body-controls { margin-block: 6px 2px; }
 .elichika-android #tab-viewer #viewer-breast-preset { max-width: none; }
+.elichika-android.elichika-embedded:has(> body.viewer-active-page) { overscroll-behavior-y: none; }
 
 @media (min-width: 720px) {
   /* The Android split viewer owns its viewport. A swipe in the gutter or a
      focus scroll must not move the model and file controls with the page. */
-  .elichika-android.elichika-embedded.viewer-lock-page-scroll {
-    overflow: hidden;
-    overscroll-behavior-y: none;
-  }
+  .elichika-android.elichika-embedded.viewer-lock-page-scroll { overflow: hidden; overscroll-behavior-y: none; }
   .elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) {
     position: fixed;
     inset: 0;
