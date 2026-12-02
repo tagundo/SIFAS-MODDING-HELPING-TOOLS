@@ -7,16 +7,25 @@ from webtools.jobs import Job
 from webtools.tools import costume, registry
 
 
+PLACEMENTS = ('same_position', 'move_to_empty', 'move_to_empty_half', 'move_to_empty_quarter', 'atlas')
+PLACEMENT_LABELS = (
+    'Reuse original UV positions', 'Move into empty UV areas', 'Move into empty UV areas (donor 50%)',
+    'Move into empty UV areas (donor 25%)', 'Build a new texture atlas',
+)
+
+
 class ReuseEmptyUVToolTests(unittest.TestCase):
     def test_part_tool_has_one_uv_strategy_with_clear_defaults(self):
         fields = {field['name']: field for field in registry.get_tool('costume_part_transplant')['fields']}
         placement = fields['uv_placement']
         self.assertEqual(placement['type'], 'select')
         self.assertEqual(placement['default'], 'same_position')
-        self.assertEqual([option['value'] for option in placement['options']],
-                         ['same_position', 'move_to_empty', 'atlas'])
+        self.assertEqual([option['value'] for option in placement['options']], list(PLACEMENTS))
         for option in placement['options']:
-            self.assertIn('No padding', option['help'])
+            if option['value'] in ('move_to_empty_half', 'move_to_empty_quarter'):
+                self.assertIn('receiving textures keep their original sizes', option['help'])
+            else:
+                self.assertIn('No padding', option['help'])
         self.assertIn('keep the original UV positions', placement['options'][0]['help'])
         self.assertIn('Keep main-texture resolution', placement['options'][1]['help'])
         for legacy in ('reuse_empty_uv', 'relocate_empty_uv', 'upscale_textures_for_uv_reuse'):
@@ -69,7 +78,7 @@ class ReuseEmptyUVToolTests(unittest.TestCase):
                     costume.run_costume_part_transplant(Job('uv-placement-invalid', 'costume_part_transplant'),
                         {'uv_placement': invalid})
                 load.assert_not_called()
-        for placement in ('same_position', 'move_to_empty', 'atlas'):
+        for placement in PLACEMENTS:
             with self.subTest(placement=placement), tempfile.TemporaryDirectory() as directory, \
                     patch('webtools.tools.texture.ensure_astc_cli'), \
                     patch.object(costume, 'ensure_repo_on_path'), \
@@ -85,7 +94,7 @@ class ReuseEmptyUVToolTests(unittest.TestCase):
         base = ['transplant', '--donor', 'donor.unity', '--target', 'target.unity',
                 '--out', 'output.unity', '--auto', '--dry-run',
                 '--no-reuse-empty-uv', '--relocate-empty-uv']
-        for placement in ('same_position', 'move_to_empty', 'atlas'):
+        for placement in PLACEMENTS:
             with self.subTest(placement=placement), patch.object(part, 'transplant_part') as transplant:
                 args = part.build_parser().parse_args(base + ['--uv-placement', placement])
                 self.assertEqual(part.run_cli(args), 0)
@@ -123,19 +132,18 @@ class ReuseEmptyUVToolTests(unittest.TestCase):
 
     def test_asset_tool_and_legacy_gui_strategies_are_localized(self):
         import costume_part_transplant as part
-        for language, title, labels, padding in (
-            ('ko', '텍스처·UV 배치 방식', ['원래 UV 위치 재사용', '빈 UV 영역으로 이동', '새 아틀라스로 합치기'], '패딩'),
-            ('ja', 'テクスチャ・UVの配置方法', ['元のUV位置を再利用', '空きUV領域へ移動', '新しいテクスチャアトラスを作成'], 'パディング')):
+        for language, title, labels in (
+            ('ko', '텍스처·UV 배치 방식', ['원래 UV 위치 재사용', '빈 UV 영역으로 이동', '빈 UV 영역으로 이동 (도너 50%)',
+                                    '빈 UV 영역으로 이동 (도너 25%)', '새 아틀라스로 합치기']),
+            ('ja', 'テクスチャ・UVの配置方法', ['元のUV位置を再利用', '空きUV領域へ移動', '空きUV領域へ移動（移植元50%）',
+                                       '空きUV領域へ移動（移植元25%）', '新しいテクスチャアトラスを作成'])):
             with self.subTest(language=language):
                 tool = next(tool for tool in registry.public_tools(language) if tool['id'] == 'costume_part_transplant')
                 field = next(field for field in tool['fields'] if field['name'] == 'uv_placement')
                 self.assertEqual(field['label'], title)
                 self.assertEqual([option['label'] for option in field['options']], labels)
-                for option in field['options']:
-                    self.assertIn(padding, option['help'])
                 self.assertEqual(part._TRANSLATIONS[language]['Texture and UV placement'], title)
-                for original, translated in zip(('Reuse original UV positions', 'Move into empty UV areas',
-                                                 'Build a new texture atlas'), labels):
+                for original, translated in zip(PLACEMENT_LABELS, labels):
                     self.assertEqual(part._TRANSLATIONS[language][original], translated)
 
 

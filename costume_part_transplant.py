@@ -191,6 +191,9 @@ _TRANSLATIONS = {
         "Reuse original UV positions": "원래 UV 위치 재사용",
         "Match corresponding main, rimlight and other UV textures to the larger resolution and keep the original UV positions. If those positions are occupied, use a new atlas. Head meshes are never combined into an atlas. No padding is added.": "메인·림라이트 등 대응 이미지를 각각 큰 쪽 해상도로 맞추고 원래 UV 위치를 유지합니다. 원래 위치가 사용 중이면 새 아틀라스로 합칩니다. 머리 메시는 아틀라스로 합치지 않습니다. 패딩은 추가하지 않습니다.",
         "Move into empty UV areas": "빈 UV 영역으로 이동",
+        "Move into empty UV areas (donor 50%)": "빈 UV 영역으로 이동 (도너 50%)",
+        "Move into empty UV areas (donor 25%)": "빈 UV 영역으로 이동 (도너 25%)",
+        "Reduce the donor UV textures before moving each island. The receiving textures keep their original sizes. If the islands still do not fit, use an atlas where supported.": "도너 UV 텍스처를 축소한 뒤 각 섬을 옮깁니다. 받는 쪽 텍스처의 크기는 유지합니다. 축소한 뒤에도 공간이 부족하면 지원되는 메시에 한해 아틀라스로 합칩니다.",
         "Keep main-texture resolution, match auxiliary-map ratios, and move each selected UV island with its textures into unused space. If no space fits, use a new atlas. Head meshes are never combined into an atlas. No padding is added.": "메인 텍스처 해상도는 유지하고 보조 맵의 비율을 맞춘 뒤, 선택한 UV 섬마다 텍스처와 함께 빈 공간으로 옮깁니다. 들어갈 공간이 없으면 새 아틀라스로 합칩니다. 머리 메시는 아틀라스로 합치지 않습니다. 패딩은 추가하지 않습니다.",
         "Build a new texture atlas": "새 아틀라스로 합치기",
         "Combine textures into a new atlas and remap UVs. Not available for head meshes. No padding is added.": "텍스처를 새 아틀라스로 합치고 UV를 다시 배치합니다. 머리 메시에는 사용할 수 없습니다. 패딩은 추가하지 않습니다.",
@@ -288,6 +291,9 @@ _TRANSLATIONS = {
         "Reuse original UV positions": "元のUV位置を再利用",
         "Match corresponding main, rimlight and other UV textures to the larger resolution and keep the original UV positions. If those positions are occupied, use a new atlas. Head meshes are never combined into an atlas. No padding is added.": "メイン・リムライトなど対応する画像をそれぞれ大きい方の解像度に合わせ、元のUV位置を維持します。その位置が使用中なら新しいアトラスに結合します。頭のメッシュはアトラスに結合しません。パディングは追加しません。",
         "Move into empty UV areas": "空きUV領域へ移動",
+        "Move into empty UV areas (donor 50%)": "空きUV領域へ移動（移植元50%）",
+        "Move into empty UV areas (donor 25%)": "空きUV領域へ移動（移植元25%）",
+        "Reduce the donor UV textures before moving each island. The receiving textures keep their original sizes. If the islands still do not fit, use an atlas where supported.": "移植元のUVテクスチャを縮小してから各アイランドを移動します。受け側のテクスチャのサイズは維持します。それでも収まらない場合は、対応するメッシュでアトラスを使用します。",
         "Keep main-texture resolution, match auxiliary-map ratios, and move each selected UV island with its textures into unused space. If no space fits, use a new atlas. Head meshes are never combined into an atlas. No padding is added.": "メインテクスチャの解像度を維持し、補助マップの比率を合わせて、選択したUVアイランドごとにテクスチャと一緒に空き領域へ移動します。収まる空間がなければ新しいアトラスに結合します。頭のメッシュはアトラスに結合しません。パディングは追加しません。",
         "Build a new texture atlas": "新しいテクスチャアトラスを作成",
         "Combine textures into a new atlas and remap UVs. Not available for head meshes. No padding is added.": "テクスチャを新しいアトラスに結合し、UVを再配置します。頭のメッシュには使用できません。パディングは追加しません。",
@@ -3076,9 +3082,12 @@ def run_gui():
     placement_combo.pack(side="left", padx=(8, 0), fill="x", expand=True)
     placement_help = ttk.Label(opt, text="", wraplength=730)
     placement_help.pack(anchor="w", fill="x", pady=(4, 0))
+    shrink_help = 'Reduce the donor UV textures before moving each island. The receiving textures keep their original sizes. If the islands still do not fit, use an atlas where supported.'
     placement_choices = (
         ('same_position', 'Reuse original UV positions', 'Match corresponding main, rimlight and other UV textures to the larger resolution and keep the original UV positions. If those positions are occupied, use a new atlas. Head meshes are never combined into an atlas. No padding is added.'),
         ('move_to_empty', 'Move into empty UV areas', 'Keep main-texture resolution, match auxiliary-map ratios, and move each selected UV island with its textures into unused space. If no space fits, use a new atlas. Head meshes are never combined into an atlas. No padding is added.'),
+        ('move_to_empty_half', 'Move into empty UV areas (donor 50%)', shrink_help),
+        ('move_to_empty_quarter', 'Move into empty UV areas (donor 25%)', shrink_help),
         ('atlas', 'Build a new texture atlas', 'Combine textures into a new atlas and remap UVs. Not available for head meshes. No padding is added.'),
     )
 

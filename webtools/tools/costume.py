@@ -182,7 +182,7 @@ def run_costume_part_transplant(job, params):
     uv_placement = params.get("uv_placement")
     if "uv_placement" in params and (not isinstance(uv_placement, str) or
                                      uv_placement not in UV_PLACEMENTS):
-        raise ValueError("Choose original UV positions, empty UV areas, or a new texture atlas.")
+        raise ValueError("Choose a supported UV placement strategy.")
     reuse_empty_uv = params.get("reuse_empty_uv", True)
     relocate_empty_uv = params.get("relocate_empty_uv", False)
     upscale_textures_for_uv_reuse = params.get("upscale_textures_for_uv_reuse", True)
