@@ -518,7 +518,7 @@
     var paintHex = hexField(paintRow, paintColor, "viewer-texture-paint-hex", syncBrush);
     var paintAlpha = number(paintRow, "Color alpha", 100, 0, 100, 1, "viewer-texture-paint-alpha");
     var brushSize = slider(content, "Brush size", 15, 1, 512, 1, "viewer-texture-brush-size", syncBrush), opacity = slider(content, "Opacity", 100, 0, 100, 1, "viewer-texture-opacity", syncBrush), softness = slider(paintPanel, "Softness", 20, 0, 100, 1, "viewer-texture-softness", syncBrush);
-    var filled = check(paintPanel, "Filled shapes", true), imageActions = node("div", paintPanel, null, "viewer-texture-actions"), fileInput = node("input", paintPanel); fileInput.type = "file"; fileInput.accept = "image/png,.png"; fileInput.hidden = true;
+    var filled = check(paintPanel, "Filled shapes", true), imageActions = node("div", paintPanel, null, "viewer-texture-actions"), fileInput = node("input", paintPanel); fileInput.type = "file"; fileInput.accept = "image/png"; fileInput.hidden = true;
     button(imageActions, "Import PNG", choosePNG, "viewer-texture-import"); var exportButton = button(imageActions, "Export PNG", exportPNG, "viewer-texture-export");
     var resizeMenu = node("details", paintPanel, null, "viewer-texture-resize-menu");
     node("summary", resizeMenu, "Resize texture");
@@ -1331,9 +1331,9 @@
       var image = entry.engine.getImage(false), matches = bindings(entry); if (!image || !matches.length) return;
       context.save(); context.translate(view.x, view.y); context.scale(view.zoom, view.zoom); context.beginPath(); context.rect(0, 0, image.width, image.height); context.clip();
       context.strokeStyle = global.ViewerUVColor ? global.ViewerUVColor.stroke(.75) : "rgba(230,245,255,.75)"; context.lineWidth = 1 / view.zoom;
-      var signature = matches.map(function (binding) {
+      var signature = image.width + ":" + image.height + ":" + matches.map(function (binding) {
         var g = binding.mesh.geometry, texture = binding.texture; if (texture.matrixAutoUpdate && texture.updateMatrix) texture.updateMatrix();
-        return [g.uuid, g.index && g.index.version, g.attributes.uv && g.attributes.uv.version, JSON.stringify(g.drawRange), binding.materialIndex, texture.matrix && texture.matrix.elements.join(","), texture.wrapS, texture.wrapT, texture.flipY].join("|");
+        return [g.uuid, g.index && g.index.version, g.attributes.uv && g.attributes.uv.version, JSON.stringify(g.drawRange), JSON.stringify(g.groups), binding.materialIndex, texture.matrix && texture.matrix.elements.join(","), texture.wrapS, texture.wrapT, texture.flipY].join("|");
       }).join(";");
       if (entry.uvPath && entry.uvPathSignature === signature) { context.stroke(entry.uvPath); context.restore(); return; }
       var path = global.Path2D ? new global.Path2D() : null, drawing = path || context; if (!path) context.beginPath();
@@ -2209,7 +2209,7 @@
     function choosePNG() {
       if (floating(active)) { say("Apply or cancel moved pixels first."); return; }
       if (loading || pendingRestore || active && !canEdit(active)) return;
-      if (typeof options.pickPNG !== "function") { fileInput.click(); return; }
+      if (document.documentElement.classList.contains("elichika-android") || typeof options.pickPNG !== "function") { fileInput.click(); return; }
       elevatePicker();
       try {
         var picked = options.pickPNG(function (path) { finishPickerStack(); if (path) importPNGPath(path).catch(function (err) { if (err.name !== "AbortError") say("", err.message); }); });
@@ -2229,7 +2229,7 @@
     }
     function importPNG(file) {
       if (!file || loading || pendingRestore || floating(active) || active && !canEdit(active)) return Promise.resolve(false);
-      if (file.size > 8 * 1024 * 1024 || file.type && file.type !== "image/png") return Promise.reject(new Error("Choose a PNG smaller than 8 MiB."));
+      if (file.size > 8 * 1024 * 1024 || file.type !== "image/png" && !/\.png$/i.test(file.name)) return Promise.reject(new Error("Choose a PNG smaller than 8 MiB."));
       var entry = active && !active.standalone ? active : null, born = epoch; cancelPreview(); loading++; refreshButtons();
       return file.arrayBuffer().then(function (buffer) {
         var bytes = new Uint8Array(buffer), text = ""; for (var offset = 0; offset < bytes.length; offset += 32768) text += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 32768));
@@ -2453,12 +2453,14 @@
       var r = runtime(), rect = r.domElement.getBoundingClientRect(), hit = picked.hit, geometry = hit.object.geometry, uv = geometry.attributes.uv, position = geometry.attributes.position;
       var indices = [hit.face.a, hit.face.b, hit.face.c], projected = [], texels = [], record = catalogue.filter(function (row) { return same(row.texture, picked.identity); })[0];
       if (!record) { modelCursor.hidden = true; return; }
+      var entry = entries.get(key(picked.identity));
+      var width = entry && entry.editWidth || record.width, height = entry && entry.editHeight || record.height;
       indices.forEach(function (index) {
         var point = new T.Vector3().fromBufferAttribute(position, index), morphs = geometry.morphAttributes.position, influence = hit.object.morphTargetInfluences;
         if (morphs && influence) morphs.forEach(function (attribute, slot) { if (!influence[slot]) return; var delta = new T.Vector3().fromBufferAttribute(attribute, index); if (!geometry.morphTargetsRelative) delta.sub(new T.Vector3().fromBufferAttribute(position, index)); point.addScaledVector(delta, influence[slot]); });
         if (hit.object.isSkinnedMesh && hit.object.boneTransform) hit.object.boneTransform(index, point);
         point.applyMatrix4(hit.object.matrixWorld).project(r.camera); projected.push([point.x * rect.width / 2, point.y * rect.height / 2]);
-        var transformed = rawUv(picked.binding.texture, [uv.getX(index), uv.getY(index)]); texels.push([transformed[0] * record.width, transformed[1] * record.height]);
+        var transformed = rawUv(picked.binding.texture, [uv.getX(index), uv.getY(index)]); texels.push([transformed[0] * width, transformed[1] * height]);
       });
       var ratios = []; for (var edge = 0; edge < 3; edge++) { var next = (edge + 1) % 3, length = Math.hypot(texels[edge][0] - texels[next][0], texels[edge][1] - texels[next][1]); if (length > .001) ratios.push(Math.hypot(projected[edge][0] - projected[next][0], projected[edge][1] - projected[next][1]) / length); }
       ratios.sort(function (a, b) { return a - b; }); var radius = clamp(brushSize.value() / 2 * (ratios[Math.floor(ratios.length / 2)] || 1), 2, 180);

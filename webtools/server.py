@@ -4,6 +4,7 @@ No third-party web framework: a ThreadingHTTPServer + BaseHTTPRequestHandler
 with a small hand-rolled router. Long-running tool runs execute on background
 threads (JobManager) and stream their log/progress to the browser over SSE.
 """
+import ipaddress
 import json
 import mimetypes
 import os
@@ -163,6 +164,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(filebrowser.roots_listing())
             if path == "/api/fs/list":
                 return self._api_fs_list()
+            if path == "/api/fs/image-preview":
+                return self._api_fs_image_preview()
             if path == "/api/thumb":
                 return self._api_thumb()
             if path == "/api/download":
@@ -205,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         path = urlsplit(self.path).path
         try:
+            if path == "/api/fs/import-file":
+                return self._api_fs_import_file()
             if path == "/api/viewer/prepare":
                 return self._api_viewer_prepare()
             if path == "/api/viewer/model-labels":
@@ -676,6 +681,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": str(exc)}, status=403)
         except (NotADirectoryError, FileNotFoundError) as exc:
             return self._send_json({"error": str(exc)}, status=404)
+
+    def _api_fs_image_preview(self):
+        try:
+            self._require_editor_origin()
+            preview = filebrowser.image_preview((self._query().get("path") or [""])[0])
+            return self._send_bytes(preview, "image/png", extra_headers={"Cache-Control": "private, max-age=60"})
+        except PermissionError as exc:
+            return self._send_json({"error": str(exc)}, status=403)
+        except (OSError, ValueError) as exc:
+            return self._send_json({"error": str(exc)}, status=404)
+
+    def _api_fs_import_file(self):
+        try:
+            local_only = "Open the editor at its local app address before importing files."
+            self._require_local_tools_host(local_only)
+            self._require_editor_origin()
+            if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                raise PermissionError(local_only)
+            names = self._query().get("name") or []
+            if (len(names) != 1 or self.headers.get("Transfer-Encoding") or
+                    self.headers.get_content_type() != "application/octet-stream"):
+                raise ValueError("Choose files to import.")
+            directory = self._viewer_feature_output("modded/imported")
+            self.connection.settimeout(45)
+            copied = filebrowser.import_device_file(self.rfile, int(self.headers.get("Content-Length") or 0), names[0], directory)
+            return self._send_json({"path": copied})
+        except PermissionError as exc:
+            return self._send_json({"error": str(exc)}, status=403)
+        except (OSError, ValueError) as exc:
+            return self._send_json({"error": str(exc)}, status=400)
 
     def _api_thumb(self):
         path = (self._query().get("path") or [""])[0]
@@ -1384,7 +1419,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "Another model is saving. Try again shortly."}, status=503)
 
     def _require_local_tools_host(self, message):
-        import ipaddress
         try:
             if len(self.headers.get_all("Host", [])) != 1:
                 raise ValueError()

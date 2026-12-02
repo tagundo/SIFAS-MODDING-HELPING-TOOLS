@@ -237,6 +237,9 @@ main { padding: 14px; }
 .picker-file-name { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .picker-file-choice > .sz { flex: 0 0 auto; white-space: nowrap; }
 #picker-add-selected { min-height: 44px; margin-left: auto; }
+#picker-device-files { min-height: 44px; }
+.picker-image-icon { position: relative; flex: 0 0 64px; height: 48px; display: grid; place-items: center; overflow: hidden; background: var(--panel2); border-radius: 5px; }
+.picker-image-icon > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--panel2); }
 
 /* gallery */
 .gallery-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -975,6 +978,21 @@ body.viewer-active-page > main, body.viewer-active-page > .tools-console-layout 
 .elichika-android .viewer-body-adjustments .viewer-control-section { margin-top: 8px; padding-top: 8px; }
 .elichika-android .viewer-body-controls { margin-block: 6px 2px; }
 .elichika-android #tab-viewer #viewer-breast-preset { max-width: none; }
+
+@media (min-width: 720px) {
+  /* The Android split viewer owns its viewport. A swipe in the gutter or a
+     focus scroll must not move the model and file controls with the page. */
+  .elichika-android.elichika-embedded.viewer-lock-page-scroll {
+    overflow: hidden;
+    overscroll-behavior-y: none;
+  }
+  .elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) {
+    position: fixed;
+    inset: 0;
+    padding: 6px;
+    overflow: clip;
+  }
+}
 
 /* Native mouse/trackpad controls can be denser without reducing touch targets. */
 @media (min-width: 720px) and (hover: hover) and (pointer: fine) {

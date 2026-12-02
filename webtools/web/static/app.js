@@ -192,6 +192,12 @@ async function init() {
   $("#console-close").addEventListener("click", () => $("#console").classList.add("hidden"));
   $("#console-view-model").addEventListener("click", () => openModelViewer(state.savedModelPaths.slice(0, 1)));
   $("#picker-cancel").addEventListener("click", closePicker);
+  $("#picker-device-files").addEventListener("click", () => $("#picker-device-input").click());
+  $("#picker-device-input").addEventListener("change", event => {
+    const input = event.currentTarget, files = Array.from(input.files || []);
+    input.value = "";
+    if (files.length) importPickerFiles(files);
+  });
   $("#picker-use-folder").addEventListener("click", () => {
     const picker = state.picker;
     if (picker && picker.type === "dir" && !picker.pending && picker.cwd) {
@@ -1258,6 +1264,7 @@ const PICKER_SELECTION_LIMIT = 128;
 
 function refreshPickerSelection() {
   const picker = state.picker, multi = !!(picker && picker.type === "paths" && !picker.native);
+  $("#picker-device-files").disabled = !!(picker && (picker.pending || picker.importing));
   $("#picker-multi-controls").hidden = !multi;
   $("#picker-add-selected").hidden = !multi;
   if (!multi) return;
@@ -1265,11 +1272,11 @@ function refreshPickerSelection() {
   $("#picker-selection-count").textContent = T("Selected files: {count}").replace("{count}", String(count));
   $("#picker-selection-count").title = Array.from(picker.selected).map(baseName).join("\n");
   $("#picker-add-selected").textContent = T("Add selected files ({count})").replace("{count}", String(count));
-  $("#picker-add-selected").disabled = picker.pending || !count;
-  $("#picker-clear-selection").disabled = !count;
+  $("#picker-add-selected").disabled = picker.pending || !!picker.importing || !count;
+  $("#picker-clear-selection").disabled = !!picker.importing || !count;
   const all = files.length > 0 && files.every(path => picker.selected.has(path));
   $("#picker-select-all").textContent = T(all ? "Deselect files in this folder" : "Select files in this folder");
-  $("#picker-select-all").disabled = picker.pending || !picker.cwd || !files.length;
+  $("#picker-select-all").disabled = picker.pending || !!picker.importing || !picker.cwd || !files.length;
   $("#picker-select-all").setAttribute("aria-pressed", String(all));
   $("#picker-entries").querySelectorAll("input[data-picker-file]").forEach(input => {
     input.checked = picker.selected.has(input.dataset.pickerFile);
@@ -1279,6 +1286,7 @@ function refreshPickerSelection() {
 
 function openPicker(type, onPick, rootName, startPath, options) {
   options = options || {};
+  if (state.picker && state.picker.importing) state.picker.importing.abort();
   const title = options.title || T(type === "dir" ? "Choose a folder" : type === "paths" ? "Choose bundle files" : "Choose a bundle file");
   const active = document.activeElement;
   const trigger = state.picker && $("#picker").contains(active) ? state.picker.trigger : active;
@@ -1298,9 +1306,13 @@ function openPicker(type, onPick, rootName, startPath, options) {
       .finally(() => { if (state.picker === picker) closePicker(); });
     return;
   }
+  const extensions = options.extensions || [];
   state.picker = { type, onPick, cwd: "", navigation: 0, pending: true, selected: new Set(), visibleFiles: [], trigger,
-    directoriesOnly: options.directoriesOnly === true };
+    directoriesOnly: options.directoriesOnly === true, extensions };
   $("#picker-title").textContent = title;
+  $("#picker-device-files").hidden = type === "dir" || options.directoriesOnly === true;
+  $("#picker-device-input").multiple = type === "paths";
+  $("#picker-device-input").accept = extensions.map(extension => "." + extension).join(",");
   $("#picker-use-folder").style.display = type === "dir" ? "" : "none";
   $("#picker-use-folder").disabled = true;
   $("#picker-crumb").textContent = "";
@@ -1314,9 +1326,54 @@ function openPicker(type, onPick, rootName, startPath, options) {
 function closePicker() {
   const picker = state.picker;
   $("#picker").classList.add("hidden"); state.picker = null; refreshPickerSelection();
+  if (picker && picker.importing) picker.importing.abort();
   if (picker && picker.trigger && picker.trigger.isConnected && typeof picker.trigger.focus === "function") {
     try { picker.trigger.focus({ preventScroll: true }); } catch (_) { picker.trigger.focus(); }
   }
+}
+
+async function importPickerFiles(files) {
+  const picker = state.picker;
+  if (!picker || picker.native || picker.pending || picker.importing || picker.type === "dir") return;
+  const multiple = picker.type === "paths";
+  if ((!multiple && files.length !== 1) || files.length + picker.selected.size > PICKER_SELECTION_LIMIT) {
+    $("#picker-crumb").textContent = T("You can select up to 128 files at once.");
+    return;
+  }
+  const transfer = new AbortController();
+  picker.importing = transfer;
+  refreshPickerSelection();
+  try {
+    const paths = new Set(picker.selected);
+    for (const [index, file] of files.entries()) {
+      if (state.picker !== picker) return;
+      $("#picker-crumb").textContent = T("Copying file {current} of {total}…")
+        .replace("{current}", String(index + 1)).replace("{total}", String(files.length));
+      const response = await fetch("/api/fs/import-file?name=" + encodeURIComponent(file.name), {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file, signal: transfer.signal,
+      });
+      const result = await response.json();
+      if (!response.ok || !result.path) throw new Error(result.error || response.statusText);
+      paths.add(result.path);
+    }
+    if (state.picker !== picker) return;
+    const chosen = Array.from(paths);
+    picker.onPick(multiple ? chosen : chosen[0]);
+    if (state.picker === picker) closePicker();
+  } catch (error) {
+    if (state.picker === picker && error.name !== "AbortError") $("#picker-crumb").textContent = T("Cannot open: ") + T(String(error.message || error));
+  } finally {
+    picker.importing = null;
+    if (state.picker === picker) refreshPickerSelection();
+  }
+}
+
+function pickerFileIcon(entry) {
+  const icon = el("span", { class: "ic", text: entry.is_bundle ? "🎁" : "📄" });
+  if (!entry.is_image) return icon;
+  const image = el("img", { src: "/api/fs/image-preview?path=" + encodeURIComponent(entry.path), alt: "", loading: "lazy", decoding: "async",
+    onerror: () => { image.hidden = true; } });
+  return el("span", { class: "picker-image-icon", "aria-hidden": "true" }, [icon, image]);
 }
 
 function renderRoots() {
@@ -1330,7 +1387,7 @@ function renderRoots() {
 
 async function navigate(path) {
   const picker = state.picker;
-  if (!picker) return;
+  if (!picker || picker.importing) return;
   const navigation = ++picker.navigation;
   const isCurrent = () => state.picker === picker && picker.navigation === navigation;
   picker.pending = true;
@@ -1373,16 +1430,17 @@ async function navigate(path) {
   for (const e of data.entries) {
     if (e.is_dir) {
       ul.appendChild(directoryEntry(e.name, e.path, "📁"));
+    } else if (picker.extensions.length && !picker.extensions.some(extension => e.name.toLowerCase().endsWith("." + extension.toLowerCase()))) {
+      continue;
     } else if (picker.type === "path") {
       const pick = () => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || picker.importing) return;
         picker.onPick(e.path);
         if (isCurrent()) closePicker();
       };
       const li = el("li", { class: e.is_bundle ? "bundle" : "", role: "button", tabindex: "0", onclick: pick,
         onkeydown: event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); pick(); } } },
-        [el("span", { class: "ic", text: e.is_bundle ? "🎁" : "📄" }),
-         document.createTextNode(e.name),
+        [pickerFileIcon(e), el("span", { class: "picker-file-name", text: e.name }),
          el("span", { class: "sz", text: fmtSize(e.size) })]);
       ul.appendChild(li);
     } else if (picker.type === "paths") {
@@ -1390,7 +1448,7 @@ async function navigate(path) {
       const input = el("input", { type: "checkbox", "data-picker-file": e.path, "data-path": e.path, "aria-label": T("Select file") + " " + e.name });
       input.checked = picker.selected.has(e.path);
       input.addEventListener("change", () => {
-        if (!isCurrent() || picker.pending) { input.checked = picker.selected.has(e.path); return; }
+        if (!isCurrent() || picker.pending || picker.importing) { input.checked = picker.selected.has(e.path); return; }
         if (input.checked && !picker.selected.has(e.path) && picker.selected.size >= PICKER_SELECTION_LIMIT) {
           alert(T("You can select up to 128 files at once."));
         } else if (input.checked) picker.selected.add(e.path);
@@ -1399,7 +1457,7 @@ async function navigate(path) {
       });
       ul.appendChild(el("li", { class: (e.is_bundle ? "bundle " : "") + "picker-multi-file" },
         [el("label", { class: "picker-file-choice" }, [input,
-          el("span", { class: "ic", text: e.is_bundle ? "🎁" : "📄" }),
+          pickerFileIcon(e),
           el("span", { class: "picker-file-name", text: e.name }), el("span", { class: "sz", text: fmtSize(e.size) })])]));
     }
   }

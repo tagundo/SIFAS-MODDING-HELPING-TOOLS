@@ -443,6 +443,10 @@
     window.dispatchEvent(new Event("elichika-viewport-change"));
   }
 
+  function updatePageScrollLock() {
+    document.documentElement.classList.toggle("viewer-lock-page-scroll", active && !minimized);
+  }
+
   function scheduleResize() {
     if (resizeFrame || destroyed || !active) return;
     resizeFrame = window.requestAnimationFrame(function () { resizeFrame = 0; resize(); });
@@ -2162,6 +2166,7 @@
     ["viewer-view-menu", "viewer-info", "viewer-workspace-menu"].forEach(function (id) { if (node(id)) node(id).open = false; });
     infoAutoOpened = false; refreshPopoverStack(null);
     minimized = !!value;
+    updatePageScrollLock();
     if (controls) {
       if (minimized) { minimizedControlsEnabled = controls.enabled; controls.enabled = false; }
       else controls.enabled = minimizedControlsEnabled;
@@ -2749,6 +2754,7 @@
     if (interactionController) interactionController.refresh();
     if (!active) finishPanelDrag(true);
     document.body.classList.toggle("viewer-active-page", active);
+    updatePageScrollLock();
     if (!active) {
       clearMinimizeExit(); minimizeAfterFullscreen = false; minimizeExitWait = "";
       pauseRender();
@@ -2844,6 +2850,7 @@
     active = false;
     finishPanelDrag(true);
     document.body.classList.remove("viewer-active-page");
+    updatePageScrollLock();
     restoreViewerPicker();
     if (node("viewer-view-menu")) node("viewer-view-menu").open = false;
     if (fullscreenWanted || fullscreenMode !== "none" || fullscreenPending) exitFullscreen(true);

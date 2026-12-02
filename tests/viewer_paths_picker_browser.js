@@ -101,6 +101,35 @@ async function main() {
     assert(await page.locator('#picker-multi-controls').evaluate(element => element.hidden), 'An old multi-picker completion cannot close or overwrite a new folder-picker session');
     await page.locator('#picker-cancel').click();
     report.cases.push('a reentrant real field change opens a new picker without being closed by the old batch confirmation');
+    const previewFolder = path.join(extracted, 'image-preview');
+    const deviceFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'viewer-device-files-'));
+    const deviceSource = path.join(deviceFolder, '외부 의상.unity');
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWe0AAAAASUVORK5CYII=', 'base64');
+    fs.mkdirSync(previewFolder);
+    fs.writeFileSync(path.join(previewFolder, 'thumbnail.png'), image);
+    fs.writeFileSync(deviceSource, raw);
+    try {
+      await open(page, first.name);
+      await folder(page, /^📁image-preview$/, previewFolder);
+      const thumbnail = page.locator('#picker-entries .picker-image-icon img');
+      await thumbnail.scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => document.querySelector('#picker-entries .picker-image-icon img').naturalWidth > 0);
+      await root(page);
+      await checkWithKeyboard(page, files.gamma);
+      const chooser = page.waitForEvent('filechooser');
+      await page.locator('#picker-device-files').click();
+      const devicePicker = await chooser;
+      assert(devicePicker.isMultiple());
+      await devicePicker.setFiles(deviceSource);
+      await page.waitForFunction(() => document.getElementById('picker').classList.contains('hidden'));
+      const picked = (await input(page, first.name).inputValue()).split('\n');
+      const copied = picked[picked.length - 1];
+      assert(picked.includes(files.gamma) && copied.startsWith(path.join(library, 'modded', 'imported') + path.sep));
+      assert.equal(path.basename(copied), path.basename(deviceSource));
+      assert.deepStrictEqual(fs.readFileSync(copied), fs.readFileSync(deviceSource));
+      assert.equal((await fetch(server.url + '/api/fs/image-preview?path=' + encodeURIComponent(deviceSource))).status, 403);
+      report.cases.push('the in-app picker shows a real image thumbnail and accepts readable copies of files chosen outside library roots');
+    } finally { fs.rmSync(deviceFolder, { recursive: true, force: true }); }
     for (const spec of specs) {
       await tool(page, spec.tool, spec.mode); const before = await input(page, spec.name).inputValue(); const expected = before ? before.split('\n') : [];
       await input(page, spec.name).evaluate(element => {element.dataset.schemaChanges = '0'; element.addEventListener('change', () => {element.dataset.schemaChanges = String(Number(element.dataset.schemaChanges) + 1);});});

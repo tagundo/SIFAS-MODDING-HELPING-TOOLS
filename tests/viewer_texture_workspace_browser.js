@@ -214,6 +214,7 @@ async function embeddedInspectorScroll() {
     await page.goto(server.url + '/?embedded=1&lang=en#viewer');
     await page.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools());
     await page.evaluate(source => {
+      ModelViewer.setAndroidViewport(true);
       document.getElementById('viewer-auto-face').checked = false;
       openModelViewer([source]);
     }, source);
@@ -323,7 +324,17 @@ async function embeddedInspectorScroll() {
       assert(end.remaining <= 1 && end.pageScroll === 0, 'The last panel item stops the gesture without shifting the whole viewer: ' + JSON.stringify(end));
       assert.deepEqual(await page.locator('#viewer-stage').boundingBox(), stage);
       assert.deepEqual(await page.locator('#viewer-files-panel').boundingBox(), fileBar);
-      report.cases.push({ name: 'independent UV move panel and inline texture scrolling, including a gesture past the last item' });
+      // Flicks can also start in the gap just outside the inspector when the
+      // finger goes back to the bottom of the screen for another swipe.
+      const gap = lower.y + lower.height + 3;
+      assert(gap < await page.evaluate(() => innerHeight - 1));
+      assert(await page.evaluate(({ x, y }) => !document.elementFromPoint(x, y).closest('#viewer-control-panel'),
+        { x: lower.x + lower.width / 2, y: gap }));
+      await swipe(lower.x + lower.width / 2, gap, 0, -220);
+      assert.equal(await page.evaluate(() => scrollY), 0, 'A swipe beginning below the inspector cannot scroll the Android workspace');
+      assert.deepEqual(await page.locator('#viewer-stage').boundingBox(), stage);
+      assert.deepEqual(await page.locator('#viewer-files-panel').boundingBox(), fileBar);
+      report.cases.push({ name: 'independent UV move and bounded Android inspector scrolling, including swipes starting below the last item' });
     } finally { await cdp.detach(); }
   } finally { await context.close(); }
 }

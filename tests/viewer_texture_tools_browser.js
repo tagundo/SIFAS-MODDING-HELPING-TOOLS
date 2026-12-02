@@ -205,6 +205,24 @@ async function main(){let server,browser,context,androidContext,page;const error
   server=await startServer();browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE||'/usr/bin/chromium',headless:true,args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
   context=await browser.newContext({viewport:{width:1480,height:1100},hasTouch:true});await context.addInitScript(()=>localStorage.setItem('sifas_lang','en'));
   page=await context.newPage();page.setDefaultTimeout(45000);page.on('pageerror',e=>errors.push(String(e.stack||e)));
+  await page.addInitScript(() => {
+    const points = new WeakMap();
+    for (const method of ['moveTo', 'lineTo']) {
+      const append = Path2D.prototype[method];
+      Path2D.prototype[method] = function (x, y) {
+        if (!points.has(this)) points.set(this, []);
+        points.get(this).push([x, y]);
+        return append.call(this, x, y);
+      };
+    }
+    const stroke = CanvasRenderingContext2D.prototype.stroke;
+    CanvasRenderingContext2D.prototype.stroke = function (path) {
+      if (points.has(path) && this.canvas.closest('#viewer-texture-canvas-host') && /,\s*0\.75\)$/.test(this.strokeStyle)) {
+        window.__uvOutline = points.get(path);
+      }
+      return stroke.apply(this, arguments);
+    };
+  });
   await page.route('**/static/viewer-quality.js',async route=>{const response=await route.fetch(),body=await response.text();await route.fulfill({response,body:body+'\n(()=>{const create=ViewerQuality.create;ViewerQuality.create=function(){const renderer=arguments[0],c=create.apply(this,arguments),render=c.render;c.render=function(scene,camera){window.__textureObserved={scene,camera,renderer};return render.apply(this,arguments);};return c;};})();'});});
   await page.goto(server.url);await page.waitForFunction(()=>window.ModelViewer&&ModelViewer.getTextureTools&&ModelViewer.getTextureTools());
   await page.evaluate(source=>{document.getElementById('viewer-auto-face').checked=false;return openModelViewer([source]);},source);
@@ -348,12 +366,18 @@ async function main(){let server,browser,context,androidContext,page;const error
   await (await show(page,'#viewer-texture-paint-tool')).selectOption('eraser');await setField(page,'#viewer-texture-opacity',100);await clickPixel(page,15.5,14.5);const erased=await pixels(page);assert.deepStrictEqual(erased.slice(at,at+3),painted.slice(at,at+3));assert.equal(erased[at+3],0,'eraser clears alpha, preserving hidden RGB');await (await show(page,'#viewer-texture-undo')).click();await idle(page);assert.deepStrictEqual(await pixels(page),painted);
   report.cases.push({name:'actual pixel brush straight-alpha source-over and eraser; model override PNG exact, Undo/Redo',expected,paintedPixel:painted.slice(at,at+4)});
   const importHistory=(await toolsState(page)).selection.undoCount;await pickPNG(page,pickerPNG);assert.deepStrictEqual(await pixels(page),fixture.standalone,'in-app path import applies exact RGBA to the currently bound model texture');assert.deepStrictEqual((await shaderState(page)).shaders.find(s=>s.rgba).rgba,fixture.standalone);assert.equal((await toolsState(page)).sourceSha256,sourceData.sourceSha256,'PNG import keeps original model texture identity');assert.equal((await toolsState(page)).selection.undoCount,importHistory+1);await (await show(page,'#viewer-texture-undo')).click();await idle(page);assert.deepStrictEqual(await pixels(page),painted,'one Undo restores the pre-import bound model texture');report.cases.push({name:'native in-app PNG path import updates bound model/shader as one undoable edit, preserving source identity'});
+  await (await show(page,'#viewer-texture-show-uv')).check();
+  const outline = () => page.evaluate(() => window.__uvOutline);
+  const originalOutline = await outline();
+  assert(originalOutline && originalOutline.length >= 6, 'Read the UV path actually stroked on the image');
+  const scaledOutline = (sx, sy) => originalOutline.map(([x, y]) => [x * sx, y * sy]);
   await (await show(page,'#viewer-texture-resize-width')).fill('32');
   await (await show(page,'#viewer-texture-resize-apply')).click();await idle(page);
   const resized=await decodedPNG(await page.evaluate(()=>ModelViewer.getTextureTools().getEdits()[0].png));
   assert.deepStrictEqual([resized.width,resized.height],[32,16]);
   assert.deepStrictEqual(resized.rgba.slice(31*4,32*4),painted.slice(15*4,16*4));
   assert.equal((await shaderState(page)).shaders.find(s=>s.rgba).width,32);
+  assert.deepStrictEqual(await outline(), scaledOutline(2, 1), 'The drawn UV preview follows the horizontal resize');
   await page.evaluate(()=>ModelViewer.getTextureTools().setTab('costume'));
   await (await show(page,'#viewer-texture-compare')).check();await frames(page);
   await (await show(page,'#viewer-texture-compare')).uncheck();
@@ -362,11 +386,13 @@ async function main(){let server,browser,context,androidContext,page;const error
   py("from PIL import Image;import sys;Image.new('RGBA',(8,16),(31,73,92,0)).save(sys.argv[1]);print('{}')",[resizedPath]);
   await pickPNG(page,resizedPath);
   assert.equal((await toolsState(page)).selection.width,8);
+  assert.deepStrictEqual(await outline(), scaledOutline(.5, 1), 'A different-size PNG refreshes the drawn UV preview');
   assert.deepStrictEqual((await pixels(page)).slice(0,4),[31,73,92,0]);
   await (await show(page,'#viewer-texture-undo')).click();await idle(page);
   assert.deepStrictEqual(await pixels(page),resized.rgba);
   await (await show(page,'#viewer-texture-undo')).click();await idle(page);
   assert.deepStrictEqual(await pixels(page),painted);
+  assert.deepStrictEqual(await outline(), originalOutline, 'Undo restores the original UV preview');
   report.cases.push({name:'File menu resize, original comparison and different-size PNG import update the bound texture and undo independently'});
   await (await show(page, '#viewer-texture-layer-add')).click();
   await idle(page);
@@ -385,6 +411,7 @@ async function main(){let server,browser,context,androidContext,page;const error
   await page.waitForFunction(() => ModelViewer.getTextureTools().getState().selection.width === 32);
   await idle(page);
   const enlarged = await project();
+  assert.deepStrictEqual(await outline(), scaledOutline(2, 2), 'Waifu2x resizes both axes of the drawn UV preview');
   assert.deepStrictEqual([enlarged.width, enlarged.height, enlarged.layers.length, enlarged.activeLayer], [32, 32, 2, beforeWaifu.activeLayer]);
   for (const index of [0, 1]) {
     const afterLayer = enlarged.layers[index], beforeLayer = beforeWaifu.layers[index];
@@ -434,7 +461,38 @@ async function main(){let server,browser,context,androidContext,page;const error
   const beforePickerCancel=await toolsState(standalonePage),pickerZ=await standalonePage.locator('#picker').evaluate(e=>e.style.zIndex);await (await show(standalonePage,'#viewer-texture-import')).click();await standalonePage.waitForFunction(()=>!document.getElementById('picker').classList.contains('hidden'));await standalonePage.locator('#picker-cancel').click();await standalonePage.waitForFunction(()=>document.getElementById('picker').classList.contains('hidden'));await idle(standalonePage);const afterPickerCancel=await toolsState(standalonePage);assert(afterPickerCancel.expanded);assert.deepStrictEqual(afterPickerCancel.selection,beforePickerCancel.selection,'canceling expanded PNG chooser preserves pan, selection and edit history');assert.equal(await standalonePage.locator('#picker').evaluate(e=>e.style.zIndex),pickerZ,'picker cancellation restores stacking style');
   const openedPNG=standalonePage.waitForResponse(r=>r.url()===server.url+'/api/texture/editor/open'&&r.request().method()==='POST');const expandedPickerHit=await pickPNG(standalonePage,pickerPNG);assert((await toolsState(standalonePage)).expanded,'expanded PNG import preserves the editor layout');const pickerDecoded=await(await openedPNG).json();assert.equal(pickerDecoded.width,16);assert.equal((await toolsState(standalonePage)).standalone,true);await (await show(standalonePage,'#viewer-texture-selection-clear')).click();await clickPixel(standalonePage,2.5,2.5);const nativeSavedResponse=standalonePage.waitForResponse(r=>r.url()===server.url+'/api/texture/editor/save'&&r.request().method()==='POST'),nativeDownload=standalonePage.waitForEvent('download');await (await show(standalonePage,'#viewer-texture-export')).click();const nativeSaved=await(await nativeSavedResponse).json(),nativePath=path.join(evidence,'native-picker-export.png');await(await nativeDownload).saveAs(nativePath);const nativeExpected=fixture.standalone.slice();nativeExpected.splice((2*16+2)*4,4,32,64,255,255);assert.deepStrictEqual((await decodedPNG('data:image/png;base64,'+fs.readFileSync(nativePath).toString('base64'))).rgba,nativeExpected,'existing native in-app picker→path open→actual paint→HTTP PNG keeps exact RGBA');const nativeHTTP=await fetch(server.url+nativeSaved.url);assert.equal(nativeHTTP.status,200);assert(/attachment/i.test(nativeHTTP.headers.get('content-disposition')));assert.deepStrictEqual(Buffer.from(await nativeHTTP.arrayBuffer()),fs.readFileSync(nativeSaved.path));
   report.cases.push({name:'expanded editor native-compatible PNG picker receives pointer hits above its overlay, path open and persisted HTTP export',picked:pickerPNG,expandedPickerHit,nativeSaved});await standalonePage.close();
-  androidContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/128.0.0.0 Mobile Safari/537.36'});const androidPage=await androidContext.newPage();androidPage.setDefaultTimeout(45000);let androidDownloads=0;androidPage.on('download',()=>androidDownloads++);androidPage.on('pageerror',e=>errors.push(String(e.stack||e)));await androidPage.goto(server.url);await androidPage.waitForFunction(()=>window.ModelViewer&&ModelViewer.getTextureTools());await (await show(androidPage,'#texture-editor-launch')).click();await pickPNG(androidPage,pickerPNG);const androidURL=androidPage.url(),androidSaveResponse=androidPage.waitForResponse(r=>r.url()===server.url+'/api/texture/editor/save'&&r.request().method()==='POST');await (await show(androidPage,'#viewer-texture-export')).click();const androidSaved=await(await androidSaveResponse).json();await androidPage.waitForFunction(path=>document.getElementById('viewer-texture-saved-path').textContent===path,androidSaved.path);await frames(androidPage);await wait(300);assert.equal(androidPage.url(),androidURL,'embedded Android keeps its editor open after PNG save');assert.equal(androidDownloads,0,'embedded Android does not attempt unsupported automatic downloads');assert(await androidPage.locator('#viewer-texture-download').isVisible());assert(fs.existsSync(androidSaved.path));assert.deepStrictEqual((await decodedPNG('data:image/png;base64,'+fs.readFileSync(androidSaved.path).toString('base64'))).rgba,fixture.standalone,'Android UA path persists exact PNG without a browser download');await androidPage.screenshot({path:path.join(evidence,'android-webview-png-save.png')});report.cases.push({name:'Android WebView UA path persists PNG and keeps editor open without automatic navigation/download',androidSaved,androidDownloads});await androidContext.close();androidContext=null;
+  androidContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/128.0.0.0 Mobile Safari/537.36' });
+  const androidPage = await androidContext.newPage(); androidPage.setDefaultTimeout(45000);
+  let androidDownloads = 0;
+  androidPage.on('download', () => androidDownloads++);
+  androidPage.on('pageerror', e => errors.push(String(e.stack || e)));
+  await androidPage.goto(server.url + '/?embedded=1#tools');
+  await androidPage.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools());
+  await androidPage.evaluate(() => ModelViewer.setAndroidViewport(false));
+  await (await show(androidPage, '#texture-editor-launch')).click();
+  const chooser = androidPage.waitForEvent('filechooser');
+  await (await show(androidPage, '#viewer-texture-import')).click();
+  const pngPicker = await chooser;
+  assert.equal(await pngPicker.element().getAttribute('accept'), 'image/png');
+  assert(await androidPage.locator('#picker').evaluate(element => element.classList.contains('hidden')));
+  await pngPicker.setFiles({ name: 'outside-library.png', mimeType: 'application/octet-stream', buffer: fs.readFileSync(standalonePNG) });
+  await androidPage.waitForFunction(() => ModelViewer.getTextureTools().getState().standalone);
+  await idle(androidPage);
+  const androidURL = androidPage.url();
+  const androidSaveResponse = androidPage.waitForResponse(r => r.url() === server.url + '/api/texture/editor/save' && r.request().method() === 'POST');
+  await (await show(androidPage, '#viewer-texture-export')).click();
+  const androidSaved = await (await androidSaveResponse).json();
+  await androidPage.waitForFunction(path => document.getElementById('viewer-texture-saved-path').textContent === path, androidSaved.path);
+  await frames(androidPage); await wait(300);
+  assert.equal(androidPage.url(), androidURL, 'embedded Android keeps its editor open after PNG save');
+  assert.equal(androidDownloads, 0, 'embedded Android does not attempt unsupported automatic downloads');
+  assert(await androidPage.locator('#viewer-texture-download').isVisible());
+  assert.deepStrictEqual((await decodedPNG('data:image/png;base64,' + fs.readFileSync(androidSaved.path).toString('base64'))).rgba,
+    fixture.standalone, 'Android system-picker input persists exact PNG pixels without a browser download');
+  await androidPage.screenshot({ path: path.join(evidence, 'android-webview-png-save.png') });
+  report.cases.push({ name: 'Android requests the system PNG picker, imports its file bytes and saves without navigating away', androidSaved, androidDownloads });
+  await androidContext.close(); androidContext = null;
   const multiplePaths=[source];for(let i=1;i<4;i++){const p=path.join(models,'00'+(i+1)+'-texture-colors.unity');fs.copyFileSync(source,p);multiplePaths.push(p);}
   await page.evaluate(paths=>openModelViewer(paths),multiplePaths);await page.waitForFunction(()=>ModelViewer.getState().loaded&&!ModelViewer.getState().loading&&ModelViewer.getEditingMetadata().available);await idle(page);
   const fourRows=await page.evaluate(async png=>{const t=ModelViewer.getTextureTools(),state=t.getState(),catalogue=await(await fetch('/api/viewer/texture/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:state.token})})).json(),rows=[];for(const record of catalogue.textures){const d=await(await fetch('/api/viewer/texture/data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:state.token,texture:record.texture})})).json();rows.push({texture:record.texture,sourceSha256:d.sourceSha256,png,kind:'costume'});}await t.restoreEdits(rows);return rows;},await page.evaluate(rgba=>TexturePNG.encodeRGBA({width:16,height:16,data:new Uint8ClampedArray(rgba)}),colored));
