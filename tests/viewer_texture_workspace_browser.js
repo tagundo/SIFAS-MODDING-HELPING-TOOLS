@@ -148,8 +148,33 @@ async function editSmoke(page) {
   await page.locator('#viewer-texture-selection-mode').selectOption('replace'); await rectangle(page, [2, 3, 6, 7]); assert.equal((await state(page)).selection.selectedPixels, 16);
   await shortcut(page, 'Control+c'); assert.equal((await state(page)).editedTextures.length, 0); await shortcut(page, 'Control+x'); assert.equal((await state(page)).editedTextures.length, 1, 'cut still edits selected pixels after UI reparenting');
   await shortcut(page, 'Control+z'); assert.equal((await state(page)).editedTextures.length, 0); await shortcut(page, 'Control+v'); assert((await state(page)).selection.floatingSelection); await shortcut(page, 'Escape'); assert(!(await state(page)).selection.floatingSelection && (await state(page)).expanded, 'Escape cancels pending paste without closing workspace');
-  await field(page, '#viewer-texture-brush-size', 1); await field(page, '#viewer-texture-softness', 0); await field(page, '#viewer-texture-opacity', 100); await mode(page, 'brush'); await pixel(page, 3.5, 4.5); assert.equal((await state(page)).editedTextures.length, 1, 'brush still paints'); await shortcut(page, 'Control+z'); assert.equal((await state(page)).editedTextures.length, 0);
+  await mode(page, 'brush'); await page.locator('#viewer-texture-open-brush-options').click();
+  const hex = page.locator('#viewer-texture-paint-hex'); await hex.fill('#2382BC'); await hex.press('Enter');
+  assert.deepEqual((await state(page)).selection.brush.color, [35, 130, 188, 255], 'hex and native swatch share the active brush color');
+  await field(page, '#viewer-texture-brush-size', 1); await field(page, '#viewer-texture-softness', 0); await field(page, '#viewer-texture-opacity', 100);
+  await pixel(page, 3.5, 4.5); assert.equal((await state(page)).editedTextures.length, 1, 'brush still paints');
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.viewer-texture-layer-thumbnail');
+    const rgba = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 0; i < rgba.length; i += 4) if (rgba[i] === 35 && rgba[i + 1] === 130 && rgba[i + 2] === 188 && rgba[i + 3] === 255) return true;
+    return false;
+  });
+  await shortcut(page, 'Control+z'); assert.equal((await state(page)).editedTextures.length, 0);
   report.cases.push({ name: 'canvas-local marquee/brush, clipboard cut/copy/paste, undo and floating Escape preserve existing editing flows', fileMenuEscapeRestoresInvokerWithoutClosingEditor: true });
+  await page.locator('.viewer-texture-navigator > summary').click(); await frames(page);
+  const navigator = page.locator('#viewer-texture-navigator-preview');
+  assert.deepEqual(await navigator.locator('canvas').evaluate(canvas => Array.from(canvas.getContext('2d').getImageData(108,54,1,1).data)), [70,120,190,255], 'navigator shows the committed composite after Undo');
+  const zoomBefore = (await state(page)).selection.view.zoom;
+  const preview = await navigator.boundingBox(); await navigator.click({ position: { x: preview.width * .62, y: preview.height / 2 } }); await frames(page);
+  const recentered = (await state(page)).selection.view;
+  assert.equal(recentered.zoom, zoomBefore);
+  const canvasWidth = (await page.locator('#viewer-texture-canvas-host canvas:visible').boundingBox()).width;
+  assert(Math.abs((canvasWidth / 2 - recentered.x) / (16 * recentered.zoom) - .74) < .04, 'navigator moves the real canvas to the clicked image coordinate');
+  await navigator.press('ArrowLeft'); assert((await state(page)).selection.view.x > recentered.x, 'arrow keys move the view from the navigator');
+  await page.locator('#viewer-texture-zoom-actual-size').click(); assert.equal((await state(page)).selection.view.zoom, 1);
+  await page.locator('.viewer-texture-navigator .viewer-texture-actions > button').first().click();
+  await page.locator('.viewer-texture-navigator > summary').click();
+  report.cases.push({ name: 'quick brush options with exact hex painting, live layer thumbnail, clickable and keyboard-operated navigator, and 100% zoom' });
 }
 async function resizeInspector(page) {
   const handle = page.locator('#viewer-texture-inspector-resizer'); await handle.focus(); const before = await snapshot(page); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await frames(page); const after = await snapshot(page);

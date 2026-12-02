@@ -224,6 +224,10 @@
     "Choose power-of-two texture dimensions up to 4096 pixels per side.": ["가로와 세로를 각각 4096 이하의 2의 거듭제곱으로 지정하세요.", "幅と高さをそれぞれ4096以下の2の累乗に指定してください。"],
     "Resize texture": ["텍스쳐 크기 변경", "テクスチャのサイズを変更"], "Width (px)": ["가로 (px)", "幅 (px)"], "Height (px)": ["세로 (px)", "高さ (px)"],
     "Apply size": ["크기 적용", "サイズを適用"],
+    "Brush options": ["브러시 설정", "ブラシ設定"],
+    "Hex color": ["HEX 색상", "HEXカラー"],
+    "Texture navigator": ["텍스처 전체 미리보기", "テクスチャ全体プレビュー"],
+    "Reposition the canvas view": ["캔버스 보기 위치 이동", "キャンバスの表示位置を移動"],
     "Enlarge and move UVs": ["UV 확대 이동", "UVを拡大して移動"],
     "Pick UV faces or islands on the model or texture.": ["모델이나 텍스처에서 UV 면 또는 섬을 선택하세요.", "モデルまたはテクスチャでUV面やアイランドを選択してください。"],
     "UV scale": ["UV 확대 배율", "UVの拡大率"],
@@ -440,6 +444,9 @@
     var paintRow = node("div", paintPanel, null, "viewer-texture-row");
     var paintTool = select(paintRow, "Paint", [["brush", "Brush"], ["eraser", "Eraser"], ["fill", "Fill"], ["select-uv-island", "UV island"], ["select-uv-face", "UV face"], ["select-rectangle", "Rectangle selection"], ["select-lasso", "Lasso selection"], ["select-wand", "Magic wand"], ["select-brush", "Selection brush"], ["move", "Move selected pixels"], ["line", "Line"], ["rectangle", "Draw rectangle"], ["ellipse", "Ellipse"], ["picker", "Eyedropper"], ["pan", "Pan"]], "viewer-texture-paint-tool");
     var colorLabel = node("label", paintRow, "Color", "viewer-texture-field"), paintColor = node("input", colorLabel); paintColor.type = "color"; paintColor.value = "#e84e76"; paintColor.id = "viewer-texture-paint-color";
+    var paintHex = node("input", node("label", paintRow, "Hex color", "viewer-texture-field"));
+    paintHex.id = "viewer-texture-paint-hex"; paintHex.type = "text"; paintHex.maxLength = 7;
+    paintHex.value = paintColor.value; paintHex.spellcheck = false; paintHex.autocapitalize = "off";
     var paintAlpha = number(paintRow, "Color alpha", 100, 0, 100, 1, "viewer-texture-paint-alpha");
     var brushSize = slider(content, "Brush size", 24, 1, 512, 1, "viewer-texture-brush-size", syncBrush), opacity = slider(content, "Opacity", 100, 0, 100, 1, "viewer-texture-opacity", syncBrush), softness = slider(paintPanel, "Softness", 20, 0, 100, 1, "viewer-texture-softness", syncBrush);
     var filled = check(paintPanel, "Filled shapes", true), imageActions = node("div", paintPanel, null, "viewer-texture-actions"), fileInput = node("input", paintPanel); fileInput.type = "file"; fileInput.accept = "image/png,.png"; fileInput.hidden = true;
@@ -575,8 +582,8 @@
     var views = node("div", content, null, "viewer-texture-actions");
     var undoButton = button(views, "Undo", undo, "viewer-texture-undo"), redoButton = button(views, "Redo", redo, "viewer-texture-redo");
     button(views, "Fit", function () { if (active && active.engine) active.engine.fit(); });
-    button(views, "−", function () { if (active && active.engine) { var view = active.engine.getView(); view.zoom /= 1.4; active.engine.setView(view); } });
-    button(views, "+", function () { if (active && active.engine) { var view = active.engine.getView(); view.zoom *= 1.4; active.engine.setView(view); } });
+    button(views, "−", function () { if (active && active.engine) zoomAtCenter(active.engine.getView().zoom / 1.4); });
+    button(views, "+", function () { if (active && active.engine) zoomAtCenter(active.engine.getView().zoom * 1.4); });
     var showSelection = check(views, "Show selection", true, "viewer-texture-show-selection");
     var showUV = check(views, "Show UV", true, "viewer-texture-show-uv"), uvControl = global.ViewerUVColor ? global.ViewerUVColor.control(views, { id: "viewer-texture-uv-color", translate: t, onChange: function () { if (active && active.engine) active.engine.render(); } }) : null;
     var canvasHost = node("div", content, null, "viewer-texture-canvas-host"); canvasHost.id = "viewer-texture-canvas-host";
@@ -597,7 +604,7 @@
     var modelCursor = node("div", document.body, null, "viewer-texture-model-brush-cursor"); modelCursor.id = "viewer-texture-model-brush-cursor"; modelCursor.hidden = true; modelCursor.setAttribute("aria-hidden", "true");
     // Keep the same stateful controls and canvas, but give the image its own
     // workspace. Tool choice never requires scrolling through the inspector.
-    var workspace = {}, toolButtons = [], workspacePreferences = {};
+    var workspace = {}, toolButtons = [], workspacePreferences = {}, previewFrame = null;
     try { workspacePreferences = JSON.parse(global.localStorage.getItem("elichika.texture.workspace.v2") || "{}"); } catch (_) {}
     buildWorkspace();
     function move(parent, items) { items.forEach(function (item) { if (item) parent.appendChild(item); }); }
@@ -623,10 +630,11 @@
       compact(undoButton, "↶"); compact(redoButton, "↷");
       var quick = node("div", stage, null, "viewer-texture-quick-options");
       move(quick, [brushSize.field.parentNode, opacity.field.parentNode, colorLabel]);
+      var brushOptionsButton = button(quick, "Brush options", openBrushOptions, "viewer-texture-open-brush-options");
       var frame = node("div", stage, null, "viewer-texture-canvas-frame"), rail = node("div", frame, null, "viewer-texture-tool-rail"); rail.setAttribute("role", "toolbar"); rail.setAttribute("aria-label", t("Texture tools"));
       var icons = { "select-uv-island": "M3 4h7l2 4 7 1 2 8-6 4-5-4-7 1z M10 4v13 M3 10l16-1 M10 17l9-8", "select-uv-face": "M4 20 11 3l10 17z M4 20l11-9", "select-rectangle": "M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5", "select-lasso": "M7 18c-8-3-5-13 4-14 10-1 15 9 7 13-4 2-11 3-11 0 0-4 8-3 7 1-1 4-4 4-5 3", "select-wand": "m4 20 12-12 M12 4l1 3 M17 3l-1 3 M21 7l-3 1 M20 12l-3-1 M7 4v4 M5 6h4", "select-brush": "M5 9V5h4 M15 5h4v4 M19 15v4h-4 M9 19H5v-4 M9 12h6 M12 9v6", "brush": "m9 14 9-11 3 3-11 9 M10 15c2 6-4 7-7 6 3-1 0-6 4-6z", "eraser": "m3 15 10-11 8 7-10 10H8z M8 10l8 7 M11 21h10", "fill": "m4 12 8-8 8 8-8 8z M9 2l7 7 M3 22h18 M21 16c-3 4-3 5 0 5s3-1 0-5", "move": "M12 3v18 M3 12h18 M8 7l4-4 4 4 M8 17l4 4 4-4 M7 8l-4 4 4 4 M17 8l4 4-4 4", "picker": "m4 16 11-11 4 4L8 20H4z M13 3l8 8 M17 3l4 4", "pan": "M5 13V9c0-2 3-2 3 0V5c0-2 3-2 3 0v5-7c0-2 3-2 3 0v7-5c0-2 3-2 3 0v8l2-3c2-2 4 0 2 3l-4 7H9l-6-7c-1-2 1-3 2 0z", "line": "M4 20 20 4", "rectangle": "M4 4h16v16H4z", "ellipse": "M21 12a9 7 0 1 1-18 0 9 7 0 1 1 18 0" };
       var names = { "select-uv-island": "UV island", "select-uv-face": "UV face", "select-rectangle": "Rectangle selection", "select-lasso": "Lasso selection", "select-wand": "Magic wand", "select-brush": "Selection brush", "brush": "Brush", "eraser": "Eraser", "fill": "Fill", "move": "Move selected pixels", "picker": "Eyedropper", "pan": "Pan", "line": "Line", "rectangle": "Draw rectangle", "ellipse": "Ellipse" };
-      ["pan", "select-uv-island", "select-uv-face", "select-rectangle", "select-lasso", "select-wand", "select-brush", "brush", "eraser", "fill", "move", "picker", "line", "rectangle", "ellipse"].forEach(function (tool) {
+      ["pan", "brush", "eraser", "fill", "picker", "select-rectangle", "select-uv-island", "select-uv-face", "select-lasso", "select-wand", "select-brush", "move", "line", "rectangle", "ellipse"].forEach(function (tool) {
         var b = button(rail, "", function () { setCanvasTool(tool); }); b.className = "viewer-texture-icon-button viewer-texture-svg-button"; b.title = t(names[tool]);
         var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); svg.classList.add("viewer-texture-tool-icon"); path.setAttribute("d", icons[tool]); svg.appendChild(path); b.appendChild(svg); node("span", b, names[tool], "viewer-texture-tool-label");
         b.dataset.textureTool = tool; b.setAttribute("aria-label", t(names[tool])); b.setAttribute("aria-pressed", "false"); toolButtons.push({ node: b, tool: tool, name: names[tool], paintOnly: ["brush", "eraser", "fill", "move", "line", "rectangle", "ellipse"].indexOf(tool) >= 0 });
@@ -639,6 +647,22 @@
       var inspector = node("details", workbench, null, "viewer-texture-inspector"); inspector.id = "viewer-texture-inspector"; inspector.open = true; node("summary", inspector, "Color and layers");
       var properties = node("div", inspector, null, "viewer-texture-properties"); move(properties, [colorPanel, skinPanel, paintPanel, blushPanel, adjustmentActions]);
       paintPanel.insertBefore(layerPanel, paintPanel.firstChild);
+      var brushOptions = node("details", paintPanel, null, "viewer-texture-brush-options");
+      node("summary", brushOptions, "Brush options");
+      var brushOptionsBody = node("div", brushOptions, null, "viewer-texture-brush-fields");
+      move(brushOptionsBody, [paintHex.parentNode, paintAlpha.parentNode, softness.field.parentNode, filled.parentNode]);
+      var navigator = node("details", paintPanel, null, "viewer-texture-navigator");
+      node("summary", navigator, "Texture navigator");
+      paintPanel.insertBefore(navigator, layerPanel);
+      var navigatorButton = button(navigator, "", function (event) { if (!event.detail) positionCanvasView(.5, .5); }, "viewer-texture-navigator-preview");
+      navigatorButton.className = "viewer-texture-navigator-preview viewer-texture-checkerboard";
+      navigatorButton.setAttribute("aria-label", t("Reposition the canvas view"));
+      var navigatorCanvas = node("canvas", navigatorButton); navigatorCanvas.width = 216; navigatorCanvas.height = 108;
+      var navigatorWindow = node("span", navigatorButton, null, "viewer-texture-navigator-window");
+      navigatorCanvas.setAttribute("aria-hidden", "true"); navigatorWindow.setAttribute("aria-hidden", "true");
+      var navigatorActions = node("div", navigator, null, "viewer-texture-actions");
+      button(navigatorActions, "Fit", function () { if (active && active.engine) active.engine.fit(); });
+      button(navigatorActions, "100%", function () { zoomAtCenter(1); }, "viewer-texture-zoom-actual-size");
       [["add", "+"], ["duplicate", "⧉"], ["remove", "−"], ["up", "↑"], ["down", "↓"], ["merge", "⇩"]].forEach(function (row) { compact(layerButtons[row[0]], row[1]); });
       var modelOptions = node("details", properties, null, "viewer-texture-model-options"); node("summary", modelOptions, "Model selection"); move(modelOptions, [sceneSelect.parentNode]);
       var help = node("details", properties, null, "viewer-texture-help"); node("summary", help, "Help");
@@ -650,21 +674,57 @@
       move(feedback, [statusBar, readonlyNote, faceNote, savedFile, savedProjectFile]);
       move(content, [header, workbench, feedback]);
       sceneRow.remove();
-      workspace = { header: header, workbench: workbench, stage: stage, frame: frame, rail: rail, inspector: inspector, properties: properties, quick: quick, colorActions: colorActions, viewMenuBody: viewMenuBody, resizer: sizeHandle, dockResizer: dockHandle, settingsButton: settingsButton, floatingBar: floatingBar };
+      workspace = { header: header, workbench: workbench, stage: stage, frame: frame, rail: rail, inspector: inspector, properties: properties, quick: quick,
+        brushOptions: brushOptions, brushOptionsButton: brushOptionsButton, navigator: navigator, navigatorButton: navigatorButton, navigatorCanvas: navigatorCanvas, navigatorWindow: navigatorWindow,
+        colorActions: colorActions, viewMenuBody: viewMenuBody, resizer: sizeHandle, dockResizer: dockHandle, settingsButton: settingsButton, floatingBar: floatingBar };
       section.classList.add("viewer-texture-inspector-open");
       applyWorkspaceSize();
-      listen(inspector, "toggle", function () { section.classList.toggle("viewer-texture-inspector-open", inspector.open); settingsButton.setAttribute("aria-expanded", String(inspector.open)); });
+      listen(inspector, "toggle", function () { section.classList.toggle("viewer-texture-inspector-open", inspector.open); settingsButton.setAttribute("aria-expanded", String(inspector.open)); scheduleWorkspacePreview(); });
+      listen(navigator, "toggle", scheduleWorkspacePreview);
+      listen(section, "toggle", scheduleWorkspacePreview);
+      if (global.ResizeObserver) {
+        var previewObserver = new global.ResizeObserver(scheduleWorkspacePreview);
+        previewObserver.observe(canvasHost);
+        listeners.push(function () { previewObserver.disconnect(); });
+      }
+      var navigatorPointer = null;
+      listen(navigatorButton, "pointerdown", function (event) {
+        if (event.button !== 0 || !workspace.navigatorBounds) return;
+        navigatorPointer = event.pointerId; navigatorButton.setPointerCapture(event.pointerId); panFromNavigator(event);
+      });
+      listen(navigatorButton, "pointermove", function (event) { if (event.pointerId === navigatorPointer) panFromNavigator(event); });
+      listen(navigatorButton, "lostpointercapture", function () { navigatorPointer = null; });
+      listen(navigatorButton, "keydown", function (event) {
+        var dx = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+        var dy = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+        if (!(dx || dy) || !active || !active.engine) return;
+        event.preventDefault();
+        var view = active.engine.getView(), size = active.canvas.getBoundingClientRect();
+        active.engine.setView({ x: view.x - dx * size.width / 8, y: view.y - dy * size.height / 8 });
+      });
       bindWorkspaceResize(sizeHandle, "height"); bindWorkspaceResize(dockHandle, "width");
-      [fileMenu, viewOptions, more].forEach(function (menu) {
-        listen(menu, "toggle", function () { if (menu.open) [fileMenu, viewOptions, more].forEach(function (other) { if (other !== menu && other.open) other.open = false; }); });
+      var menus = [fileMenu, viewOptions, more];
+      menus.forEach(function (menu) {
+        listen(menu, "toggle", function () { if (menu.open) menus.forEach(function (other) { if (other !== menu && other.open) other.open = false; }); });
         listen(menu, "click", function (event) { var action = event.target.closest && event.target.closest("button"); if (action && !action.disabled && action !== resizeApply) { menu.open = false; if (menu !== fileMenu && active && active.canvas) active.canvas.focus({ preventScroll: true }); } });
         listen(menu, "keydown", function (event) { if (event.key === "Escape" && menu.open) { menu.open = false; menu.querySelector("summary").focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); } });
       });
-      listen(section, "pointerdown", function (event) { [fileMenu, viewOptions, more].forEach(function (menu) { if (menu.open && !menu.contains(event.target)) menu.open = false; }); });
+      listen(section, "pointerdown", function (event) { menus.forEach(function (menu) { if (menu.open && !menu.contains(event.target)) menu.open = false; }); });
       listen(section, "keydown", function (event) {
         if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
         var shortcuts = { b: "brush", e: "eraser", f: "fill", m: "select-rectangle", l: "select-lasso", w: "select-wand", u: event.shiftKey ? "select-uv-face" : "select-uv-island", v: "move", h: "pan", i: "picker" }, tool = shortcuts[String(event.key || "").toLowerCase()];
         if (tool && setCanvasTool(tool)) { event.preventDefault(); event.stopPropagation(); }
+      });
+    }
+    function openBrushOptions() {
+      workspace.inspector.open = workspace.brushOptions.open = true;
+      global.requestAnimationFrame(function () {
+        if (disposed || !workspace.inspector.open || activeTab !== "paint") return;
+        var box = workspace.properties.getBoundingClientRect(), heading = workspace.brushOptions.querySelector("summary");
+        if (heading.getBoundingClientRect().top < box.top || workspace.brushOptions.getBoundingClientRect().bottom > box.bottom) {
+          workspace.properties.scrollTop += heading.getBoundingClientRect().top - box.top;
+        }
+        heading.focus({ preventScroll: true });
       });
     }
     function applyWorkspaceSize() {
@@ -673,6 +733,74 @@
       if (workspacePreferences.expandedHeight) section.style.setProperty("--texture-editor-height", clamp(+workspacePreferences.expandedHeight, 360, Math.max(360, global.innerHeight - 24)) + "px");
       if (workspace.resizer) workspace.resizer.setAttribute("aria-valuenow", String(Math.round(height)));
       if (workspace.dockResizer) workspace.dockResizer.setAttribute("aria-valuenow", String(Math.round(width)));
+    }
+    function zoomAtCenter(zoom) {
+      if (!active || !active.engine) return;
+      var view = active.engine.getView(), size = active.canvas.getBoundingClientRect();
+      zoom = clamp(zoom, .025, 128);
+      var ratio = zoom / view.zoom;
+      active.engine.setView({ zoom: zoom, x: size.width / 2 + (view.x - size.width / 2) * ratio,
+        y: size.height / 2 + (view.y - size.height / 2) * ratio });
+    }
+    function positionCanvasView(u, v) {
+      if (!active || !active.engine) return;
+      var state = active.engine.getState(), size = active.canvas.getBoundingClientRect();
+      active.engine.setView({ x: size.width / 2 - clamp(u, 0, 1) * state.width * state.view.zoom,
+        y: size.height / 2 - clamp(v, 0, 1) * state.height * state.view.zoom });
+    }
+    function panFromNavigator(event) {
+      var image = workspace.navigatorBounds, rect = workspace.navigatorCanvas.getBoundingClientRect();
+      if (!image || !active || workspace.previewEngine !== active.engine || !rect.width || !rect.height) return;
+      positionCanvasView(((event.clientX - rect.left) / rect.width - image.left) / image.width,
+        ((event.clientY - rect.top) / rect.height - image.top) / image.height);
+    }
+    function drawThumbnail(canvas, image) {
+      var scale = Math.min(canvas.width / image.width, canvas.height / image.height);
+      var width = Math.max(1, Math.round(image.width * scale)), height = Math.max(1, Math.round(image.height * scale));
+      var x = Math.floor((canvas.width - width) / 2), y = Math.floor((canvas.height - height) / 2);
+      var context = canvas.getContext("2d"), preview = context.createImageData(width, height);
+      // Sample the live read-only pixels into a small buffer, including alpha.
+      for (var row = 0; row < height; row++) {
+        var sourceRow = Math.min(image.height - 1, Math.floor((row + .5) * image.height / height)) * image.width;
+        for (var column = 0; column < width; column++) {
+          var source = (sourceRow + Math.min(image.width - 1, Math.floor((column + .5) * image.width / width))) * 4;
+          var target = (row * width + column) * 4;
+          for (var channel = 0; channel < 4; channel++) preview.data[target + channel] = image.data[source + channel];
+        }
+      }
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.putImageData(preview, x, y);
+      return { left: x / canvas.width, top: y / canvas.height, width: width / canvas.width, height: height / canvas.height };
+    }
+    function scheduleWorkspacePreview() {
+      if (previewFrame !== null || disposed || activeTab !== "paint" || !section.open || !workspace.inspector || !workspace.inspector.open) return;
+      previewFrame = global.requestAnimationFrame(function () {
+        previewFrame = null;
+        var engine = active && active.engine;
+        if (!engine || !workspace.inspector.open || !section.open || activeTab !== "paint") return;
+        var state = engine.getState(), signature = state.revision + ":" + state.projectRevision;
+        var thumbs = workspace.layerThumbnails, fresh = workspace.previewEngine !== engine || workspace.previewRevision !== signature;
+        if (thumbs && (fresh || workspace.renderedThumbnails !== thumbs)) {
+          engine.getProject(false).layers.forEach(function (layer) {
+            var canvas = thumbs.get(layer.id);
+            if (canvas) drawThumbnail(canvas, layer.image);
+          });
+          workspace.renderedThumbnails = thumbs;
+        }
+        if (fresh) workspace.navigatorBounds = null;
+        workspace.previewEngine = engine; workspace.previewRevision = signature;
+        if (!workspace.navigator.open) return;
+        if (!workspace.navigatorBounds) workspace.navigatorBounds = drawThumbnail(workspace.navigatorCanvas, engine.getImage(false));
+        var bounds = workspace.navigatorBounds, view = state.view, screen = active.canvas.getBoundingClientRect();
+        var left = clamp(-view.x / (state.width * view.zoom), 0, 1), right = clamp((screen.width - view.x) / (state.width * view.zoom), 0, 1);
+        var top = clamp(-view.y / (state.height * view.zoom), 0, 1), bottom = clamp((screen.height - view.y) / (state.height * view.zoom), 0, 1);
+        var viewportBox = workspace.navigatorWindow;
+        viewportBox.hidden = right <= left || bottom <= top;
+        viewportBox.style.left = (bounds.left + left * bounds.width) * 100 + "%";
+        viewportBox.style.top = (bounds.top + top * bounds.height) * 100 + "%";
+        viewportBox.style.width = Math.max(0, right - left) * bounds.width * 100 + "%";
+        viewportBox.style.height = Math.max(0, bottom - top) * bounds.height * 100 + "%";
+      });
     }
     function saveWorkspaceSize() { try { global.localStorage.setItem("elichika.texture.workspace.v2", JSON.stringify(workspacePreferences)); } catch (_) {} }
     function bindWorkspaceResize(handle, direction) {
@@ -693,6 +821,14 @@
       if (!workspace.inspector) return;
       var chosen = activeTab === "paint" ? paintTool.value : selectTool.value, uvAvailable = !!(active && !active.standalone && bindings(active).length), blocked = !active || !active.engine || !canEdit(active) || !!loading || !!pendingRestore;
       selectTool.parentNode.hidden = activeTab === "paint" || activeTab === "blush"; selectionMode.parentNode.hidden = activeTab === "blush"; paintTool.parentNode.hidden = activeTab !== "paint"; colorLabel.hidden = activeTab !== "paint"; compare.parentNode.hidden = activeTab === "paint" || activeTab === "blush";
+      workspace.brushOptionsButton.hidden = activeTab !== "paint";
+      workspace.brushOptionsButton.disabled = blocked;
+      paintHex.disabled = paintColor.disabled = paintAlpha.disabled = filled.disabled = blocked;
+      softness.field.disabled = softness.range.disabled = blocked;
+      var inspectorLabel = t(activeTab === "paint" ? "Layers" : "Color and layers");
+      workspace.settingsButton.setAttribute("aria-label", inspectorLabel);
+      workspace.settingsButton.title = inspectorLabel;
+      workspace.settingsButton.classList.toggle("viewer-texture-layers-toggle", activeTab === "paint");
       showSelection.parentNode.hidden = activeTab === "blush";  // the bake uses no selection
       workspace.floatingBar.hidden = !floating(active);
       toolButtons.forEach(function (item) { var pressed = item.tool === chosen, disabled = blocked || item.tool.indexOf("select-uv-") === 0 && !uvAvailable; item.node.hidden = item.paintOnly && activeTab !== "paint" || activeTab === "blush" && item.tool !== "pan"; if (item.node.disabled !== disabled) item.node.disabled = disabled; if (item.node.getAttribute("aria-pressed") !== String(pressed)) item.node.setAttribute("aria-pressed", String(pressed)); item.node.classList.toggle("active", pressed); });
@@ -1037,19 +1173,31 @@
     }
     function refreshLayers() {
       var engine = active && active.engine, rows = engine && engine.getLayers ? engine.getLayers() : [], state = engine && engine.getState(), current = state && (state.activeLayerId || state.activeLayer), blocked = !engine || !canEdit(active) || !!loading || !!pendingRestore || !!floating(active);
+      workspace.navigator.hidden = !engine;
       var signature = JSON.stringify([current, blocked, rows]);
-      if (signature !== layerSignature) {
+      if (signature !== layerSignature || workspace.layerEngine !== engine) {
+        var focused = layerList.contains(document.activeElement) ? document.activeElement : null;
+        var focusedRow = focused && focused.closest("[data-layer-id]");
+        var restoreFocus = null;
         layerSignature = signature; layerList.textContent = "";
+        workspace.layerEngine = engine; workspace.layerThumbnails = new Map();
         rows.slice().reverse().forEach(function (row) {
           var item = node("div", layerList, null, "viewer-texture-layer-row"), visible = node("input", item), choose = node("button", item), percent = node("span", item);
           item.setAttribute("role", "listitem"); item.dataset.layerId = row.id; item.classList.toggle("active", row.id === current);
           visible.type = "checkbox"; visible.checked = row.visible !== false; visible.disabled = blocked; visible.setAttribute("aria-label", t("Show layer") + ": " + row.name);
           visible.onchange = function () { layerOperation(function () { return engine.setLayerVisible(row.id, visible.checked); }); };
-          choose.type = "button"; choose.textContent = row.name; choose.setAttribute("aria-pressed", String(row.id === current)); choose.disabled = !!loading || !!floating(active);
+          choose.type = "button"; choose.title = row.name; choose.setAttribute("aria-pressed", String(row.id === current)); choose.disabled = !!loading || !!floating(active);
+          var thumbnail = node("canvas", choose, null, "viewer-texture-layer-thumbnail viewer-texture-checkerboard");
+          thumbnail.width = thumbnail.height = 36; thumbnail.setAttribute("aria-hidden", "true");
+          workspace.layerThumbnails.set(row.id, thumbnail);
+          node("span", choose).textContent = row.name;
           choose.onclick = function () { if (!floating(active)) { cancelPreview(); engine.selectLayer(row.id); refreshLayers(); } };
           percent.textContent = Math.round(row.opacity * 100) + "%";
+          if (focusedRow && focusedRow.dataset.layerId === row.id) restoreFocus = focused.tagName === "INPUT" ? visible : choose;
         });
+        if (restoreFocus) restoreFocus.focus({ preventScroll: true });
       }
+      scheduleWorkspacePreview();
       var selected = rows.filter(function (row) { return row.id === current; })[0], index = rows.indexOf(selected);
       layerName.disabled = layerOpacity.disabled = blocked || !selected;
       if (selected) {
@@ -1288,11 +1436,18 @@
       });
     }
     function syncBrush() {
+      if (document.activeElement !== paintHex) paintHex.value = paintColor.value.toUpperCase();
       if (sceneMode === "brush") modelCursor.hidden = true;
       if (!active || !active.engine) return;
       var rgb = [1, 3, 5].map(function (start) { return parseInt(paintColor.value.slice(start, start + 2), 16); }); rgb.push(Math.round(clamp(+paintAlpha.value || 0, 0, 100) * 2.55));
       active.engine.setBrush({ size: brushSize.value(), opacity: opacity.value() / 100, softness: softness.value() / 100, color: rgb, tolerance: Math.round(tolerance.value() * 255), contiguous: connected.checked, fill: filled.checked });
       active.engine.setSelectionMode(selectionMode.value);
+    }
+    function commitPaintHex() {
+      var value = paintHex.value.trim().replace(/^#/, "");
+      if (/^[0-9a-f]{6}$/i.test(value)) paintColor.value = "#" + value;
+      paintHex.value = paintColor.value.toUpperCase();
+      syncBrush();
     }
     function selectCanvasTool() { if (active && active.engine) active.engine.setTool(activeTab === "paint" ? paintTool.value : activeTab === "blush" ? "pan" : (sceneMode === "skin" || sceneMode === "exclude") && activeTab === "skin" ? "picker" : selectTool.value); refreshToolstrip(); }
     function setTab(tab) {
@@ -1422,6 +1577,7 @@
       try { var image = colorImage(active), result = math.analyzeToneFromMask(image.data, image.width, image.height, active.engine.getMask()); toneEstimate.textContent = t("Estimated source") + ": " + result.tone + " · " + Math.round(result.confidence * 100) + "%"; } catch (err) { toneEstimate.textContent = t(err.message); }
     }
     function updateInformation() {
+      scheduleWorkspacePreview();
       var faceToggle = document.getElementById("viewer-mod-include-face");
       faceNote.hidden = !(active && active.record.automaticFace && faceToggle && !faceToggle.checked);
       if (!active || !active.engine) { information.textContent = ""; return; }
@@ -2318,6 +2474,8 @@
     [sourceTone, targetTone].forEach(function (item) { listen(item, "change", schedulePreview); });
     [connected, sampleGate].forEach(function (item) { listen(item, "change", function () { syncBrush(); if (active && active.seeds.length) growSelection(active); }); });
     [paintColor, paintAlpha, filled].forEach(function (item) { listen(item, "input", syncBrush); });
+    listen(paintHex, "change", commitPaintHex);
+    listen(paintHex, "keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); commitPaintHex(); } });
     listen(compare, "change", function () { if (active) { if (active.engine) { if (active.engine.setDisplayOverride) active.engine.setDisplayOverride(compare.checked ? active.original : null); else active.engine.setPreviewImage(compare.checked ? active.original : active.preview); } upload(active); } });
     listen(showUV, "change", function () { if (active && active.engine) active.engine.render(); });
     listen(showSelection, "change", function () { selectionAutoHidden = false; syncSelectionDisplay(); });
@@ -2371,8 +2529,8 @@
       changeLayer: changeLayer, clipboardAction: clipboardAction,
       openBlush: function () { section.open = true; setTab("blush"); return true; }, chooseBlushLevel: chooseBlushLevel, chooseBlushType: chooseBlushType, setBlushStrength: setBlushStrength,
       setBlushBefore: setBlushBefore, setBlushEncoding: setBlushEncoding, applyBlush: applyBlush, removeBlush: removeBlush,
-      updateLanguage: function () { labels.forEach(function (pair) { pair[0].textContent = t(pair[1]); }); rebuildTextureSelect(); units.forEach(function (pair) { pair[0].textContent += pair[1]; }); expandButton.textContent = t(expanded ? "Collapse editor" : "Expand editor"); toolButtons.forEach(function (item) { item.node.title = t(item.name); item.node.setAttribute("aria-label", t(item.name)); }); section.querySelectorAll(".viewer-texture-icon-button:not(.viewer-texture-svg-button)").forEach(function (item) { item.title = item.textContent; }); workspace.settingsButton.setAttribute("aria-label", t("Color and layers")); showSelection.parentNode.title = t("Color adjustments hide selection tint without clearing the selection."); workspace.resizer.setAttribute("aria-label", t("Resize texture canvas")); workspace.dockResizer.setAttribute("aria-label", t("Resize tool settings")); if (uvControl) uvControl.updateLanguage(); updateInformation(); updateTone(); refreshButtons(); if (statusText || error) say(statusText, error); },
-      dispose: function () { if (disposed) return; reset(false, true); disposed = true; listeners.forEach(function (remove) { remove(); }); finishPickerStack(); if (expanded) setExpanded(false); if (uvControl) uvControl.dispose(); if (processor) processor.dispose(); modelCursor.remove(); section.remove(); }
+      updateLanguage: function () { labels.forEach(function (pair) { pair[0].textContent = t(pair[1]); }); rebuildTextureSelect(); units.forEach(function (pair) { pair[0].textContent += pair[1]; }); expandButton.textContent = t(expanded ? "Collapse editor" : "Expand editor"); toolButtons.forEach(function (item) { item.node.title = t(item.name); item.node.setAttribute("aria-label", t(item.name)); }); section.querySelectorAll(".viewer-texture-icon-button:not(.viewer-texture-svg-button)").forEach(function (item) { item.title = item.textContent; }); workspace.navigatorButton.setAttribute("aria-label", t("Reposition the canvas view")); showSelection.parentNode.title = t("Color adjustments hide selection tint without clearing the selection."); workspace.resizer.setAttribute("aria-label", t("Resize texture canvas")); workspace.dockResizer.setAttribute("aria-label", t("Resize tool settings")); if (uvControl) uvControl.updateLanguage(); layerSignature = ""; updateInformation(); updateTone(); refreshButtons(); if (statusText || error) say(statusText, error); },
+      dispose: function () { if (disposed) return; reset(false, true); disposed = true; if (previewFrame !== null) global.cancelAnimationFrame(previewFrame); listeners.forEach(function (remove) { remove(); }); finishPickerStack(); if (expanded) setExpanded(false); if (uvControl) uvControl.dispose(); if (processor) processor.dispose(); modelCursor.remove(); section.remove(); }
     };
   }
   var exported = { create: create, key: key, sameIdentity: same, equalPixels: equalPixels, sampledUv: sampledUv, triangleCopies: triangleCopies, rasterTriangle: rasterTriangle, rasterFaces: rasterFaces, growMask: growMask, stampMaskCircle: stampMaskCircle, brushMask: brushMask,

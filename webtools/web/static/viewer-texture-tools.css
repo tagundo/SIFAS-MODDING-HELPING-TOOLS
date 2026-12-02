@@ -103,10 +103,21 @@
 .viewer-texture-layer-row { display: flex; align-items: center; gap: 4px; padding: 2px 3px; border: 1px solid transparent; border-radius: 5px; min-width: 0; }
 .viewer-texture-layer-row.active { border-color: var(--accent); background: var(--panel2); }
 .viewer-texture-layer-row input[type="checkbox"] { flex: 0 0 auto; width: auto; min-height: 0; }
-.viewer-texture-layer-row button { flex: 1 1 auto; text-align: start; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-texture-layer-row button { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; text-align: start; min-width: 0; }
+.viewer-texture-layer-row button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-texture-layer-thumbnail { flex: 0 0 26px; width: 26px; height: 26px; border: 1px solid var(--line); border-radius: 4px; }
 .viewer-texture-layer-row > span { flex: 0 0 auto; font-size: 11px; font-variant-numeric: tabular-nums; }
 .viewer-texture-layers input[type="range"] { width: 100%; min-width: 0; }
 .viewer-texture-layers output { font-size: 11px; font-variant-numeric: tabular-nums; }
+.viewer-texture-checkerboard, .viewer-texture-tools button.viewer-texture-checkerboard { background-color: #f0f0f0; background-image: conic-gradient(#cbcbcb 25%, #f0f0f0 0 50%, #cbcbcb 0 75%, #f0f0f0 0); background-size: 10px 10px; }
+.viewer-texture-navigator, .viewer-texture-brush-options { padding: 4px 6px 6px; border: 1px solid var(--line); border-radius: 7px; min-width: 0; }
+.viewer-texture-navigator > summary, .viewer-texture-brush-options > summary { cursor: pointer; padding: 5px 0; font-size: 12px; }
+.viewer-texture-brush-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.viewer-texture-brush-fields > .viewer-texture-slider { grid-column: 1 / -1; grid-template-columns: auto minmax(32px, 1fr) 56px; }
+.viewer-texture-tools button.viewer-texture-navigator-preview { position: relative; display: block; width: 100%; margin-bottom: 5px; padding: 0; overflow: hidden; touch-action: none; cursor: crosshair; }
+.viewer-texture-navigator-preview > canvas { display: block; width: 100%; height: auto; pointer-events: none; }
+.viewer-texture-navigator-window { position: absolute; border: 2px solid var(--accent); outline: 1px solid #fff; box-sizing: border-box; pointer-events: none; }
+.viewer-texture-navigator:not([open]) > :not(summary), .viewer-texture-brush-options:not([open]) > :not(summary) { display: none; }
 @media (pointer: coarse), (max-width: 600px) {
   .viewer-texture-tools button, .viewer-texture-tools select, .viewer-texture-tools input:not([type="checkbox"]):not([type="range"]), .viewer-texture-tools summary { min-height: 44px; }
   .viewer-texture-tools .viewer-texture-icon-button { width: 44px; min-width: 44px; }
@@ -164,6 +175,8 @@
 .viewer-texture-compact .viewer-texture-view-options[open] > .viewer-texture-menu-body { left: auto; right: 0; }
 .viewer-texture-compact .viewer-texture-canvas-frame { display: grid; grid-template-columns: 46px minmax(0, 1fr); }
 .viewer-texture-compact .viewer-texture-tool-rail { flex-direction: column; overflow: hidden auto; }
+.viewer-texture-expanded:not(.viewer-texture-compact) .viewer-texture-stage-bars { display: flex; flex-wrap: wrap; align-items: end; gap: 5px 10px; }
+.viewer-texture-expanded:not(.viewer-texture-compact) .viewer-texture-context-bar { flex: 1 1 365px; }
 
 .viewer-texture-short .viewer-texture-header > .viewer-texture-field { flex-basis: 120px; }
 .viewer-texture-short .viewer-texture-header .viewer-texture-tabs { flex: 0 1 auto; }
@@ -180,6 +193,7 @@
 .viewer-texture-header #viewer-texture-expand[aria-pressed="true"]::before { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 9h6V3M15 3v6h6M21 15h-6v6M9 21v-6H3'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 9h6V3M15 3v6h6M21 15h-6v6M9 21v-6H3'/%3E%3C/svg%3E"); }
 
 .viewer-texture-header #viewer-texture-toggle-inspector::before { content: ''; width: 20px; height: 20px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 3v4m0 4v10M12 3v10m0 4v4M20 3v2m0 4v12M1 7h6M9 17h6M17 5h6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 3v4m0 4v10M12 3v10m0 4v4M20 3v2m0 4v12M1 7h6M9 17h6M17 5h6'/%3E%3C/svg%3E") center / contain no-repeat; }
+.viewer-texture-header #viewer-texture-toggle-inspector.viewer-texture-layers-toggle::before { --texture-layers-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8 9-5 9 5-9 5-9-5Zm0 4 9 5 9-5M3 16l9 5 9-5'/%3E%3C/svg%3E"); -webkit-mask-image: var(--texture-layers-icon); mask-image: var(--texture-layers-icon); }
 
 /* Baked cheek blush: named levels, each with its cheek-centre colour. */
 /* One line: the texture name is also in the texture list and in the tooltip. */
