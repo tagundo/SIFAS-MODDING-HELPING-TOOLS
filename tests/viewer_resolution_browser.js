@@ -536,7 +536,11 @@ async function pickerTransportRegressions(browser) {
   let temporaryRoot = null;
   const snapshot = () => page.evaluate(() => ({ hidden: document.getElementById('picker').classList.contains('hidden'),
     crumb: document.getElementById('picker-crumb').textContent,
-    names: Array.from(document.querySelectorAll('#picker-entries > li'), li => Array.from(li.childNodes).filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim()),
+    names: Array.from(document.querySelectorAll('#picker-entries > li'), li => {
+      const filename = li.querySelector('.picker-file-name');
+      return filename ? filename.textContent : Array.from(li.childNodes)
+        .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim();
+    }),
     title: document.getElementById('picker-title').textContent,
     folderVisible: getComputedStyle(document.getElementById('picker-use-folder')).display !== 'none', folderDisabled: document.getElementById('picker-use-folder').disabled }));
   const lastResponse = file => responses.filter(item => item.requestedPath === normalize(file)).slice(-1)[0];
