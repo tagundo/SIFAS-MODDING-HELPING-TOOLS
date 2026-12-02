@@ -188,8 +188,7 @@ def _path(value):
 
 
 def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, stage_bindings=(),
-             native_stage_effect=False, attach="", prop_skeleton=(), warnings=None, reused=None, store=None,
-             outfit_inputs=None):
+             native_stage_effect=False, attach="", prop_skeleton=(), warnings=None, reused=None, store=None):
     """Return (media URL, rig) of a model preview; ``warnings`` receives its conversion warnings.
 
     ``attach`` is the performer's m_suit_attach key and ``prop_skeleton`` the
@@ -201,7 +200,7 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
     a conversion during which a failure that may not repeat was noted
     (transient_failures).
     """
-    models = list(map(Path, outfit_inputs.paths)) if outfit_inputs is not None else [path, *companions]
+    models = [path, *companions]
     key = receipt = None
     cache = _ACTOR_PREVIEWS if performer else _STAGE_PREVIEWS
     if reuse and ((performer and motions and companions) or (not performer and not motions and not companions)):
@@ -248,8 +247,6 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
                       "_mv_stage": not performer, "_mv_authored_motion": performer and bool(motions),
                       "_mv_stage_motion_bindings": stage_bindings, "_mv_performer": performer,
                       "_mv_native_stage_effect": native_stage_effect,
-                      **({"manifest_paths": outfit_inputs.manifest_paths, "origins": outfit_inputs.origins}
-                         if outfit_inputs is not None else {}),
                       **({"_mv_attach_key": attach} if performer and attach else {}),
                       **({"_mv_prop_skeleton": list(prop_skeleton)} if performer and prop_skeleton else {})},
         motion_paths=list(map(str, motions)) or None)
@@ -297,11 +294,7 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
 def _preview_file(path, kind, *, stage_bindings=()):
     if path.suffix.lower() == ".glb":
         return _media(path.read_bytes(), "glb"), {}
-    performer = kind in {"performer", "outfit"}
-    if performer and (path.suffix.lower() == ".zip" or zipfile.is_zipfile(path)):
-        with viewer_archive.expand_inputs([str(path)], _root() / "outfits") as expanded:
-            return _preview(path, performer=True, outfit_inputs=expanded)
-    return _preview(path, performer=performer, stage_bindings=stage_bindings,
+    return _preview(path, performer=kind in {"performer", "outfit"}, stage_bindings=stage_bindings,
                     native_stage_effect=kind == "effect" and bool(stage_bindings))
 
 
