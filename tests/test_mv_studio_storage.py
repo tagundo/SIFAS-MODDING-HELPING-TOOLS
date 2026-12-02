@@ -1,6 +1,8 @@
 """Original MV timelines remain exportable when project sessions share their bytes."""
 
+import json
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -56,6 +58,43 @@ class MVStudioStorageTests(unittest.TestCase):
             restored = mv_studio._open_saved(archive, mv_studio._archive_entries(archive))
         self.assertEqual(restored["performers"], project["performers"])
         self.assertEqual(mv_studio.media(original_name)[0].read_bytes(), donor.finish())
+
+    def test_import_outfit_zip_keeps_both_body_materials_and_skin(self):
+        import graft_game_rules
+        from test_graft_game_compat import fixture
+        from test_graft_game_rules import set_cull
+
+        environment, renderer, _, material = fixture()
+        set_cull(material, 0.)
+        body = self.root / "body.unity"
+        body.write_bytes(environment.file.save(packer="lz4"))
+        graft_game_rules.split_culled_part(body, renderer.path_id, 3, 2., log=lambda *_: None)
+        costume = self.root / "edited-costume.zip"
+        with ZipFile(costume, "w") as archive:
+            archive.write(body, "models/body.unity")
+
+        def exported_body(path, kind):
+            with patch.object(mv_studio.filebrowser, "is_within_allowed", return_value=True):
+                result = mv_studio.import_asset(str(path), kind)
+            preview = result["performer"]["glb"].rsplit("/", 1)[-1]
+            glb = mv_studio.media(preview)[0].read_bytes()
+            document = json.loads(glb[20:20 + struct.unpack_from("<I", glb, 12)[0]])
+            mesh = next(index for index, mesh in enumerate(document["meshes"])
+                        if len(mesh["primitives"]) == 2)
+            node = next(node for node in document["nodes"] if node.get("mesh") == mesh)
+            self.assertIn("skin", node)
+            primitives = document["meshes"][node["mesh"]]["primitives"]
+            return [(document["materials"][part["material"]]["name"],
+                     document["accessors"][part["indices"]]["count"]) for part in primitives]
+
+        direct = exported_body(body, "outfit")
+        self.assertEqual(len(direct), 2)
+        self.assertTrue(direct[1][0].endswith("_culled"))
+        self.assertEqual(direct[1][1], 3)
+        for kind in ("outfit", "performer"):
+            with self.subTest(kind=kind):
+                self.assertEqual(exported_body(costume, kind), direct)
+        self.assertFalse(list((self.root / "outfits").glob("viewer-zip-*")))
 
     def test_corrupt_blob_fails_save_until_source_is_reopened(self):
         first = mv_studio._register(mv_studio._blank("Recorded"), self.original)
