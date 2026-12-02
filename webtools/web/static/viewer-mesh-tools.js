@@ -26,6 +26,7 @@
     'Position and weight edits': ['위치 및 웨이트 변경', '位置・ウェイト変更'],
     'Loading…': ['불러오는 중…', '読み込み中…'], 'Saving…': ['저장 중…', '保存中…'],
     'No UV coordinates are available. Select vertices by index.': ['UV 좌표가 없습니다. 정점 번호로 선택하세요.', 'UV座標がありません。頂点番号で選択してください。'],
+    'No UV coordinates are available. Select faces on the 3D model.': ['UV 좌표가 없습니다. 3D 모델에서 직접 면을 선택하세요.', 'UV座標がありません。3Dモデル上で面を選択してください。'],
     'Vertex index': ['정점 번호', '頂点番号'], 'Select vertex': ['정점 선택', '頂点を選択'],
     'Position (mesh local XYZ)': ['위치 (메시 로컬 XYZ)', '位置（メッシュローカルXYZ）'],
     'Set vertex position': ['정점 위치 설정', '頂点位置を設定'], 'Translate selected vertices': ['선택 정점 이동', '選択頂点を移動'],
@@ -69,7 +70,8 @@
     'Paint or change at least one vertex before saving.': ['저장하기 전에 칠하거나 정점을 하나 이상 변경하세요.', '保存する前に塗るか、頂点を1つ以上変更してください。'],
     'An original model changed after opening. Reopen it before saving.': ['열어 둔 원본 모델 파일이 바뀌었습니다. 다시 연 뒤 저장하세요.', '開いた後に元のモデルが変わりました。開き直してから保存してください。'],
     'This ZIP contains alternative model copies. Open an individual Unity bundle to edit mesh vertices or weights.': ['이 ZIP에는 모델의 여러 버전이 있습니다. 정점이나 웨이트를 편집하려면 개별 Unity 번들을 여세요.', 'このZIPには複数のモデル版が含まれています。頂点やウェイトを編集するには個別のUnityバンドルを開いてください。'],
-    'Mesh correspondence between platform or Rina variants is not verified. Open an individual Unity bundle before mesh editing.': ['플랫폼 또는 리나 버전 간 메시 대응을 확인할 수 없습니다. 개별 Unity 번들을 열어 메시를 편집하세요.', 'プラットフォームまたは璃奈の別バージョン間でメッシュの対応を確認できません。個別のUnityバンドルを開いて編集してください。']
+    'Mesh correspondence between platform or Rina variants is not verified. Open an individual Unity bundle before mesh editing.': ['플랫폼 또는 리나 버전 간 메시 대응을 확인할 수 없습니다. 개별 Unity 번들을 열어 메시를 편집하세요.', 'プラットフォームまたは璃奈の別バージョン間でメッシュの対応を確認できません。個別のUnityバンドルを開いて編集してください。'],
+    'This mesh is not bound to the editable 3D preview.': ['이 메시는 편집 가능한 3D 미리보기에 연결되어 있지 않습니다.', 'このメッシュは編集可能な3Dプレビューに関連付けられていません。']
   };
   function translated(key, external) { var text = external ? external(key) : key, lang = (document.documentElement.lang || 'en').slice(0, 2); return text !== key ? text : WORDS[key] && (lang === 'ko' || lang === 'ja') ? WORDS[key][lang === 'ko' ? 0 : 1] : key; }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -442,7 +444,9 @@
       try {
         var data = await api('data', { token: token, mesh: JSON.parse(id) }); if (disposed || ticket !== request) return;
         var m = makeMesh(data);
-        cache[id] = m; fillBones(panel); fillSubmeshes(panel); status(panel, data.uv ? 'Changes are temporary until saved. Original files are preserved.' : 'No UV coordinates are available. Select vertices by index.');
+        cache[id] = m; fillBones(panel); fillSubmeshes(panel);
+        status(panel, data.uv ? 'Changes are temporary until saved. Original files are preserved.' :
+          panel.modify ? 'No UV coordinates are available. Select vertices by index.' : 'No UV coordinates are available. Select faces on the 3D model.');
       } catch (error) { if (ticket === request) status(panel, error.message, true); }
       finally { if (ticket === request) { busy = false; redraw(); if (options.onChange) options.onChange(); } }
     }
@@ -1078,6 +1082,10 @@
       var next = options.getToken ? options.getToken() : null;
       if (next !== token) { token = next; request++; editRevision++; busy = false; records = []; cache = {}; history = []; future = []; historyBytes = 0; runtimeGesture = null; savedToken = null; savedFingerprint = null; if (runtimeEngine) runtimeEngine.reset();
         panels.forEach(function (p) { p.baseKey = ''; p.view = { zoom: 1, x: 0, y: 0 }; p.mesh.textContent = ''; var o = el('option', p.mesh); o.textContent = t('Choose a mesh'); o.value = ''; fillBones(p); fillSubmeshes(p); status(p, token ? 'Changes are temporary until saved. Original files are preserved.' : 'Open a model first.'); }); }
+      if (!token && options.getUnavailableReason) {
+        var reason = options.getUnavailableReason();
+        panels.forEach(function (p) { if (p.statusKey !== reason) status(p, reason, reason !== 'Open a model first.'); });
+      }
       redraw();
     }
     build(false); build(true);

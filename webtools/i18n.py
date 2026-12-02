@@ -2420,6 +2420,7 @@ _VIEWER_TRANSLATIONS.update({
     "Mesh deleter": ["메시 삭제 도구", "メッシュ削除"],
     "Mesh modify": ["메시 수정 도구", "メッシュ編集"],
     "Mesh editing is unavailable for this model.": ["이 모델은 메시 편집을 지원하지 않습니다.", "このモデルではメッシュを編集できません。"],
+    "Body, physics and outline edits require an editable rig.": ["체형·물리·외곽선을 편집하려면 편집 가능한 리그가 필요합니다.", "体型・物理・輪郭線の編集には編集可能なリグが必要です。"],
     "Mesh edits could not be saved.": ["메시 편집을 저장하지 못했습니다.", "メッシュ編集を保存できませんでした。"],
     "Save mesh edits before adding motion.": ["메시 편집을 저장한 뒤 모션을 추가하세요.", "メッシュ編集を保存してからモーションを追加してください。"],
     "Save from the mesh panel to include all current edits.": ["현재 변경을 모두 저장하려면 메시 편집 칸의 저장 버튼을 사용하세요.", "すべての変更を保存するにはメッシュ編集パネルの保存ボタンを使ってください。"],

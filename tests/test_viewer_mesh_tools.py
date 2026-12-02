@@ -58,6 +58,30 @@ class MeshRoundtripTests(unittest.TestCase):
         self.assertTrue(data['texture'].startswith('data:image/png;base64,'))
         self.assertTrue(data['skinWritable']); self.assertTrue(data['positionWritable'])
 
+    def test_visible_static_mesh_without_textures_has_its_own_editing_capability(self):
+        raw = (self.fixture.parent / 'viewer_triangle.unity').read_bytes()
+        self.source.write_bytes(raw)
+        preview = model_viewer.prepare([str(self.source)], rigged=True,
+            face_context={'enabled': False, 'allow_download': False})
+        self.assertFalse(preview['rig']['available'])
+        token = preview['id']
+        editing = model_edits.register_session(token, [str(self.source)], preview['rig'])
+        self.assertTrue(editing['available'], editing)
+        self.assertTrue(editing['meshEditingAvailable'])
+        self.assertFalse(editing['bodyEditingAvailable'])
+        self.assertEqual(editing['supported'], ['mesh_geometry'])
+        identity = mesh.inspect(token)['meshes'][0]['mesh']
+        with self.assertRaisesRegex(mesh.MeshToolError, 'not bound'):
+            mesh.data(token, {**identity, 'id': '999'})
+        data = mesh.data(token, identity)
+        moved = [data['positions'][0][0] + .125, *data['positions'][0][1:]]
+        state = {'version': 1, 'meshes': [{'mesh': identity, 'positions': [{'vertex': 0, 'position': moved}]}]}
+        result = mesh.export(token, state, self.base / 'static-save')
+        self.assertEqual(self.source.read_bytes(), raw)
+        record = self.output(result)
+        positions, _, _, _ = mesh._arrays(record[1], record[2])
+        self.assertAlmostEqual(positions[0, 0], moved[0])
+
     def test_verified_outline_companion_cannot_be_used_as_a_mesh_edit_source(self):
         companion = self.base / 'verified-face-source.unity'
         companion.write_bytes(self.raw)

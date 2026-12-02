@@ -2418,7 +2418,15 @@
       translate: t, sourceLabel: sourceLabel,
       isSceneInteractive: function () { return !(outlineController && outlineController.isSceneEditing && outlineController.isSceneEditing()) && !(textureToolsController && (textureToolsController.getSceneMode ? textureToolsController.getSceneMode() : textureToolsController.getState().sceneMode) !== "orbit"); },
       onSceneModeChange: function (mode) { if (mode !== "orbit") { if (outlineController && outlineController.setSceneEditing) outlineController.setSceneEditing(false); if (textureToolsController) textureToolsController.setSceneMode("orbit"); } if (interactionController) interactionController.refresh(); },
-      getToken: function () { var editing = bodyEditingMetadata(); return editing && editing.available ? editing.token : null; },
+      getToken: function () {
+        var editing = metadata && metadata.editing;
+        return editing && editing.available && (editing.meshEditingAvailable === true ||
+          editing.meshEditingAvailable === undefined && editing.bodyEditingAvailable !== false) ? editing.token : null;
+      },
+      getUnavailableReason: function () {
+        if (!metadata) return "Open a model first.";
+        return metadata.editing && metadata.editing.reason || "Mesh editing is unavailable for this model.";
+      },
       getBodyState: authoringState,
       getRuntime: function () { return { model: model, scene: scene, renderer: renderer, camera: camera,
         controls: controls, rig: rigController, stage: node("viewer-stage"),

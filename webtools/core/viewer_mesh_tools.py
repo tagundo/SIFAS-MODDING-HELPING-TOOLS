@@ -135,6 +135,58 @@ def _triangles(tree, count):
     return faces, spans, width
 
 
+def verified_preview_meshes(token, sources, inspected_sources):
+    """Match writable preview primitives to the same immutable serialized bytes."""
+    import numpy as np
+    from .model_viewer import get_model
+
+    glb = get_model(token)
+    if glb is None:
+        return set()
+    json_size = struct.unpack_from('<I', glb, 12)[0]
+    document = json.loads(glb[20:20 + json_size])
+    verified = set()
+    for mesh in document.get('meshes', ()):
+        for primitive in mesh.get('primitives', ()):
+            mapping = primitive.get('extras', {}).get('viewerMesh', {})
+            identity = mapping.get('mesh', {})
+            index = identity.get('source')
+            if (mapping.get('writable') is not True or type(index) is not int
+                    or not 0 <= index < len(sources) or mapping.get('sourceHash') != sources[index]['sha256']):
+                continue
+            key = (index, identity['file'], identity['id'])
+            if key in verified:
+                continue
+            obj = inspected_sources[index][0]['objects'].get((identity['file'], int(identity['id'])))
+            if obj is None or obj.type.name != 'Mesh':
+                continue
+            try:
+                tree = obj.read_typetree()
+                count = tree.get('m_VertexData', {}).get('m_VertexCount')
+                if type(count) is not int or not 0 < count <= MAX_MESH_VERTICES or count != mapping.get('vertexCount'):
+                    continue
+                if (tree.get('m_CompressedMesh') or {}).get('m_Vertices', {}).get('m_NumItems'):
+                    continue
+                faces, spans, _ = _triangles(tree, count)
+            except (ValueError, OSError):
+                continue
+            submesh = mapping.get('submesh')
+            if type(submesh) is not int or not 0 <= submesh < len(spans):
+                continue
+            start, end, _ = spans[submesh]
+            if start != mapping.get('firstFace') or end - start != mapping.get('faceCount') or end == start:
+                continue
+            accessor = document['accessors'][primitive['indices']]
+            view = document['bufferViews'][accessor['bufferView']]
+            offset = 28 + json_size + view.get('byteOffset', 0) + accessor.get('byteOffset', 0)
+            dtype = '<u2' if accessor['componentType'] == 5123 else '<u4'
+            shown = np.frombuffer(glb, dtype=dtype, count=accessor['count'], offset=offset).reshape(-1, 3)
+            source_faces = np.asarray(faces[start:end], dtype=dtype)
+            if np.array_equal(shown, source_faces) or np.array_equal(shown, source_faces[:, [0, 2, 1]]):
+                verified.add(key)
+    return verified
+
+
 def _bone_names(obj, objects, file_index):
     names = []
     for pointer in obj.read_typetree().get('m_Bones', []):
@@ -177,12 +229,14 @@ def _mesh_records(raw, source):
 
 def inspect(token):
     session = _session(token)
-    result = []
+    result, scope = [], session.get('meshEditKeys')
     for index, source in enumerate(session['sources']):
         if index in session.get('outlineOnlySources', set()):
             continue
         _, records = _mesh_records(source['raw'], index)
         for identity, _, tree, bones, _, _, available, reason in records:
+            if scope and available and (index, identity['file'], identity['id']) not in scope:
+                available, reason = False, 'This mesh is not bound to the editable 3D preview.'
             result.append({'mesh': identity, 'name': tree.get('m_Name') or 'Mesh',
                 'sourceName': source['name'], 'vertices': tree.get('m_VertexData', {}).get('m_VertexCount', 0),
                 'bones': len(bones), 'available': available, 'reason': reason})
@@ -197,6 +251,9 @@ def _identity(value, session):
         _fail('Open the original face file explicitly with the model to edit its geometry or skin weights.')
     if type(value['file']) is not int or value['file'] < 0 or not isinstance(value['id'], str) or len(value['id']) > 32:
         _fail('Invalid mesh identity.')
+    scope = session.get('meshEditKeys')
+    if scope and (source, value['file'], value['id']) not in scope:
+        _fail('This mesh is not bound to the editable 3D preview.')
     return source
 
 
@@ -390,7 +447,8 @@ def _write_mesh(obj, tree, bones, operation):
 
 
 def _check_archive_scope(session):
-    model_edits._require_body_editing(session)
+    if not session.get('meshEditKeys'):
+        model_edits._require_body_editing(session)
     from .viewer_archive import _model_header
     import ast
     model_keys = {'costume_file', 'costume_file_ios', 'rina_unmask_costume_file', 'rina_unmask_costume_file_ios'}
@@ -423,7 +481,7 @@ def _check_archive_scope(session):
 
 
 def export(token, state, output_dir, *, body_state=None):
-    session = model_edits.require_body_editing(token)
+    session = _session(token)
     if not isinstance(state, dict) or set(state) != {'version', 'meshes'} or type(state.get('version')) is not int or state['version'] != 1:
         _fail('Invalid mesh edit state.')
     try:

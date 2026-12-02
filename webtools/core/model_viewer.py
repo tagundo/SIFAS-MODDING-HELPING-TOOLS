@@ -1503,6 +1503,8 @@ def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=Non
         for path in faces.auto_paths:
             if path not in rig.source_indices:
                 rig.source_indices[path] = len(rig.source_indices)
+    mesh_source_indices = (rig.source_indices if rig is not None else
+                           {path: index for index, path in enumerate(faces.context.get("_selected_model_paths", ()))})
     penlights, audience_points, detached_templates, shaft_sources, area_sources = {}, set(), set(), [], []
     stage_materials = getattr(scene, "preview_stage", False) and not auto_only and rig is None
     member_depth = faces.context.get("_mv_performer") is True and rig is not None and not auto_only
@@ -1940,7 +1942,7 @@ def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=Non
                     if center is not None:
                         attributes["_SOFT_CENTER"] = glb.attribute(center, "VEC3")
         source = _source_path(mesh_source)
-        source_index = rig.source_indices.get(source) if rig is not None else None
+        source_index = mesh_source_indices.get(source)
         writable = source_index is not None and not auto_face
         # The client folds bone-less pieces and mesh_face into its combined
         # face (MergeFace/CombineFace); a part transplant cannot target them.
@@ -1957,6 +1959,7 @@ def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=Non
                 position_matrix = position_matrix @ world
         mesh_identity = {"source": source_index, "file": source_files.get(source, {}).get(id(mesh_source.assets_file), 0),
                          "id": str(builtin_mesh) if builtin_mesh else str(mesh_obj.path_id)}
+        mesh_source_hash = _source_hash(mesh_source) if writable else None
         penlight_attributes, penlight_transform = None, None
         if native_attributes:
             penlight_transform = {"bindingSuffix": penlight[1],
@@ -1986,6 +1989,7 @@ def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=Non
                                "material": material, "mode": 4,
                                "extras": {"viewerMesh": {"version": 1, "mesh": mesh_identity,
                                    "renderer": str(renderer.path_id), "submesh": index,
+                                   "sourceHash": mesh_source_hash,
                                    "rendererIdentity": {"source": rig.source_indices.get(_source_path(renderer)) if rig is not None else None,
                                        "file": source_files.get(_source_path(renderer), {}).get(id(renderer.assets_file), 0),
                                        "id": str(renderer.path_id)},

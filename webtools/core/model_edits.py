@@ -298,8 +298,8 @@ def register_session(model_id, paths, rig, *, originals=None, origins=None,
         _fail("The model preview has no valid editing identity.")
     if not isinstance(paths, (list, tuple)) or not 1 <= len(paths) <= 8:
         _fail("Choose between one and eight original model files.")
-    # Read-only mesh inventory is useful even when the preview has no writable
-    # rig. Keep that diagnostic path separate from edit-session authorization.
+    # Body editing depends on writable rig nodes. Mesh editing can also use
+    # verified source-bound geometry in a static preview.
     editable_rig = isinstance(rig, dict) and rig.get("available") is True
     rig = rig if isinstance(rig, dict) else {}
     paths = [str(Path(p).resolve()) for p in paths]
@@ -405,12 +405,19 @@ def register_session(model_id, paths, rig, *, originals=None, origins=None,
     captured_bytes = total + sum(len(source["raw"]) for source in sources if source["member"] is not None)
     if captured_bytes > MAX_SOURCE_BYTES:
         _fail("The selected originals expand beyond the body editing memory limit.")
-    if (not editable_rig or not targets) and not any(row["available"] for row in textures["textures"]):
+    body_editing_available = editable_rig and bool(targets)
+    mesh_keys = set()
+    if not body_editing_available:
+        from . import viewer_mesh_tools
+        mesh_keys = viewer_mesh_tools.verified_preview_meshes(model_id, sources[:selected_count],
+                                                              inspected_sources[:selected_count])
+    mesh_editing_available = body_editing_available or bool(mesh_keys)
+    texture_editing_available = any(row["available"] for row in textures["textures"])
+    if not mesh_editing_available and not texture_editing_available:
         return {"available": False,
                 "reason": ("This model has no editable rig." if not editable_rig else
                            "No original writable body nodes were found."),
                 "outlines": outlines}
-    body_editing_available = editable_rig and bool(targets)
     body_editing_reason = ("" if body_editing_available else "This model has no editable rig." if not editable_rig else
                            "No original writable body nodes were found.")
     physics = viewer_physics.make_catalog(physics_records, physics_managers)
@@ -418,6 +425,7 @@ def register_session(model_id, paths, rig, *, originals=None, origins=None,
                "containers": containers, "sources": sources, "targets": targets,
                "outlineOnlySources": set(range(selected_count, len(paths))),
                "bodyEditingAvailable": body_editing_available,
+               "meshEditKeys": mesh_keys,
                "physics": physics, "outlines": outlines, "textures": textures,
                "variants": {str(container_ids[path]): choice for path, choice in variants.items()},
                "readOnlySkinJoints": {node for node in rig.get("readOnlySkinJoints", []) if node in targets},
@@ -427,8 +435,17 @@ def register_session(model_id, paths, rig, *, originals=None, origins=None,
         _prune(time.monotonic())
         if model_id not in _SESSIONS:
             _fail("The body editor cache is busy. Finish saving another model first.")
+    supported = []
+    if body_editing_available:
+        supported.extend(["scale", "position", "rotation", "child_compensation", "blend_shape_geometry",
+                          "swing_physics", "outline_mask", "texture_pixels"])
+    elif texture_editing_available:
+        supported.append("texture_pixels")
+    if mesh_editing_available:
+        supported.append("mesh_geometry")
     return {"available": True, "token": model_id, "version": VERSION, "nodes": public,
             "bodyEditingAvailable": body_editing_available, "bodyEditingReason": body_editing_reason,
+            "meshEditingAvailable": mesh_editing_available,
             "sourceFingerprint": _sha(json.dumps({
                 "containers": [item["sha256"] for item in containers],
                 "sources": [[item["container"], item["member"], item["sha256"]] for item in sources],
@@ -438,8 +455,7 @@ def register_session(model_id, paths, rig, *, originals=None, origins=None,
             "physics": copy.deepcopy(physics),
             "outlines": copy.deepcopy(outlines),
             "textures": copy.deepcopy(textures),
-            "originalsPreserved": True, "supported": (["scale", "position", "rotation", "child_compensation", "blend_shape_geometry", "swing_physics", "outline_mask", "texture_pixels"]
-                                                       if body_editing_available else ["texture_pixels"])}
+            "originalsPreserved": True, "supported": supported}
 
 
 def mod_source_context(token):
@@ -478,6 +494,8 @@ def _node(session, value):
 
 def _require_body_editing(session):
     if not session.get("bodyEditingAvailable", True):
+        if session.get("meshEditKeys"):
+            _fail("Body, physics and outline edits require an editable rig.")
         _fail("This model supports texture pixel edits only. Body, physics and outline edits require an editable rig.")
 
 

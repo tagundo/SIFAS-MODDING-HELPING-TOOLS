@@ -15,6 +15,9 @@ const library = fs.mkdtempSync(path.join(os.tmpdir(), 'viewer-mesh-live-library-
 const models = path.join(library, 'extracted/3d_model'); fs.mkdirSync(models, { recursive: true }); fs.mkdirSync(evidence, { recursive: true });
 const source = path.join(models, 'neutral.unity'), raw = fs.readFileSync(path.join(__dirname, 'fixtures/viewer_persistence.unity'));
 fs.writeFileSync(source, raw);
+const staticSource = path.join(models, 'static-triangle.unity');
+const staticRaw = fs.readFileSync(path.join(__dirname, 'fixtures/viewer_triangle.unity'));
+fs.writeFileSync(staticSource, staticRaw);
 const gameSource = process.env.VIEWER_GAME_MODEL ? path.join(models, 'game-costume.unity') : null;
 if (gameSource) fs.copyFileSync(process.env.VIEWER_GAME_MODEL, gameSource);
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
@@ -162,6 +165,34 @@ async function run() {
       assert.equal(sha(fs.readFileSync(gameSource)), gameHash, 'Original game bundle remains unchanged');
       report.cases.push({ name: 'original game costume direct 3D selection/deletion/serialized exact-face identity and Undo', vertices: game.positions.length, faces: game.triangles.length, deletedFaces: selected.length, sourceSha256: gameHash });
     }
+    await open(page, staticSource);
+    const staticEditing = await page.evaluate(() => ModelViewer.getEditingMetadata());
+    assert.equal(staticEditing.bodyEditingAvailable, false);
+    assert.equal(staticEditing.meshEditingAvailable, true);
+    const staticMesh = await loadMesh(page);
+    await sceneMode(page, 'deleter', 'paint');
+    await page.locator('#viewer-stage').scrollIntoViewIfNeeded();
+    const triangle = await Promise.all(staticMesh.data.triangles[0].map(index => project(page, staticMesh.data.mesh, index)));
+    await page.mouse.click(triangle.reduce((sum, point) => sum + point.x / 3, 0), triangle.reduce((sum, point) => sum + point.y / 3, 0));
+    assert.deepStrictEqual((await state(page)).selectedFaces, [0]);
+    await page.locator('#viewer-mesh-deleter-delete').click();
+    assert.equal((await state(page)).runtime.bindings[0].triangles, 0);
+    await shortcut(page, 'Control+z');
+    assert.equal((await state(page)).runtime.bindings[0].triangles, 1);
+    await selectionMenu.locator(':scope > summary').click();
+    await selectionMenu.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    await page.locator('#viewer-mesh-modify').evaluate(e => { e.open = true; });
+    await page.locator('#viewer-mesh-modify-select').selectOption(staticMesh.value);
+    await settings(page, 'modify', true);
+    await page.locator('#viewer-mesh-modify-vertex').fill('0');
+    await page.locator('#viewer-mesh-modify-select-vertex').click();
+    const movedX = staticMesh.data.positions[0][0] + .125;
+    await page.locator('#viewer-mesh-modify [data-mesh-position-axis=X]').fill(String(movedX));
+    await page.locator('#viewer-mesh-modify-position-set').click();
+    const staticCopy = await save(page, '#viewer-mesh-modify-save');
+    near((await inspectCopy(page, staticCopy)).positions[0][0], movedX, 'Static mesh vertex is serialized');
+    assert.equal(sha(fs.readFileSync(staticSource)), sha(staticRaw), 'Static original remains unchanged');
+    report.cases.push({ name: 'Original static mesh supports 3D deletion, vertex editing and saving without a rig or prior copy' });
     assert.equal(sha(fs.readFileSync(source)), sha(raw), 'Original file is immutable'); assert.deepStrictEqual(errors, [], 'No browser exceptions'); report.status = 'PASS';
   } catch (error) { report.status = 'FAIL'; report.error = String(error.stack || error); throw error; }
   finally {

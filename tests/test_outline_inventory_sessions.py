@@ -1,4 +1,4 @@
-"""Static texture editing must not authorize outline or rig mutations."""
+"""Static sources keep independent texture, mesh and rig capabilities."""
 import base64
 import copy
 import hashlib
@@ -104,11 +104,12 @@ class OutlineInventorySessionTests(unittest.TestCase):
         with response:
             return response.status, json.loads(response.read())
 
-    def assert_inventory(self, metadata, reason="This model has no editable rig."):
+    def assert_inventory(self, metadata, reason="This model has no editable rig.", *, mesh_editing=False):
         self.assertTrue(metadata["available"])
         self.assertFalse(metadata["bodyEditingAvailable"])
         self.assertEqual(metadata["bodyEditingReason"], reason)
-        self.assertEqual(metadata["supported"], ["texture_pixels"])
+        self.assertEqual(metadata["meshEditingAvailable"], mesh_editing)
+        self.assertEqual(metadata["supported"], ["texture_pixels"] + (["mesh_geometry"] if mesh_editing else []))
         self.assertEqual(metadata["nodes"], [])
         self.assertTrue(any(row["available"] for row in metadata["textures"]["textures"]))
         session = model_edits._session(metadata["token"])
@@ -139,18 +140,18 @@ class OutlineInventorySessionTests(unittest.TestCase):
         ]
         for changes in forged:
             state = {"version": 1, "edits": [], **changes}
-            with self.subTest(channel=next(iter(changes))), self.assertRaisesRegex(model_edits.ModelEditError, "texture pixel edits only"):
+            with self.subTest(channel=next(iter(changes))), self.assertRaisesRegex(model_edits.ModelEditError, "require an editable rig"):
                 model_edits.export(token, state, self.root / "forged-output", allow_empty=True)
         self.assertFalse((self.root / "forged-output").exists())
 
-    def test_actual_static_renderer_inventory_retains_texture_only_session(self):
+    def test_actual_static_renderer_inventory_retains_its_own_mesh_and_texture_session(self):
         preview = model_viewer.prepare([str(self.source)], rigged=True,
             face_context={"enabled": False, "allow_download": False})
         self.assertEqual(preview["stats"]["meshes"], 1)
         self.assertFalse(preview["rig"]["available"])
         self.assertTrue(model_viewer.get_model(preview["id"]).startswith(b"glTF"))
         metadata = model_edits.register_session(preview["id"], [str(self.source)], preview["rig"])
-        record = self.assert_inventory(metadata)
+        record = self.assert_inventory(metadata, mesh_editing=True)
         self.assertIn(preview["id"], model_edits._SESSIONS)
         self.assert_nontexture_writes_denied(preview["id"], record)
         self.assertEqual(self.source.read_bytes(), self.raw)
@@ -193,15 +194,15 @@ class OutlineInventorySessionTests(unittest.TestCase):
         self.assertEqual(status, 200, response)
         register.assert_called_once()
         self.assertFalse(response["rig"]["available"])
-        record = self.assert_inventory(response["editing"])
+        record = self.assert_inventory(response["editing"], mesh_editing=True)
         status, denied = self.request("/api/viewer/edit/export", {"token": response["id"],
             "state": {"version": 1, "edits": [], "outlines": [{"id": record["id"], "factor": .5}]}})
         self.assertEqual(status, 400, denied)
-        self.assertIn("texture pixel edits only", denied["error"])
+        self.assertIn("require an editable rig", denied["error"])
         self.assertIn(response["id"], model_edits._SESSIONS)
         self.assertEqual(self.source.read_bytes(), self.raw)
 
-    def test_static_mesh_reads_remain_available_but_geometry_pipelines_are_denied(self):
+    def test_unverified_static_mesh_reads_remain_available_but_geometry_pipelines_are_denied(self):
         token = secrets.token_hex(16)
         metadata = model_edits.register_session(token, [str(self.source)], {"available": False, "bones": []})
         self.assert_inventory(metadata)
@@ -240,7 +241,7 @@ class OutlineInventorySessionTests(unittest.TestCase):
         preview = model_viewer.prepare([str(self.source)], rigged=True,
             face_context={"enabled": False, "allow_download": False})
         metadata = model_edits.register_session(preview["id"], [str(self.source)], preview["rig"])
-        self.assert_inventory(metadata)
+        self.assert_inventory(metadata, mesh_editing=True)
         row = next(row for row in metadata["textures"]["textures"] if row["available"])
         original = viewer_texture_tools.data(preview["id"], row["texture"])
         with Image.open(io.BytesIO(base64.b64decode(original["image"].split(",", 1)[1]))) as source:
