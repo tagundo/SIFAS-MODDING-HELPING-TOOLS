@@ -501,7 +501,7 @@ def export(token, state, output_dir, *, body_state=None):
             _fail('The same mesh occurs twice in this edit.')
         seen.add(key)
         if 'uvMove' in operation:
-            from .viewer_uv_move import SCALES, UV_MODES, waifu_binary
+            from .viewer_uv_move import SCALES, UV_MODES, waifu_available
             move = operation['uvMove']
             if (len(state['meshes']) != 1 or set(operation) != {'mesh', 'uvMove'} or
                     not isinstance(move, dict) or set(move) - {'preserveEdges', 'smoothEdges'} != {'texture', 'faces', 'scale', 'upscale'} or
@@ -511,7 +511,7 @@ def export(token, state, output_dir, *, body_state=None):
                     move['faces'] != sorted(set(move['faces'])) or type(move['scale']) is not int or
                     move['scale'] not in SCALES or move['upscale'] not in UV_MODES):
                 _fail('Invalid UV enlargement selection.')
-            if move['upscale'] == 'waifu2x' and not waifu_binary():
+            if move['upscale'] == 'waifu2x' and not waifu_available():
                 _fail('Local Waifu2x is unavailable.')
         elif not any(operation.get(name) for name in ('deleteFaces', 'positions', 'weights')):
             _fail('Paint or change at least one vertex before saving.')

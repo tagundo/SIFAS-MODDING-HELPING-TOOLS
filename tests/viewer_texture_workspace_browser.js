@@ -113,12 +113,28 @@ async function startServer() {
   const stream = fs.createWriteStream(path.join(evidence, 'server.log')); const child = spawn(python, ['-B', '-m', 'webtools', '--no-browser', '--host', '127.0.0.1', '--port', String(port)], { cwd: repo, env: { ...process.env, PYTHONPATH: product + path.delimiter + repo, SUKUSTA_DIR: library }, stdio: ['ignore', 'pipe', 'pipe'] }); child.stdout.pipe(stream); child.stderr.pipe(stream); const url = 'http://127.0.0.1:' + port;
   for (let i = 0; i < 150; i++) { if (child.exitCode !== null) throw Error('Product server exited'); try { if ((await fetch(url + '/api/tools')).ok) return { child, stream, url }; } catch (_) {} await wait(100); } throw Error('Product server not ready');
 }
-async function load(page) {
+async function load(page, paintFirst) {
   await page.goto(server.url); await page.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools && ModelViewer.getTextureTools());
   await page.evaluate(source => { document.getElementById('viewer-auto-face').checked = false; openModelViewer([source]); }, source);
   await page.waitForFunction(() => ModelViewer.getState().loaded && !ModelViewer.getState().loading && window.__workspaceObserved);
-  await reveal(page, '#viewer-texture-select'); await page.locator('#viewer-texture-select').selectOption({ index: 1 }); await idle(page);
-  await page.locator('#viewer-texture-tab-paint').click(); await idle(page);
+  await reveal(page, '#viewer-texture-select');
+  if (paintFirst) await page.locator('#viewer-texture-tab-paint').click();
+  await page.locator('#viewer-texture-select').selectOption({ index: 1 }); await idle(page);
+  if (!paintFirst) await page.locator('#viewer-texture-tab-paint').click();
+  await idle(page);
+}
+async function paintFirstOnTouch(page) {
+  assert.equal((await state(page)).selection.selectionActive, false, 'a texture opened from Paint starts with an unrestricted brush');
+  for (const tool of ['brush', 'fill']) {
+    await mode(page, tool);
+    const location = await point(page, 5.5, 6.5);
+    await page.touchscreen.tap(location.x, location.y); await idle(page);
+    const rgba = await exportedPixels(page), center = (6 * fixture.width + 5) * 4;
+    assert.deepEqual(rgba.slice(center, center + 4), [232, 78, 118, 255], tool + ' changes the tapped texture pixel');
+    await page.locator('#viewer-texture-undo').tap(); await idle(page);
+    assert.equal((await state(page)).editedTextures.length, 0);
+  }
+  report.cases.push({ name: 'opening Paint before choosing the texture allows touch brush and fill with exact pixels' });
 }
 async function embeddedInspectorLayout() {
   const context = await browser.newContext({ viewport: { width: 940, height: 850 }, hasTouch: true });
@@ -360,9 +376,10 @@ async function compactWorkspace(page) {
   for (const profile of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone', width: 390, height: 844, touch: true }]) {
     const context = await browser.newContext({ viewport: { width: profile.width, height: profile.height }, hasTouch: !!profile.touch }); const page = await context.newPage(); currentPage = page; page.setDefaultTimeout(25000); page.on('pageerror', e => report.errors.push(String(e.stack || e))); await page.addInitScript(() => localStorage.setItem('sifas_lang', 'ko'));
     await page.route('**/static/viewer-quality.js', async route => { const response = await route.fetch(), source = await response.text(); await route.fulfill({ response, body: source + '\n(()=>{const create=ViewerQuality.create;ViewerQuality.create=function(){const c=create.apply(this,arguments),render=c.render;c.render=function(scene,camera){window.__workspaceObserved={scene,camera};return render.apply(this,arguments);};return c;};})();' }); });
-    await load(page); await page.locator('#viewer-texture-workbench').waitFor(); await page.evaluate(() => ModelViewer.getTextureTools().setExpanded(true)); await frames(page); const initial = await snapshot(page); canvasFirst(initial, profile.name); assert.equal(initial.inspectorOpen, !profile.touch, 'expanded inspector defaults suit the screen size'); await page.screenshot({ path: path.join(evidence, profile.name + '-workspace-initial.png') });
+    await load(page, profile.touch); await page.locator('#viewer-texture-workbench').waitFor(); await page.evaluate(() => ModelViewer.getTextureTools().setExpanded(true)); await frames(page); const initial = await snapshot(page); canvasFirst(initial, profile.name); assert.equal(initial.inspectorOpen, !profile.touch, 'expanded inspector defaults suit the screen size'); await page.screenshot({ path: path.join(evidence, profile.name + '-workspace-initial.png') });
     report.profiles.push({ profile, initial }); report.cases.push({ name: profile.name + ': initial dominant canvas and adjacent visible interaction tools', visibleCanvasAreaFraction: initial.visibleCanvasAreaFraction, canvasWorkbenchAreaFraction: initial.canvasWorkbenchAreaFraction });
     await toolHelp(page, !!profile.touch);
+    if (profile.touch) await paintFirstOnTouch(page);
     if (!profile.touch) { await uvSelection(page); await editSmoke(page); await page.screenshot({ path: path.join(evidence, 'desktop-workspace-editing.png') }); await resizeInspector(page); await resizeCanvasPersistence(page); }
     else { await mode(page, 'pan'); const c = await page.locator('#viewer-texture-canvas-host canvas:visible').boundingBox(), before = (await state(page)).selection.view; await page.mouse.move(c.x + c.width / 2, c.y + c.height / 2); await page.mouse.down(); await page.mouse.move(c.x + c.width / 2 + 20, c.y + c.height / 2 + 15, { steps: 5 }); await page.mouse.up(); await frames(page); const after = (await state(page)).selection.view; assert(before.x !== after.x || before.y !== after.y, 'phone local pan mode moves the actual texture view'); report.cases.push({ name: 'phone canvas-local pan switches interaction without scrolling away' }); await compactWorkspace(page); }
     if (profile.touch) {

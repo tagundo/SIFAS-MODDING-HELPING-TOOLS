@@ -14,6 +14,7 @@ from PIL import Image, ImageFilter
 from graft_atlas_geometry import flatten_material_groups
 from graft_texture_atlas import MaterialSource, UVTransform, _indices, _mip_images, _decode_default, _pairs, _texture_key, _verify_member
 from graft_uv_reuse import _triangle_texels
+from . import waifu2x_cpu
 
 SLOTS = ("_MainTex", "_RimlightTex", "_MatcapMaskTex")
 SCALES = (2, 3, 4)
@@ -25,9 +26,16 @@ def waifu_binary():
     return shutil.which(os.environ.get("ELICHIKA_WAIFU2X_BIN") or "waifu2x-ncnn-vulkan")
 
 
+def waifu_available():
+    return waifu2x_cpu.available() or bool(waifu_binary())
+
+
 def _waifu(image):
-    binary = waifu_binary()
+    bundled = waifu2x_cpu.available()
+    binary = waifu_binary() if not bundled or os.environ.get("ELICHIKA_WAIFU2X_BIN") else None
     if not binary:
+        if bundled:
+            return waifu2x_cpu.upscale(image)
         raise ValueError("Local Waifu2x is unavailable.")
     with tempfile.TemporaryDirectory(prefix="elichika-waifu2x-") as directory:
         source, output = Path(directory) / "input.png", Path(directory) / "output.png"

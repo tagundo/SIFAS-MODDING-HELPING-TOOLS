@@ -82,9 +82,9 @@ def catalogue_sources(inspected_sources, sources, automatic=()):
                     _fail("The selected model has too many textures for pixel editing.")
     groups = [(index, info["env"], info["objects"].values(),
                lambda obj, info=info: info["file_indices"][id(obj.assets_file)]) for info, index in inspected_sources]
-    from .viewer_uv_move import waifu_binary
+    from .viewer_uv_move import waifu_available
     return _with_blush({"textures": rows, "originalsPreserved": True,
-                        "waifu2xAvailable": bool(waifu_binary())}, groups, sources)
+                        "waifu2xAvailable": waifu_available()}, groups, sources)
 
 
 # --- cheek blush bake --------------------------------------------------------
@@ -415,8 +415,8 @@ def _catalog(session):
 
 
 def inspect(token):
-    from .viewer_uv_move import waifu_binary
-    return {**copy.deepcopy(_catalog(_session(token))), "waifu2xAvailable": bool(waifu_binary())}
+    from .viewer_uv_move import waifu_available
+    return {**copy.deepcopy(_catalog(_session(token))), "waifu2xAvailable": waifu_available()}
 
 
 def _identity(value, session):

@@ -55,6 +55,19 @@ def fixture():
 
 
 class UVMoveTests(unittest.TestCase):
+    def test_bundled_waifu2x_matches_the_reference_without_an_executable(self):
+        y, x, c = np.indices((53, 57, 3))
+        pixels = ((y * 11 + x * 7 + c * 59 + ((x + y) % 5) * 23) % 256).astype(np.uint8)
+        with patch.dict("os.environ", {"ELICHIKA_WAIFU2X_BIN": ""}), patch.object(viewer_uv_move, "waifu_binary", return_value=None):
+            self.assertTrue(viewer_uv_move.waifu_available())
+            result = np.asarray(viewer_uv_move._waifu(Image.fromarray(pixels)), dtype=np.int16)
+        self.assertEqual(result.shape, (106, 114, 3))
+        # Pixels from the upstream ncnn model, including both tile boundaries.
+        points = [(0, 0), (5, 12), (20, 31), (55, 72), (94, 95), (95, 96), (96, 95), (97, 97), (105, 113)]
+        expected = [(0, 61, 119), (124, 185, 255), (233, 4, 61), (92, 158, 214), (176, 240, 18),
+                    (76, 133, 214), (78, 138, 217), (134, 176, 174), (4, 63, 127)]
+        np.testing.assert_allclose(result[tuple(zip(*points))], expected, atol=2, rtol=0)
+
     def test_export_moves_one_overlapping_face_onto_all_uv_maps(self):
         raw, mesh_id, tex_id = fixture()
         with tempfile.TemporaryDirectory() as root:

@@ -258,7 +258,7 @@
     "Preserve original edge samples": ["경계에 원본 샘플 유지", "境界の元のサンプルを保持"],
     "Smooth edge transition": ["부드러운 경계 전환", "境界をなだらかに切り替える"],
     "Local Waifu2x is unavailable.": ["로컬 Waifu2x를 사용할 수 없습니다.", "ローカルWaifu2xを利用できません。"],
-    "Waifu2x uses the executable on the device running Elichika.": ["Waifu2x는 Elichika가 실행 중인 기기의 로컬 실행 파일을 사용합니다.", "Waifu2xはElichikaを実行している端末のローカル実行ファイルを使います。"],
+    "Local Waifu2x model files are invalid.": ["로컬 Waifu2x 모델 파일을 읽을 수 없습니다.", "ローカルWaifu2xのモデルファイルを読み込めません。"],
     "Save and open UV copy": ["UV 편집본 저장 후 열기", "UV編集コピーを保存して開く"],
     "Select faces from one original mesh. Use the 3D view to separate overlapping UVs.": ["원본 메시 하나에서 면을 선택하세요. UV가 겹치면 3D 뷰에서 분리해 선택할 수 있습니다.", "元のメッシュを1つ選択してください。重なるUVは3Dビューで分けて選択できます。"],
     "Placing the enlarged UVs…": ["확대한 UV를 빈 공간에 배치하는 중…", "拡大したUVを空き領域に配置しています…"],
@@ -538,7 +538,7 @@
     var uvMoveSmoothEdges = check(uvMoveSmoothOptions, "Smooth edge transition", false, "viewer-texture-uv-move-smooth-edges");
     listen(uvMoveUpscale, "change", refreshButtons);
     listen(uvMovePreserveEdges, "change", refreshButtons);
-    var waifuStatus = node("p", uvMoveMenu, "Waifu2x uses the executable on the device running Elichika.", "viewer-texture-hint");
+    var waifuStatus = node("p", uvMoveMenu, "Local Waifu2x is unavailable.", "viewer-texture-hint");
     var uvMoveApply = button(uvMoveMenu, "Save and open UV copy", moveUVSelection, "viewer-texture-uv-move-apply");
     var clipboardActions = node("div", paintPanel, null, "viewer-texture-actions"), clipboardButtons = {};
     [["copy", "Copy", "copySelection"], ["cut", "Cut", "cutSelection"], ["paste", "Paste", "pasteClipboard"], ["move", "Move selected pixels", "startMoveSelection"], ["commit", "Apply moved pixels", "commitFloating"], ["cancel", "Cancel move", "cancelFloating"]].forEach(function (row) {
@@ -1510,6 +1510,16 @@
       active.engine.clearSelection();
       updateOverlay(); refreshButtons(); return true;
     }
+    function syncDefaultSelection(entry) {
+      if (!entry || !entry.engine || entry.userSelected) return;
+      var state = entry.engine.getState(), selectionRequired = activeTab !== "paint";
+      // Paint can edit the whole texture before a selection is made. Color
+      // adjustments require an explicit selection instead.
+      if (state.selectionActive === selectionRequired) return;
+      suppressed++;
+      try { entry.engine.setMask(selectionRequired ? new Uint8Array(state.width * state.height) : null, { history: false }); }
+      finally { suppressed--; }
+    }
     function makeEngine(entry, image) {
       var pane = node("div", canvasHost, null, "viewer-texture-canvas-pane"), canvas = node("canvas", pane); canvas.tabIndex = 0; canvas.setAttribute("aria-label", t("Texture"));
       entry.pane = pane; entry.canvas = canvas;
@@ -1542,7 +1552,7 @@
       ["pointerdown", "pointermove", "pointerup", "pointercancel"].forEach(function (name) { canvas.addEventListener(name, liveStroke); entry.events.push(function () { canvas.removeEventListener(name, liveStroke); }); });
       entry.hasSelection = false; entry.hasFloatingSelection = false;
       entry.editWidth = image.width; entry.editHeight = image.height;
-      entry.engine.setImage(image); entry.engine.selectNone();
+      entry.engine.setImage(image); syncDefaultSelection(entry);
       entry.initialLayerSignature = entry.engine.getLayers ? JSON.stringify(entry.engine.getLayers()) : "";
       if (entry.engine.setSelectionVisible) entry.engine.setSelectionVisible(showSelection.checked); entry.pane.hidden = entry !== active; return entry.engine;
     }
@@ -1599,6 +1609,7 @@
       return load(record).then(function (entry) {
         if (entry !== active) { if (entry.pane) entry.pane.hidden = true; return entry; }
         entry.pane.hidden = false;
+        syncDefaultSelection(entry);
         if (activeTab === "blush") { initBlushChoice(entry); upload(entry); sayBlushHint(entry); }
         else say("Choose faces or a texture region before applying color.");
         updateInformation(); updateTone(); refreshButtons(); return entry;
@@ -1620,7 +1631,7 @@
     function setTab(tab) {
       if (["costume", "skin", "paint", "blush"].indexOf(tab) < 0) return;
       if (floating(active) && tab !== activeTab) { say("Apply or cancel moved pixels first."); return; }
-      if (tab === "blush" && compare.checked) { compare.checked = false; if (active && active.engine && active.engine.setDisplayOverride) active.engine.setDisplayOverride(null); }
+      if ((tab === "paint" || tab === "blush") && compare.checked) { compare.checked = false; if (active && active.engine && active.engine.setDisplayOverride) active.engine.setDisplayOverride(null); }
       var entering = tab === "blush" && activeTab !== "blush";
       // Choosing the blush tab again keeps its preview (it is the tab's state).
       if (tab !== "blush" || entering) cancelPreview();
@@ -1638,7 +1649,7 @@
       if (tab !== "skin" && samplingSkin()) setSceneMode("orbit");
       targetColorRow.hidden = colorMode.value !== "colorize";
       Object.keys(tabButtons).forEach(function (name) { tabButtons[name].setAttribute("aria-selected", String(name === tab)); tabButtons[name].classList.toggle("active", name === tab); });
-      if (active && active.engine && !active.userSelected) { suppressed++; if (tab === "paint") active.engine.clearSelection(); else active.engine.selectNone(); suppressed--; updateOverlay(); }
+      syncDefaultSelection(active); updateOverlay();
       selectCanvasTool(); syncBrush(); updateInformation(); updateTone(); refreshButtons();
     }
     function setSceneMode(mode) {
@@ -2031,7 +2042,7 @@
       uvMovePreserveEdges.disabled = uvMoveEdgeOptions.hidden || blocked || pending;
       uvMoveSmoothOptions.hidden = uvMoveEdgeOptions.hidden || !uvMovePreserveEdges.checked;
       uvMoveSmoothEdges.disabled = uvMoveSmoothOptions.hidden || blocked || pending;
-      waifuStatus.hidden = waifuAvailable;
+      waifuStatus.hidden = waifuAvailable || !active || active.standalone;
       refreshToolstrip();
       if (pending !== notifiedPending) { notifiedPending = pending; if (options.onPendingChange) options.onPendingChange(pending); else if (options.onChange) options.onChange(); }
       if (options.onSelectionChange) options.onSelectionChange(canClearSelection());
