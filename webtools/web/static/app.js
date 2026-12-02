@@ -1344,14 +1344,18 @@ async function navigate(path) {
   try {
     const dirs = picker.directoriesOnly ? "&dirs=1" : "";
     data = await (await fetch("/api/fs/list?path=" + encodeURIComponent(path || "") + dirs)).json();
+    if (data.error) throw new Error(data.error);
   } catch (e) {
-    if (isCurrent()) { picker.pending = false; refreshPickerSelection(); alert(T("Cannot open: ") + e); }
+    if (isCurrent()) {
+      picker.pending = false;
+      refreshPickerSelection();
+      $("#picker-crumb").textContent = T("Cannot open: ") + T(String(e.message || e));
+    }
     return;
   }
   if (!isCurrent()) return;
   picker.pending = false;
   refreshPickerSelection();
-  if (data.error) { alert(data.error); return; }
   picker.cwd = data.path;
   $("#picker-use-folder").disabled = !picker.cwd;
   $("#picker-crumb").textContent = data.path;

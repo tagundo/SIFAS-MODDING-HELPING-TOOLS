@@ -50,6 +50,18 @@ async function main() {
     const context = await browser.newContext({viewport: {width: 1440, height: 1000}}); await context.addInitScript(() => localStorage.setItem('sifas_lang', 'en'));
     const page = await context.newPage(), errors = [], dialogs = []; page.on('pageerror', e => errors.push(String(e.stack || e))); page.on('dialog', async dialog => {dialogs.push(dialog.message()); await dialog.accept();}); page.setDefaultTimeout(30000);
     await page.goto(server.url); await page.waitForFunction(() => typeof openPicker === 'function' && document.querySelector('#tool-list button'));
+    const suit = path.join(library, 'suit');
+    fs.rmdirSync(suit);
+    try {
+      await tool(page, 'costume_thumbnail_replace', 'multi');
+      await page.locator('[data-paths-add="in_paths"]').click();
+      await page.waitForFunction(suit => document.getElementById('picker-crumb').textContent === 'Cannot open: ' + suit, suit);
+      await root(page);
+      assert(await checkbox(page, files.alpha).isVisible());
+      assert.deepStrictEqual(dialogs, [], 'A missing startup folder never blocks the picker in a browser alert');
+      await page.keyboard.press('Escape');
+      report.cases.push('The ZIP thumbnail picker recovers from a missing default suit folder');
+    } finally { fs.mkdirSync(suit); }
     const first = specs[0]; await tool(page, first.tool, first.mode);
     await input(page, first.name).evaluate(element => {element.dataset.batchChanges = '0'; element.addEventListener('change', () => {element.dataset.batchChanges = String(Number(element.dataset.batchChanges) + 1);});});
     await open(page, first.name); await checkWithKeyboard(page, files.alpha);

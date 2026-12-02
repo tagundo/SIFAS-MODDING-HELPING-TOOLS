@@ -969,9 +969,9 @@ body.viewer-active-page > main, body.viewer-active-page > .tools-console-layout 
 .elichika-android .viewer-control-panel > .viewer-adjustments { padding: 6px 8px; }
 .elichika-android .viewer-control-panel > details:not([open]) { padding-block: 0; }
 .elichika-android .viewer-control-panel > details > summary,
-.elichika-android .viewer-body-card > summary { min-height: 40px; padding-block: 8px; }
+.elichika-android .viewer-body-card > summary { min-height: 44px; padding-block: 8px; }
 .elichika-android .viewer-editor-tabs { margin-block: 4px 6px; }
-.elichika-android .viewer-editor-tabs button { min-height: 40px; margin-top: 0; padding-block: 5px; }
+.elichika-android .viewer-editor-tabs button { min-height: 44px; margin-top: 0; padding-block: 5px; }
 .elichika-android .viewer-body-adjustments .viewer-control-section { margin-top: 8px; padding-top: 8px; }
 .elichika-android .viewer-body-controls { margin-block: 6px 2px; }
 .elichika-android #tab-viewer #viewer-breast-preset { max-width: none; }

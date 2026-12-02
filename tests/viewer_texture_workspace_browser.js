@@ -155,11 +155,14 @@ async function embeddedInspectorLayout() {
       const panel = document.getElementById('viewer-control-panel').getBoundingClientRect();
       const body = document.querySelector('#viewer-editor-node-panel > .viewer-control-section').getBoundingClientRect();
       const card = document.getElementById('viewer-breast-card').getBoundingClientRect();
+      const targets = ['#viewer-adjustments > summary', '#viewer-body-adjustments > summary', '#viewer-editor-mesh-tab'];
       return { bottomGap: innerHeight - stage.bottom, aligned: Math.abs(stage.bottom - panel.bottom),
-        bodyGap: body.width - card.width, viewport: ModelViewer.getViewportRect().height };
+        bodyGap: body.width - card.width, viewport: ModelViewer.getViewportRect().height,
+        targetHeights: targets.map(selector => document.querySelector(selector).getBoundingClientRect().height) };
     });
     assert(layout.bottomGap >= 0 && layout.bottomGap <= 12 && layout.aligned <= 2, JSON.stringify(layout));
     assert(layout.bodyGap >= 0 && layout.bodyGap <= 2, 'the body card fills the right panel: ' + JSON.stringify(layout));
+    assert(layout.targetHeights.every(height => height >= 44), 'compact Android panels keep usable touch targets');
     // When IME is visible, the host asks the viewer to respect the visual viewport.
     await page.evaluate(() => ModelViewer.setAndroidViewport(false)); await frames(page);
     assert(await page.evaluate(() => ModelViewer.getState().layout.viewport.height === visualViewport.height));
