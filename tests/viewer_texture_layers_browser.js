@@ -148,7 +148,7 @@ async function setup(p, errors, model = true) {
   await p.route('**/static/viewer-quality.js', async route => { const response = await route.fetch(); await route.fulfill({ response, body: (await response.text()) + '\n(()=>{const create=ViewerQuality.create;ViewerQuality.create=function(){const controller=create.apply(this,arguments),render=controller.render;controller.render=function(scene,camera){window.__layerObserved={scene,camera};return render.apply(this,arguments);};return controller;};})();' }); });
   await p.goto(server.url); await p.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools());
   if (model) { await p.evaluate(file => { document.getElementById('viewer-auto-face').checked = false; return openModelViewer([file]); }, source); await p.waitForFunction(() => ModelViewer.getState().loaded && !ModelViewer.getState().loading && ModelViewer.getEditingMetadata().available && window.__layerObserved); await (await show(p, '#viewer-texture-select')).selectOption({ index: 1 }); await idle(p); await (await show(p, '#viewer-shader')).selectOption('sifas'); await (await show(p, '#viewer-high-quality')).check(); }
-  else { await click(p, '#texture-editor-launch'); await p.locator('#viewer-texture-paint-panel input[type="file"][accept="image/png,.png"]').setInputFiles(originalPNG); await idle(p); }
+  else { await click(p, '#texture-editor-launch'); await p.locator('#viewer-texture-paint-panel input[type="file"][accept*="image/png"]').setInputFiles(originalPNG); await idle(p); }
   await p.evaluate(() => ModelViewer.getTextureTools().setTab('paint')); await idle(p);
 }
 async function run() {
