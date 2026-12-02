@@ -1311,6 +1311,7 @@ function openPicker(type, onPick, rootName, startPath, options) {
     directoriesOnly: options.directoriesOnly === true, extensions };
   $("#picker-title").textContent = title;
   $("#picker-device-files").hidden = type === "dir" || options.directoriesOnly === true;
+  $("#picker-footer").hidden = type !== "dir" && type !== "paths";
   $("#picker-device-input").multiple = type === "paths";
   $("#picker-device-input").accept = extensions.map(extension => "." + extension).join(",");
   $("#picker-use-folder").style.display = type === "dir" ? "" : "none";

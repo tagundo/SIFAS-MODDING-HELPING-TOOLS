@@ -614,6 +614,8 @@
     <div class="modal-box">
       <div class="modal-head">
         <strong id="picker-title" data-i18n="Choose">Choose</strong>
+        <input id="picker-device-input" type="file" hidden>
+        <button id="picker-device-files" type="button" hidden data-i18n="Browse device files">Browse device files</button>
         <button id="picker-cancel" class="ghost">✕</button>
       </div>
       <div class="roots" id="picker-roots"></div>
@@ -624,9 +626,7 @@
         <button id="picker-clear-selection" type="button" data-i18n="Clear selection">Clear selection</button>
       </div>
       <ul class="entries" id="picker-entries"></ul>
-      <div class="modal-foot">
-        <input id="picker-device-input" type="file" hidden>
-        <button id="picker-device-files" type="button" hidden data-i18n="Browse device files">Browse device files</button>
+      <div class="modal-foot" id="picker-footer">
         <button id="picker-use-folder" data-i18n="Use this folder">Use this folder</button>
         <button id="picker-add-selected" type="button" hidden disabled data-i18n="Add selected files ({count})">Add selected files ({count})</button>
       </div>

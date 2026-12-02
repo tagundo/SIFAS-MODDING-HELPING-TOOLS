@@ -237,7 +237,9 @@ main { padding: 14px; }
 .picker-file-name { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .picker-file-choice > .sz { flex: 0 0 auto; white-space: nowrap; }
 #picker-add-selected { min-height: 44px; margin-left: auto; }
-#picker-device-files { min-height: 44px; }
+#picker .modal-head { gap: 8px; }
+#picker-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#picker-device-files { flex: 0 0 auto; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); color: var(--text); cursor: pointer; }
 .picker-image-icon { position: relative; flex: 0 0 64px; height: 48px; display: grid; place-items: center; overflow: hidden; background: var(--panel2); border-radius: 5px; }
 .picker-image-icon > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--panel2); }
 
