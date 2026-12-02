@@ -30,12 +30,12 @@ def waifu_available():
     return waifu2x_cpu.available() or bool(waifu_binary())
 
 
-def _waifu(image):
+def _waifu(image, *, timeout=120):
     bundled = waifu2x_cpu.available()
     binary = waifu_binary() if not bundled or os.environ.get("ELICHIKA_WAIFU2X_BIN") else None
     if not binary:
         if bundled:
-            return waifu2x_cpu.upscale(image)
+            return waifu2x_cpu.upscale(image, timeout=timeout)
         raise ValueError("Local Waifu2x is unavailable.")
     with tempfile.TemporaryDirectory(prefix="elichika-waifu2x-") as directory:
         source, output = Path(directory) / "input.png", Path(directory) / "output.png"
@@ -49,7 +49,7 @@ def _waifu(image):
             command.extend(("-m", models))
         try:
             subprocess.run(command, check=True, cwd=Path(binary).resolve().parent,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
             with Image.open(output) as result:
                 if result.size != (image.width * 2, image.height * 2):
                     raise ValueError("Local Waifu2x returned an unexpected image size.")
@@ -170,6 +170,14 @@ def _sample(original, x, y, sampler):
     return np.rint(lower * (1 - dy) + upper * dy).astype(np.uint8)
 
 
+def waifu_luma_detail(detail):
+    with detail.filter(ImageFilter.GaussianBlur(1)) as smoothed:
+        gray = np.asarray(detail.convert("L"))
+        soft = np.asarray(smoothed.convert("L"))
+        residual = np.subtract(gray, soft, dtype=np.int16)
+    return np.clip(residual, -12, 12, out=residual)
+
+
 def _detail_source(image, uv, selected):
     width, height = image.size
     points = uv[np.unique(selected), :2] * (width, height)
@@ -177,10 +185,8 @@ def _detail_source(image, uv, selected):
     x1, y1 = np.minimum((width, height), np.ceil(points.max(axis=0)).astype(int) + 2)
     with image.crop((x0, height - y1, x1, height - y0)) as crop:
         detail = _waifu(crop)
-    with detail, detail.filter(ImageFilter.GaussianBlur(1)) as smoothed:
-        gray = np.asarray(detail.convert("L"), dtype=np.int16)
-        soft = np.asarray(smoothed.convert("L"), dtype=np.int16)
-        return (np.clip(gray - soft, -12, 12), x0, y0)
+    with detail:
+        return waifu_luma_detail(detail), x0, y0
 
 
 def _detail_values(values, original, x, y, guide, sampler, color):

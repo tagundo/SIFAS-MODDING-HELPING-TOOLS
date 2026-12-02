@@ -245,6 +245,8 @@
     "Choose power-of-two texture dimensions up to 4096 pixels per side.": ["가로와 세로를 각각 4096 이하의 2의 거듭제곱으로 지정하세요.", "幅と高さをそれぞれ4096以下の2の累乗に指定してください。"],
     "Resize texture": ["텍스쳐 크기 변경", "テクスチャのサイズを変更"], "Width (px)": ["가로 (px)", "幅 (px)"], "Height (px)": ["세로 (px)", "高さ (px)"],
     "Apply size": ["크기 적용", "サイズを適用"],
+    "Waifu2x needs a larger texture without shrinking either side.": ["Waifu2x는 가로·세로를 줄이지 않고 한쪽 이상을 늘릴 때 사용할 수 있습니다.", "Waifu2xは、どちらの辺も縮めずに少なくとも一方を拡大する場合に使用できます。"],
+    "Upscaling texture with local Waifu2x…": ["로컬 Waifu2x로 텍스처 확대 중…", "ローカルWaifu2xでテクスチャを拡大中…"],
     "Brush options": ["브러시 설정", "ブラシ設定"],
     "Hex color": ["HEX 색상", "HEXカラー"],
     "Texture navigator": ["텍스처 전체 미리보기", "テクスチャ全体プレビュー"],
@@ -523,8 +525,25 @@
     var resizeFields = node("div", resizeMenu, null, "viewer-texture-row");
     var resizeWidth = number(resizeFields, "Width (px)", 1, 1, 4096, 1, "viewer-texture-resize-width");
     var resizeHeight = number(resizeFields, "Height (px)", 1, 1, 4096, 1, "viewer-texture-resize-height");
-    var resizeApply = button(resizeFields, "Apply size", function () { if (resizeActive(Number(resizeWidth.value), Number(resizeHeight.value))) resizeMenu.open = false; }, "viewer-texture-resize-apply");
-    listen(resizeMenu, "toggle", function () { if (resizeMenu.open && active && active.engine) { var state = active.engine.getState(); resizeWidth.value = state.width; resizeHeight.value = state.height; } });
+    var resizeUpscale = select(resizeFields, "Upscaling", [["original", "Original sampling"], ["waifu2x", "Local Waifu2x"]], "viewer-texture-resize-upscale");
+    var resizeApply = button(resizeFields, "Apply size", async function () {
+      if (await resizeActive(Number(resizeWidth.value), Number(resizeHeight.value), resizeUpscale.value)) {
+        resizeMenu.open = false; workspace.fileMenu.open = false;
+      }
+    }, "viewer-texture-resize-apply");
+    var resizeCapability = null;
+    listen(resizeMenu, "toggle", function () {
+      if (!resizeMenu.open || !active || !active.engine) return;
+      var state = active.engine.getState();
+      resizeWidth.value = state.width; resizeHeight.value = state.height;
+      if (!waifuAvailable && !resizeCapability) {
+        resizeCapability = global.fetch("/api/texture/editor/resize").then(function (response) {
+          if (!response.ok) throw new Error(response.statusText);
+          return response.json();
+        }).then(function (result) { if (result.waifu2xAvailable === true) waifuAvailable = true; refreshButtons(); })
+          .catch(function () { resizeCapability = null; });
+      }
+    });
     var uvMoveMenu = node("details", null, null, "viewer-adjustments viewer-uv-move-panel"), waifuAvailable = false, uvMovePicking = false;
     uvMoveMenu.id = "viewer-uv-move-panel"; holder.after(uvMoveMenu);
     node("summary", uvMoveMenu, "Enlarge and move UVs").id = "viewer-texture-uv-move-toggle";
@@ -762,7 +781,7 @@
       move(feedback, [statusBar, readonlyNote, faceNote, savedFile, savedProjectFile]);
       move(content, [header, workbench, feedback]);
       sceneRow.remove();
-      workspace = { header: header, workbench: workbench, stage: stage, frame: frame, rail: rail, inspector: inspector, properties: properties, quick: quick,
+      workspace = { header: header, fileMenu: fileMenu, workbench: workbench, stage: stage, frame: frame, rail: rail, inspector: inspector, properties: properties, quick: quick,
         brushOptions: brushOptions, brushOptionsButton: brushOptionsButton, navigator: navigator, navigatorButton: navigatorButton, navigatorCanvas: navigatorCanvas, navigatorWindow: navigatorWindow,
         colorActions: colorActions, viewMenuBody: viewMenuBody, resizer: sizeHandle, dockResizer: dockHandle, settingsButton: settingsButton, floatingBar: floatingBar };
       section.classList.add("viewer-texture-inspector-open");
@@ -1409,17 +1428,50 @@
       try { var result = operation(); layerSignature = ""; refreshLayers(); refreshButtons(); return result; }
       catch (err) { say("", err.message); refreshLayers(); return false; }
     }
-    function resizeActive(width, height) {
-      if (hasPending()) return false;
-      return layerOperation(function () {
-        checkModelSize(width, height, active.original);
-        var state = active.engine.getState();
+    async function resizeLayerImage(image, width, height) {
+      var query = new URLSearchParams({ sourceWidth: image.width, sourceHeight: image.height, width: width, height: height });
+      var controller = new AbortController(); requestControllers.add(controller);
+      try {
+        var response = await global.fetch("/api/texture/editor/resize?" + query, {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" },
+          body: image.data, signal: controller.signal
+        });
+        if (!response.ok) { var failed = await response.json(); throw new Error(failed.error || response.statusText); }
+        var data = new Uint8ClampedArray(await response.arrayBuffer());
+        if (data.length !== width * height * 4) throw new Error("Local Waifu2x returned an unexpected image size.");
+        return { width: width, height: height, data: data };
+      } finally { requestControllers.delete(controller); }
+    }
+    async function resizeActive(width, height, upscale) {
+      if (hasPending() || !active || !active.engine || !canEdit(active)) return false;
+      var entry = active, state = entry.engine.getState();
+      try {
+        checkModelSize(width, height, entry.original);
         if (state.width === width && state.height === height) return true;
-        ensureLayerBudget(width * height * state.layers.length * 4, active);
-        active.nextKind = "paint";
-        try { active.engine.resize(width, height); } finally { active.nextKind = null; }
+        ensureLayerBudget(width * height * state.layers.length * 4, entry);
+        if (upscale === "waifu2x" && (width < state.width || height < state.height))
+          throw new Error("Waifu2x needs a larger texture without shrinking either side.");
+      } catch (err) { say("", err.message); return false; }
+      if (upscale !== "waifu2x") return layerOperation(function () {
+        entry.nextKind = "paint";
+        try { entry.engine.resize(width, height); } finally { entry.nextKind = null; }
         return true;
       });
+      var born = epoch, stamp = layerStamp(entry), project = entry.engine.getProject(false);
+      loading++; say("Upscaling texture with local Waifu2x…"); refreshButtons();
+      try {
+        for (var layer of project.layers) {
+          layer.image = await resizeLayerImage(layer.image, width, height);
+          if (born !== epoch || active !== entry || layerStamp(entry) !== stamp || !canEdit(entry)) throw abort();
+        }
+        project.width = width; project.height = height;
+        entry.nextKind = "paint";
+        try { entry.engine.restoreProject(project, { label: "Resize texture" }); } finally { entry.nextKind = null; }
+        return true;
+      } catch (err) {
+        if (err.name !== "AbortError") say("", err.message);
+        return false;
+      } finally { if (born === epoch) { loading--; refreshButtons(); } }
     }
     function updateUVMoveStatus() {
       uvMoveStatus.textContent = [uvMoveMessage, uvMoveError].filter(Boolean).map(t).join(" ");
@@ -2076,7 +2128,9 @@
       textureSelect.disabled = !catalogue.length || !!loading || !!floating(active); section.classList.toggle("viewer-texture-busy", !!loading || !!previewJobs); updateInformation(); refreshLayers();
       entries.forEach(function (entry) { if (entry.engine && entry.engine.setReadOnly) entry.engine.setReadOnly(!canEdit(entry)); if (entry.canvas) { entry.canvas.style.pointerEvents = loading || pendingRestore ? "none" : ""; entry.canvas.setAttribute("aria-disabled", String(!!loading || !!pendingRestore)); } });
       var pending = hasPending();
-      resizeApply.disabled = resizeWidth.disabled = resizeHeight.disabled = !state || blocked || pending;
+      resizeApply.disabled = resizeWidth.disabled = resizeHeight.disabled = resizeUpscale.disabled = !state || blocked || pending;
+      resizeUpscale.options[1].disabled = !waifuAvailable;
+      if (!waifuAvailable) resizeUpscale.value = "original";
       var uvFaces = exactUVFaces(active);
       uvMoveCount.textContent = uvFaces && uvFaces.size ? t("Faces") + " " + uvFaces.size : "";
       uvMoveScene.disabled = uvMoveOnTexture.disabled = uvMoveSelectionMode.disabled =

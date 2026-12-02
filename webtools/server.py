@@ -146,6 +146,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._serve_file(WEB_DIR / "index.html")
             if path.startswith("/static/"):
                 return self._serve_static(path[len("/static/"):])
+            if path == "/api/texture/editor/resize":
+                from webtools.core.viewer_uv_move import waifu_available
+                return self._send_json({"waifu2xAvailable": waifu_available()})
             if path == "/api/tools":
                 return self._send_json({"tools": registry.public_tools(self._lang()),
                                         "roots": filebrowser.allowed_roots()})
@@ -222,6 +225,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_viewer_texture(path.rsplit("/", 1)[1])
             if path == "/api/texture/editor/decode":
                 return self._api_viewer_texture("image")
+            if path == "/api/texture/editor/resize":
+                return self._api_texture_resize()
             if path in ("/api/texture/editor/open", "/api/texture/editor/save"):
                 return self._api_texture_image_file(path.rsplit("/", 1)[1])
             if path in ("/api/texture/editor/project/open", "/api/texture/editor/project/save"):
@@ -512,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "mvOnly": result["mv_only"], "title": result["title"],
                                 "difficulties": result["difficulties"], "restartRequired": True})
 
-    def _mv_same_origin(self):
+    def _require_editor_origin(self):
         """Refuse a cross-site page; a same-origin request may omit Origin (GET) or send this host's."""
         origins = self.headers.get_all("Origin", [])
         if len(origins) > 1 or self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -556,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
         root = Path.cwd()
         try:
             self._require_local_tools_host("Open 3D MV at the local app address before changing the game catalog.")
-            self._mv_same_origin()
+            self._require_editor_origin()
             if route == "songs":
                 query = self._query()
                 if set(query) - {"region", "lang"} or any(len(values) != 1 for values in query.values()):
@@ -1047,15 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _viewer_feature_request(self, fields, *, max_bytes=512 * 1024, token=True, optional_fields=()):
         """Validate same-origin feature requests before doing work or starting jobs."""
-        origins = self.headers.get_all("Origin", [])
-        if len(origins) > 1 or self.headers.get("Sec-Fetch-Site") == "cross-site":
-            raise PermissionError("Open the editor from this app before saving changes.")
-        if origins:
-            origin = urlsplit(origins[0])
-            if (origin.scheme not in ("http", "https") or origin.username or origin.password
-                    or origin.path not in ("", "/") or origin.query or origin.fragment
-                    or origin.netloc.lower() != (self.headers.get("Host") or "").lower()):
-                raise PermissionError("Open the editor from this app before saving changes.")
+        self._require_editor_origin()
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -1188,6 +1185,36 @@ class Handler(BaseHTTPRequestHandler):
         except PermissionError as exc:
             return self._send_json({"error": str(exc)}, status=403)
         except (ValueError, TypeError, KeyError, OSError) as exc:
+            return self._send_json({"error": str(exc)}, status=400)
+
+    def _api_texture_resize(self):
+        from webtools.core import texture_resize
+        try:
+            self._require_editor_origin()
+            query = self._query()
+            fields = ("sourceWidth", "sourceHeight", "width", "height")
+            if set(query) != set(fields) or any(len(query[key]) != 1 for key in fields):
+                raise ValueError("Choose the original and target texture dimensions.")
+            sizes = tuple(int(query[key][0]) for key in fields)
+            source, target = sizes[:2], sizes[2:]
+            texture_resize.validate_sizes(source, target)
+            length = int(self.headers.get("Content-Length") or 0)
+            if (self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/octet-stream"
+                    or length != source[0] * source[1] * 4):
+                raise ValueError("Send exactly the original texture's RGBA pixels.")
+            if not texture_resize.waifu_available():
+                raise ValueError("Local Waifu2x is unavailable.")
+            if not texture_resize.RESIZE_SLOT.acquire(blocking=False):
+                return self._send_json({"error": "Another texture is being upscaled. Try again after it finishes."}, status=409)
+            try:
+                data = self.rfile.read(length)
+                result = texture_resize.upscale_rgba(data, source, target)
+                return self._send_bytes(result, "application/octet-stream")
+            finally:
+                texture_resize.RESIZE_SLOT.release()
+        except PermissionError as exc:
+            return self._send_json({"error": str(exc)}, status=403)
+        except (ValueError, OSError) as exc:
             return self._send_json({"error": str(exc)}, status=400)
 
     def _api_viewer_texture(self, operation):

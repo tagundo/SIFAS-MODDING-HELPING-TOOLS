@@ -368,6 +368,40 @@ async function main(){let server,browser,context,androidContext,page;const error
   await (await show(page,'#viewer-texture-undo')).click();await idle(page);
   assert.deepStrictEqual(await pixels(page),painted);
   report.cases.push({name:'File menu resize, original comparison and different-size PNG import update the bound texture and undo independently'});
+  await (await show(page, '#viewer-texture-layer-add')).click();
+  await idle(page);
+  const project = () => page.evaluate(() => {
+    const project = ModelViewer.getTextureTools().getProject(false);
+    project.layers = project.layers.map(layer => ({ ...layer, image: { ...layer.image, data: Array.from(layer.image.data) } }));
+    return project;
+  });
+  const beforeWaifu = await project();
+  await (await show(page, '#viewer-texture-resize-width')).fill('32');
+  await (await show(page, '#viewer-texture-resize-height')).fill('32');
+  await (await show(page, '#viewer-texture-resize-upscale')).selectOption('waifu2x');
+  const inference = page.waitForResponse(response => response.url().includes('/api/texture/editor/resize?') && response.request().method() === 'POST');
+  await (await show(page, '#viewer-texture-resize-apply')).click();
+  assert((await inference).ok(), 'Apply size calls the real local inference endpoint');
+  await page.waitForFunction(() => ModelViewer.getTextureTools().getState().selection.width === 32);
+  await idle(page);
+  const enlarged = await project();
+  assert.deepStrictEqual([enlarged.width, enlarged.height, enlarged.layers.length, enlarged.activeLayer], [32, 32, 2, beforeWaifu.activeLayer]);
+  for (const index of [0, 1]) {
+    const afterLayer = enlarged.layers[index], beforeLayer = beforeWaifu.layers[index];
+    assert.deepStrictEqual([afterLayer.name, afterLayer.visible, afterLayer.opacity], [beforeLayer.name, beforeLayer.visible, beforeLayer.opacity]);
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+      const afterOffset = (y * 32 + x) * 4, beforeOffset = (Math.floor(y / 2) * 16 + Math.floor(x / 2)) * 4;
+      assert.equal(afterLayer.image.data[afterOffset + 3], beforeLayer.image.data[beforeOffset + 3]);
+    }
+  }
+  await (await show(page, '#viewer-texture-undo')).click(); await idle(page);
+  assert.deepStrictEqual(await project(), beforeWaifu, 'Undo restores exact original dimensions, layers and pixels');
+  await (await show(page, '#viewer-texture-redo')).click(); await idle(page);
+  assert.deepStrictEqual(await project(), enlarged);
+  await (await show(page, '#viewer-texture-undo')).click(); await idle(page);
+  await (await show(page, '#viewer-texture-undo')).click(); await idle(page);
+  assert.deepStrictEqual(await pixels(page), painted);
+  report.cases.push({ name: 'Apply size runs bundled Waifu2x, preserves layer metadata and alpha, and supports exact undo and redo' });
   const beforeView=(await toolsState(page)).selection.view,beforePixels=await pixels(page);const canvas=page.locator('#viewer-texture-canvas-host canvas').filter({visible:true});await canvas.scrollIntoViewIfNeeded();let box=await canvas.boundingBox();await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await zoomInlineWithWheel(page,-240);const zoomed=(await toolsState(page)).selection.view;assert(zoomed.zoom>beforeView.zoom);
   await page.mouse.down({button:'right'});await page.mouse.move(box.x+box.width/2+35,box.y+box.height/2+23,{steps:5});await page.mouse.up({button:'right'});await frames(page);const panned=(await toolsState(page)).selection.view;assert(Math.abs(panned.x-zoomed.x)>20&&Math.abs(panned.y-zoomed.y)>10);await setField(page,'#viewer-texture-uv-color','#ff5500');assert.equal(await page.evaluate(()=>ViewerUVColor.get()),'#ff5500');assert.deepStrictEqual(await pixels(page),beforePixels);
   const smallCanvas=await canvas.boundingBox();await (await show(page,'#viewer-texture-expand')).click();await frames(page);let expandedBox=await page.locator('#viewer-texture-tools').boundingBox();box=await canvas.boundingBox();assert((await toolsState(page)).expanded&&box.width>smallCanvas.width*1.5&&box.height>smallCanvas.height);assert(expandedBox.x>=0&&expandedBox.y>=0&&expandedBox.x+expandedBox.width<=1481&&expandedBox.y+expandedBox.height<=1101);

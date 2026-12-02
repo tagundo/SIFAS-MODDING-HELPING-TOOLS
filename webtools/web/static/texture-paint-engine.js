@@ -563,7 +563,7 @@
     function restoreProject(value, config) {
       var checked = checkedProject(value);
       if (!doc) { setImage(checked.layers[0].image); assignProject(checked); history = []; future = []; historyBytes = 0; layerChanged(); redraw(dimensions(), dimensions()); return activeLayerId; }
-      return changeLayers("Open texture project", function () { assignProject(checked); }, config);
+      return changeLayers(config && config.label || "Open texture project", function () { assignProject(checked); }, config);
     }
     function replaceImageData(value, config) {
       requireImage(); var pixels = image(value), id = nextLayerId();

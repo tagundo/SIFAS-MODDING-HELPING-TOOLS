@@ -839,7 +839,10 @@ def apply_edits(raw, source_index, operations, catalogue, cheek=None):
     if not changes:
         return raw, []
     try:
-        result = env.file.save(packer="original")
+        # UnityPy emits one huge data block for originally uncompressed bundles.
+        # A lossless 4096 texture can exhaust that block's preview limit by itself.
+        packer = "lz4" if getattr(env.file, "signature", None) == "UnityFS" else "original"
+        result = env.file.save(packer=packer)
     except TypeError:
         result = env.file.save()
     if len(result) > model_edits.MAX_SOURCE_BYTES:

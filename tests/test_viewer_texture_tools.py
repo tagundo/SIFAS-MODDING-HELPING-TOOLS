@@ -17,10 +17,12 @@ import zlib
 from types import SimpleNamespace
 
 import UnityPy
+import numpy as np
 from PIL import Image
 
 from webtools.core import decode, model_edits, model_materials, model_viewer
-from webtools.core import viewer_mesh_tools, viewer_mod_flow, viewer_texture_tools as textures
+from webtools.core import texture_resize, viewer_mesh_tools, viewer_mod_flow, viewer_texture_tools as textures
+from viewer_scene_fixture import bundle_fixture
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "viewer_persistence.unity"
@@ -81,7 +83,10 @@ class ViewerTextureRoundtripTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        self.raw, self.images = authored_texture(FIXTURE.read_bytes())
+        self.prepare_source(FIXTURE.read_bytes())
+
+    def prepare_source(self, raw):
+        self.raw, self.images = authored_texture(raw)
         self.source = self.root / "costume.unity"
         self.source.write_bytes(self.raw)
         self.token, self.metadata = self.open_session([str(self.source)])
@@ -217,6 +222,8 @@ class ViewerTextureRoundtripTests(unittest.TestCase):
                 self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(pixel[:3], (208, 72, 39))), pixel)
 
     def test_resized_4096_png_saves_native_dimensions_mips_and_recipe(self):
+        self.prepare_source(bundle_fixture())
+        self.assertTrue(self.raw.startswith(b"UnityFS\0"))
         edited = self.images[0].resize((4096, 4096), Image.Resampling.NEAREST)
         edited.putpixel((2170, 3017), (79, 192, 29, 0))
         expected = digest(edited.tobytes())
@@ -227,7 +234,11 @@ class ViewerTextureRoundtripTests(unittest.TestCase):
         del imported
         saved = self.save(self.state(operation))
         path = Path(saved["preview_paths"][0])
-        _, objects = unity_objects(path.read_bytes())
+        native = path.read_bytes()
+        unpacked, layout = model_viewer._preflight_bundle(native, _with_layout=True)
+        self.assertGreater(unpacked, 64 * 1024 * 1024)
+        self.assertTrue(all(size <= 64 * 1024 * 1024 for size, _, _ in layout["blocks"]))
+        _, objects = unity_objects(native)
         obj = objects[(self.identity["file"], int(self.identity["id"]))]
         texture = obj.read()
         self.assertEqual((texture.m_Width, texture.m_Height, texture.m_MipCount), (4096, 4096, 13))
@@ -237,6 +248,26 @@ class ViewerTextureRoundtripTests(unittest.TestCase):
                          edited.resize((1, 1), Image.Resampling.BOX).tobytes())
         self.assertEqual(saved["recipe"]["state"]["textures"][0], operation)
         self.assertEqual(self.source.read_bytes(), self.raw)
+
+    def test_local_resize_upscales_with_detail_without_shifting_chroma_or_alpha(self):
+        y, x = np.indices((16, 16))
+        light = 40 + (50 * ((x + y) % 3) + x * 2)
+        alpha = np.where(x > 1, 96 + y * 9, 0)
+        pixels = np.stack((light, light + 25, light + 45, alpha), axis=-1).astype(np.uint8)
+        raw = texture_resize.upscale_rgba(pixels.tobytes(), (16, 16), (32, 32))
+        actual = np.frombuffer(raw, dtype=np.uint8).reshape(32, 32, 4)
+        nearest = pixels.repeat(2, axis=0).repeat(2, axis=1)
+        np.testing.assert_array_equal(actual[:, :, 3], nearest[:, :, 3])
+        np.testing.assert_array_equal(actual[:, :5], nearest[:, :5])
+        with Image.fromarray(pixels[:, :, :3]) as rgb, rgb.resize((32, 32), Image.Resampling.BILINEAR) as resized:
+            difference = actual[:, :, :3].astype(np.int16) - np.asarray(resized, dtype=np.int16)
+        opaque = difference[:, 5:]
+        self.assertTrue((opaque[:, :, 0] != 0).any())
+        np.testing.assert_array_equal(opaque[:, :, 0], opaque[:, :, 1])
+        np.testing.assert_array_equal(opaque[:, :, 0], opaque[:, :, 2])
+        self.assertLessEqual(abs(opaque).max(), 12)
+        with self.assertRaisesRegex(ValueError, "without shrinking"):
+            texture_resize.validate_sizes((16, 16), (32, 8))
 
     def test_paint_can_explicitly_change_alpha_without_repainting_other_pixels(self):
         image = self.images[0].copy()
