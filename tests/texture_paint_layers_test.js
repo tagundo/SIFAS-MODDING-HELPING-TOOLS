@@ -20,6 +20,31 @@ function layers(instance) { return instance.getLayers().map(row => ({ id: row.id
 function region(instance, selected) { instance.setMask(new Uint8Array(selected)); }
 function add(instance, name, pixels) { instance.addLayer({ name, ...(pixels ? { image: pixels } : {}) }); return active(instance); }
 
+test("resizing layers and replacing with a differently sized PNG keep undo coherent", () => {
+  const original = { width: 2, height: 2, data: new Uint8ClampedArray([23, 46, 19, 0, 70, 50, 80, 255, 11, 33, 99, 255, 4, 5, 6, 255]) };
+  const editor = engine(original), top = add(editor, "Detail", image(2, 2, [71, 15, 123, 128]));
+  editor.setLayerVisible(top, false);
+  region(editor, [255, 0, 0, 0]);
+  const before = layers(editor);
+  editor.resize(4, 2);
+  assert.deepEqual(layers(editor), before);
+  assert.equal(editor.getMask(), null);
+  assert.deepEqual(pixel(editor.getImage(), 1, 0), [23, 46, 19, 0]);
+  assert.deepEqual(pixel(editor.getImage(), 2, 0), [70, 50, 80, 255]);
+  editor.setDisplayOverride(original);
+  assert.equal(editor.getDisplayImage().width, 2);
+  assert.equal(editor.getImage().width, 4);
+  editor.undo();
+  assert.deepEqual(bytes(editor.getImage()), bytes(original));
+  assert.deepEqual([...editor.getMask()], [255, 0, 0, 0]);
+  editor.redo();
+  editor.replaceImageData(image(1, 1, [9, 2, 5, 0]));
+  assert.deepEqual(bytes(editor.getImage()), [9, 2, 5, 0]);
+  editor.undo();
+  assert.equal(editor.getImage().width, 4);
+  assert.deepEqual(layers(editor), before);
+});
+
 test("transparent upper layers preserve every original hidden and partial-alpha byte", () => {
   const original = image(3, 1, [[9, 8, 7, 0], [30, 160, 70, 128], [240, 90, 33, 255]]);
   const editor = engine(original), originalLayer = active(editor);

@@ -161,7 +161,7 @@ class ViewerTextureRoundtripTests(unittest.TestCase):
         self.assertEqual(image_from_uri(loaded["image"]).tobytes(), imported.tobytes())
         self.assertEqual(source.read_bytes(), raw)
         with self.assertRaises(ValueError):
-            textures.decode(token, entry["texture"], uri(Image.new("RGBA", (4, 8))))
+            textures.decode(token, entry["texture"], uri(Image.new("RGBA", (3, 8))))
 
     def test_texture_only_export_preserves_alpha_unselected_pixels_and_unity_contract(self):
         edited = self.edit_image()
@@ -215,6 +215,28 @@ class ViewerTextureRoundtripTests(unittest.TestCase):
                              self.images[ordinal].getchannel("A").tobytes())
             for pixel in decoded.getdata():
                 self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(pixel[:3], (208, 72, 39))), pixel)
+
+    def test_resized_4096_png_saves_native_dimensions_mips_and_recipe(self):
+        edited = self.images[0].resize((4096, 4096), Image.Resampling.NEAREST)
+        edited.putpixel((2170, 3017), (79, 192, 29, 0))
+        expected = digest(edited.tobytes())
+        operation = self.operation(edited, kind="paint")
+        imported = textures.decode(self.token, self.identity, operation["png"])
+        self.assertEqual((imported["width"], imported["height"]), (4096, 4096))
+        self.assertEqual(digest(zlib.decompress(base64.b64decode(imported["rgbaZlib"]))), expected)
+        del imported
+        saved = self.save(self.state(operation))
+        path = Path(saved["preview_paths"][0])
+        _, objects = unity_objects(path.read_bytes())
+        obj = objects[(self.identity["file"], int(self.identity["id"]))]
+        texture = obj.read()
+        self.assertEqual((texture.m_Width, texture.m_Height, texture.m_MipCount), (4096, 4096, 13))
+        self.assertEqual(digest(texture.image.convert("RGBA").tobytes()), expected)
+        tail = model_materials._original_mips(obj, texture)[-1].read()
+        self.assertEqual(decode._android_image(tail, time.monotonic() + 5).tobytes(),
+                         edited.resize((1, 1), Image.Resampling.BOX).tobytes())
+        self.assertEqual(saved["recipe"]["state"]["textures"][0], operation)
+        self.assertEqual(self.source.read_bytes(), self.raw)
 
     def test_paint_can_explicitly_change_alpha_without_repainting_other_pixels(self):
         image = self.images[0].copy()
@@ -452,7 +474,7 @@ class ViewerTextureRoundtripTests(unittest.TestCase):
         states = [self.state(wrong), self.state(missing),
             self.state(self.operation(sourceSha256="0" * 64)),
             self.state(self.operation(png="data:image/png;base64,bm90IGEgcG5n")),
-            self.state(self.operation(Image.new("RGBA", (4, 8), (1, 2, 3, 4)))),
+            self.state(self.operation(Image.new("RGBA", (3, 8), (1, 2, 3, 4)))),
             self.state(self.operation(kind="unrecognised")),
             self.state(self.operation(), self.operation())]
         for state in states:

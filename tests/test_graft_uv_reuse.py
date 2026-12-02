@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 import costume_part_transplant as part
-from graft_uv_reuse import prepare_uv_reuse
+from graft_uv_reuse import _triangle_texels, prepare_uv_reuse
 from test_graft_texture_atlas import source, image, levels
 
 
@@ -184,6 +184,14 @@ def linear_sample(pixels, uv):
 
 
 class RelocatedUVReuseTests(unittest.TestCase):
+    def test_thin_4096_triangle_spends_budget_on_its_sampler_footprint(self):
+        triangle = np.array([(.125, .125), (.875, .875), (.875, .876)])
+        mask = _triangle_texels(triangle, [(0, 1, 2)], 4096, 4096, True, (0, 0), [100000])
+        self.assertTrue(mask[4095 - 2048, 2048])
+        self.assertFalse(mask[4095 - 3072, 2048])
+        self.assertGreater(np.count_nonzero(mask), 3072)
+        self.assertLess(np.count_nonzero(mask), 30000)
+
     def test_different_aspect_native_pixels_and_uv_scale_preserve_linear_samples(self):
         receiver = source("receiver", [image((32, 16), "blue")], rim=[image((16, 8), "white")])
         raw = np.arange(16 * 16 * 4, dtype="uint8").reshape(16, 16, 4)

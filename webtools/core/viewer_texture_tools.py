@@ -24,6 +24,7 @@ from . import model_edits, texture_blush
 MAX_PNG_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_PNG_BYTES = 12 * 1024 * 1024
 MAX_TEXTURE_PIXELS = 16 * 1024 * 1024
+MAX_RESIZED_DIMENSION = 4096
 MAX_TOTAL_PIXELS = 32 * 1024 * 1024
 MAX_TEXTURES = 128
 MAX_STATE_BYTES = 18 * 1024 * 1024
@@ -477,48 +478,18 @@ def data(token, texture):
 
 def decode(token, texture, png):
     """Decode an imported/restored PNG without Canvas premultiplication."""
-    session = _session(token)
-    row = _identity(texture, session)
+    row = _identity(texture, _session(token))
+    return {**copy.deepcopy(row), **decode_image(png, row=row)}
+
+
+def decode_image(png, *, row=None):
+    """Decode a PNG into bounded, unpremultiplied RGBA pixels."""
     if not _DATA_SLOT.acquire(blocking=False):
         _fail("Another texture is being prepared. Try again after it finishes.")
     try:
         _, image = _png(png, row)
         try:
-            compressed = base64.b64encode(zlib.compress(image.tobytes(), 3)).decode("ascii")
-        finally:
-            image.close()
-        return {**copy.deepcopy(row), "image": png, "rgbaZlib": compressed}
-    finally:
-        _DATA_SLOT.release()
-
-
-def decode_image(png):
-    """Decode a standalone PNG into bounded, unpremultiplied RGBA pixels."""
-    from PIL import Image, UnidentifiedImageError
-    if (not isinstance(png, str) or not png.startswith(_PNG_PREFIX)
-            or len(png) > len(_PNG_PREFIX) + ((MAX_PNG_BYTES + 2) // 3) * 4):
-        _fail("Choose a PNG image within the 8 MiB texture limit.")
-    try:
-        raw = base64.b64decode(png[len(_PNG_PREFIX):], validate=True)
-    except (ValueError, binascii.Error) as error:
-        raise TextureToolError("The texture PNG encoding is invalid.") from error
-    if not 0 < len(raw) <= MAX_PNG_BYTES or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
-        _fail("The texture edit must contain a bounded PNG image.")
-    try:
-        with Image.open(io.BytesIO(raw)) as probe:
-            width, height = probe.size
-            if (probe.format != "PNG" or not 0 < width <= 8192 or not 0 < height <= 8192
-                    or width * height > MAX_TEXTURE_PIXELS or getattr(probe, "n_frames", 1) != 1):
-                _fail("Choose a single PNG within the 16-megapixel texture limit.")
-    except TextureToolError:
-        raise
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-        raise TextureToolError("The texture PNG is damaged or unsupported.") from error
-    if not _DATA_SLOT.acquire(blocking=False):
-        _fail("Another texture is being prepared. Try again after it finishes.")
-    try:
-        _, image = _png(png, {"width": width, "height": height})
-        try:
+            width, height = image.size
             compressed = base64.b64encode(zlib.compress(image.tobytes(), 3)).decode("ascii")
         finally:
             image.close()
@@ -527,7 +498,7 @@ def decode_image(png):
         _DATA_SLOT.release()
 
 
-def _png(value, row, *, load=True):
+def _png(value, row):
     from PIL import Image, UnidentifiedImageError
     if (not isinstance(value, str) or not value.startswith(_PNG_PREFIX)
             or len(value) > len(_PNG_PREFIX) + ((MAX_PNG_BYTES + 2) // 3) * 4):
@@ -540,11 +511,14 @@ def _png(value, row, *, load=True):
         _fail("The texture edit must contain a bounded PNG image.")
     try:
         with Image.open(io.BytesIO(raw)) as probe:
-            if probe.format != "PNG" or probe.size != (row["width"], row["height"]) or getattr(probe, "n_frames", 1) != 1:
-                _fail("The edited PNG dimensions must match the original texture exactly.")
+            width, height = probe.size
+            if (probe.format != "PNG" or not 0 < width <= 8192 or not 0 < height <= 8192
+                    or width * height > MAX_TEXTURE_PIXELS or getattr(probe, "n_frames", 1) != 1):
+                _fail("Choose a single PNG within the 16-megapixel texture limit.")
+            if row is not None and probe.size != (row["width"], row["height"]):
+                if any(axis > MAX_RESIZED_DIMENSION or axis & (axis - 1) for axis in probe.size):
+                    _fail("Choose power-of-two texture dimensions up to 4096 pixels per side.")
             probe.verify()
-        if not load:
-            return raw, None
         with Image.open(io.BytesIO(raw)) as probe:
             probe.load()
             image = probe.convert("RGBA")
@@ -587,8 +561,8 @@ def validate(session, operations):
                 _fail("Baked blush is available only for a head material's main texture or its recolour texture.")
             cheek_payload(session)
         raw, image = _png(operation["png"], row)
+        total += len(raw); pixels += image.width * image.height
         image.close()
-        total += len(raw); pixels += row["width"] * row["height"]
         if total > MAX_TOTAL_PNG_BYTES or pixels > MAX_TOTAL_PIXELS:
             _fail("The selected texture edits exceed the 12 MiB PNG or 32-megapixel total limit.")
         out.append(copy.deepcopy(operation))
@@ -685,13 +659,13 @@ def _splice_blush(obj, original, levels, before, layer, bounds, blush, block, de
 
 
 def _write(obj, edited, blush=None, cheek=None):
-    """Write one edited texture with its authored mip count.
+    """Keep authored mips for paint, or rebuild them at the requested size.
 
     Painted texels propagate into the authored mips through their binary
     footprint; every other authored mip texel is kept. A blush bake is not a
     pixel edit: the shader rule is applied to each level in place, at each mip
-    texel's own UV centre, after the paint, so mips are never regenerated and
-    only texels whose rounded RGB changes are touched (alpha never).
+    texel's own UV centre, after the paint. When the size changes, rebuild a
+    complete chain from the replacement pixels if the source used mipmaps.
 
     Everything is saved as lossless RGBA32 by default, so every texel the
     edit leaves alone keeps its decoded value and every baked texel is
@@ -706,18 +680,26 @@ def _write(obj, edited, blush=None, cheek=None):
     from . import decode, texture_block_splice
     from .model_materials import _original_mips
     original = obj.read()
+    width, height = edited.size
+    resized = edited.size != (original.m_Width, original.m_Height)
     count = int(getattr(original, "m_MipCount", 1) or 1)
-    levels = [original] + [proxy.read() for proxy in _original_mips(obj, original)]
-    if len(levels) != count:
-        _fail("The complete original mip chain is unavailable for precise texture editing.")
     deadline = time.monotonic() + 60
-    before = decode._android_image(original, deadline).convert("RGBA")
-    mask, alpha_mask = _change_mask(before, edited)
-    alpha_changed = alpha_mask.getbbox() is not None
-    painted = mask.getbbox() is not None
-    if not painted and blush is None:
-        before.close()
-        return None
+    before = mask = alpha_mask = None
+    if resized:
+        count = max(width, height).bit_length() if count > 1 else 1
+        levels = [None] * count
+        alpha_changed = painted = True
+    else:
+        levels = [original] + [proxy.read() for proxy in _original_mips(obj, original)]
+        if len(levels) != count:
+            _fail("The complete original mip chain is unavailable for precise texture editing.")
+        before = decode._android_image(original, deadline).convert("RGBA")
+        mask, alpha_mask = _change_mask(before, edited)
+        alpha_changed = alpha_mask.getbbox() is not None
+        painted = mask.getbbox() is not None
+        if not painted and blush is None:
+            before.close()
+            return None
     layer = texture_blush.layer_bytes(cheek, blush["layer"]) if blush is not None else None
     bounds = texture_blush.layer_bounds(layer) if layer is not None else None
     fallback = ""
@@ -747,8 +729,8 @@ def _write(obj, edited, blush=None, cheek=None):
                     fallback = SPLICE_UNCHECKED
                 deadline = time.monotonic() + 60
     finally:
-        before.close()
-    width, height = edited.size
+        if before is not None:
+            before.close()
     payload = bytearray()
     footprint = mask
     alpha_footprint = alpha_mask
@@ -757,6 +739,8 @@ def _write(obj, edited, blush=None, cheek=None):
         size = (max(1, width >> level), max(1, height >> level))
         if level == 0:
             image = edited
+        elif resized:
+            image = edited.resize(size, Image.Resampling.BOX)
         else:
             authored = decode._android_image(source, deadline).convert("RGBA")
             if authored.size != size:
@@ -786,6 +770,7 @@ def _write(obj, edited, blush=None, cheek=None):
         return None
     tree = copy.deepcopy(obj.read_typetree())
     source_format = int(tree["m_TextureFormat"])
+    tree.update(m_Width=width, m_Height=height)
     tree["m_TextureFormat"] = 4  # lossless RGBA32 is supported by both game clients
     tree["m_CompleteImageSize"] = len(payload)
     tree["m_MipCount"] = count
@@ -802,8 +787,11 @@ def _write(obj, edited, blush=None, cheek=None):
               "encodingChanged": source_format != 4,
               "encodingReason": ("Lossless original-format encoding is unavailable; RGBA32 preserves unselected pixels and alpha."
                                  if source_format != 4 else "Lossless RGBA32 pixels retained."),
-              "unchangedPixelsPreserved": True, "alphaChanged": alpha_changed,
+              "unchangedPixelsPreserved": not resized, "alphaChanged": alpha_changed,
               "payloadSha256": hashlib.sha256(payload).hexdigest()}
+    if resized:
+        result["dimensionsChanged"] = True
+        result["encodingReason"] = "Texture dimensions changed and the resized pixels were saved as lossless RGBA32."
     if blush is not None:
         result["blush"] = {"layer": blush["layer"], "k": blush["k"], "changedTexels": baked,
                            "requested": blush.get("encoding", texture_blush.DEFAULT_ENCODING), "encoding": "exact",

@@ -488,6 +488,35 @@ class ExplicitUVPlacementPixelTests(unittest.TestCase):
 
 
 class ExplicitUVPlacementUnitySaveTests(unittest.TestCase):
+    def test_move_to_empty_saves_4096_body_and_preserves_donor_texel_density(self):
+        target, renderer, mesh_object, material = native_fixture(4096, 2048, (10, 20, 30, 255), (7, 27, 47, 255))
+        donor, _, _, donor_material = native_fixture(2048, 1024, (180, 150, 120, 255), (190, 13, 83, 255))
+        island = ((.125, .125), (.140625, .125), (.125, .140625))
+        tree, uv = two_native_groups(mesh_object, receiver=island, donor=island)
+        stats = bake_renderer_for_game(target, renderer, mesh_object, mesh_tree=tree,
+            additional_sources=[(donor, donor_material.path_id)], uv_placement='move_to_empty')
+        self.assertEqual(stats['texture_mode'], 'relocate_empty_uv')
+
+        saved = UnityPy.load(target.file.save(packer='lz4'))
+        objects = {obj.path_id: obj for obj in saved.objects}
+        saved_mesh = objects[mesh_object.path_id].read_typetree()
+        count, channels, strides, starts, _ = cpt.stream_layout(saved_mesh)
+        saved_uv = cpt.read_attr(np.frombuffer(saved_mesh['m_VertexData']['m_DataSize'], np.uint8),
+                                 cpt.ATTR_UV0, channels, strides, starts, count)
+        np.testing.assert_array_equal(saved_uv[:3], uv[:3])
+        np.testing.assert_array_equal(saved_uv[4:6] - saved_uv[3], (uv[4:6] - uv[3]) * .5)
+        slots = dict(objects[material.path_id].read_typetree()['m_SavedProperties']['m_TexEnvs'])
+        self.assertEqual(len(saved_mesh['m_SubMeshes']), 1)
+        for name, size, receiver_pixel, donor_pixel in (
+                ('_MainTex', 4096, (10, 20, 30, 255), (180, 150, 120, 255)),
+                ('_RimlightTex', 2048, (7, 27, 47, 255), (190, 13, 83, 255))):
+            native = objects[slots[name]['m_Texture']['m_PathID']].read()
+            self.assertEqual((native.m_Width, native.m_Height), (size, size))
+            with native.image as pixels:
+                for triangle, expected in ((saved_uv[:3], receiver_pixel), (saved_uv[3:6], donor_pixel)):
+                    u, v = triangle.mean(axis=0)
+                    self.assertEqual(pixels.getpixel((int(u * size), size - 1 - int(v * size))), expected)
+
     def test_same_move_and_atlas_saved_bundles_keep_original_single_material_contract(self):
         for strategy, expected_mode, main_size, rim_size, donor_scale in (
                 ('same_position', 'reuse_empty_uv', (64, 64), (16, 16), (1., 1.)),

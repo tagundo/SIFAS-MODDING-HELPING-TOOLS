@@ -546,7 +546,7 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
     texture keeps its size and mip count: only smaller donor maps are enlarged
     to match, and a donor map with finer pixels is refused.
     """
-    from graft_texture_atlas import MaterialSource, bake_game_atlas
+    from graft_texture_atlas import AtlasCompatibilityError, MaterialSource, bake_game_atlas
     from graft_atlas_geometry import flatten_material_groups
     from costume_part_transplant import _make_object, _rand_pids
     from graft_uv_reuse import split_uv_islands
@@ -649,6 +649,7 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
         except ReceiverMapsLocked as locked:
             raise ValueError(head_map_refusal(locked)) from None
     texture_mode = "reuse_empty_uv" if baked is not None else "atlas"
+    reported_reasons = ()
     if baked is not None and baked.identity:
         texture_mode = "identity"
     elif baked is not None and any(tuple(transform.scale) != (1.0, 1.0) or tuple(transform.offset) != (0.0, 0.0)
@@ -659,7 +660,15 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
             log(reason)
         raise ValueError(head_placement_refusal(fallback_diagnostics))
     if baked is None:
-        baked = bake_game_atlas(sources[0], sources[1:], max_dimension=max_dimension, gutter=0)
+        reported_reasons = tuple(dict.fromkeys(str(reason) for reason in fallback_diagnostics))
+        for reason in reported_reasons:
+            log(reason)
+        try:
+            baked = bake_game_atlas(sources[0], sources[1:], max_dimension=max_dimension, gutter=0)
+        except AtlasCompatibilityError as error:
+            if not reported_reasons:
+                raise
+            raise AtlasCompatibilityError(f"{error} UV reuse declined first. {' '.join(reported_reasons)}") from error
         if baked.identity:
             texture_mode = "identity"
     geometry = flatten_material_groups(working_mesh, baked.transforms, max_vertices=max_vertices)
@@ -751,7 +760,8 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
             name for name, detached in (("mesh", shared_mesh), ("material", detach_material)) if detached)
             + "; other surfaces keep their original assets.")
     for diagnostic in diagnostics:
-        log(str(diagnostic))
+        if diagnostic not in reported_reasons:
+            log(str(diagnostic))
     mode_label = {"reuse_empty_uv": "reuse empty UV areas", "relocate_empty_uv": "relocate into empty UV areas",
                   "atlas": "texture atlas", "identity": "original textures"}[texture_mode]
     log(f"Body textures: {mode_label}; {group_count} groups combined into one Body material.")

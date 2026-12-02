@@ -19,6 +19,8 @@ from graft_texture_atlas import (
     _indices, _texture, _texture_key, _verify_member,
 )
 
+RELOCATION_BYTE_BUDGET = 1 << 30
+
 
 class _CoverageLimit(ValueError):
     pass
@@ -42,27 +44,48 @@ def _covered_texels(uv, faces, width, height, linear, budget):
         x1, y1 = np.floor(high + radius).astype(int)
         if x1 < x0 or y1 < y0:
             continue
-        budget[0] -= (x1 - x0 + 1) * (y1 - y0 + 1)
-        if budget[0] < 0:
-            raise _CoverageLimit("UV triangle coverage exceeds the bounded reuse raster budget")
         axes = []
         for first, second in zip(triangle, np.roll(triangle, -1, axis=0)):
             edge = second - first
             axis = np.array([-edge[1], edge[0]])
             projection = triangle @ axis
             axes.append((axis, projection.min(), projection.max()))
-        xs = np.arange(x0, x1 + 1, dtype=float)[None, :] + .5
+        # On any row, every separating-axis test is an interval in x. Their
+        # intersection gives the same closed sampler footprint without testing
+        # the full rectangle of a long, thin triangle at 4096 resolution.
+        min_x = max(x0, math.ceil(low[0] - half - .5 - 1e-9))
+        max_x = min(x1, math.floor(high[0] + half - .5 + 1e-9))
         for start in range(y0, y1 + 1, 64):
             stop = min(y1 + 1, start + 64)
-            ys = np.arange(start, stop, dtype=float)[:, None] + .5
-            covered = ((xs + half >= low[0] - 1e-9) & (xs - half <= high[0] + 1e-9)
-                       & (ys + half >= low[1] - 1e-9) & (ys - half <= high[1] + 1e-9))
+            rows = np.arange(start, stop)
+            ys = rows + .5
+            valid = (ys + half >= low[1] - 1e-9) & (ys - half <= high[1] + 1e-9)
+            left, right = np.full(len(rows), min_x, dtype=float), np.full(len(rows), max_x, dtype=float)
             for axis, minimum, maximum in axes:
-                center = xs * axis[0] + ys * axis[1]
                 extent = half * (abs(axis[0]) + abs(axis[1]))
-                covered &= (center + extent >= minimum - 1e-9) & (center - extent <= maximum + 1e-9)
-            rows, columns = np.nonzero(covered)
-            yield start + rows, x0 + columns
+                row_projection = ys * axis[1]
+                if axis[0] == 0:
+                    valid &= ((row_projection + extent >= minimum - 1e-9)
+                              & (row_projection - extent <= maximum + 1e-9))
+                    continue
+                first = (minimum - 1e-9 - extent - row_projection) / axis[0] - .5
+                last = (maximum + 1e-9 + extent - row_projection) / axis[0] - .5
+                if axis[0] < 0:
+                    first, last = last, first
+                left = np.maximum(left, np.ceil(first))
+                right = np.minimum(right, np.floor(last))
+            # Invalid intervals can lie far outside the texture for a nearly
+            # horizontal normal. Clamp before converting coordinates to integers.
+            left = np.minimum(left, max_x + 1).astype(np.int64)
+            right = np.maximum(right, min_x - 1).astype(np.int64)
+            lengths = np.where(valid, np.maximum(0, right - left + 1), 0)
+            count = int(lengths.sum())
+            budget[0] -= len(rows) + count
+            if budget[0] < 0:
+                raise _CoverageLimit("UV triangle coverage exceeds the bounded reuse raster budget")
+            if count:
+                bases = np.cumsum(lengths) - lengths
+                yield np.repeat(rows, lengths), np.repeat(left - bases, lengths) + np.arange(count)
 
 
 def _triangle_texels(uv, faces, width, height, linear, wraps, budget):
@@ -224,7 +247,7 @@ def mip_level_range(levels):
 
 
 def _prepare_same_uv(sources, mesh_tree, original_group_count, *, image_decoder=None,
-                     diagnostics=None, max_pixels=16777216, max_total_bytes=268435456,
+                     diagnostics=None, max_pixels=16777216, max_total_bytes=RELOCATION_BYTE_BUDGET,
                      max_raster_tests=100000000, reserved=None, atlas_fallback=True):
     """Return a same-UV AtlasBake, or None with an optional fallback diagnostic.
 
@@ -398,7 +421,8 @@ def _overlap_counts(used, shape):
     import numpy as np
     height, width = used.shape
     h, w = shape.shape
-    spectrum = np.fft.rfft2(used.astype(np.float64)) * np.fft.rfft2(shape[::-1, ::-1].astype(np.float64), s=(height, width))
+    spectrum = np.fft.rfft2(used)
+    spectrum *= np.fft.rfft2(shape[::-1, ::-1], s=(height, width))
     correlation = np.fft.irfft2(spectrum, s=(height, width))
     # Circular entries at and after (h - 1, w - 1) equal the linear sums.
     return correlation[h - 1:, w - 1:] > .5
@@ -815,9 +839,10 @@ def _prepare_relocated_uv(sources, mesh_tree, original_group_count, *, image_dec
                 w, h = max(1, tw >> level), max(1, th >> level)
                 original = np.asarray(chains[0][level])
                 result = original.copy()
-                receiver_mask = coverage(uv, 0, w, h, sampler)
-                if reserved and level:
-                    receiver_mask |= reserved_mask(w, h, sampler)
+                if level:
+                    receiver_mask = coverage(uv, 0, w, h, sampler)
+                    if reserved:
+                        receiver_mask |= reserved_mask(w, h, sampler)
                 for index, transform in enumerate(transforms[1:], 1):
                     source_image = chains[index][min(level, len(chains[index]) - 1)]
                     sw, sh = source_image.size
@@ -894,7 +919,7 @@ def _candidate_positions(occupied, shape_size, residue, grid):
 
 
 def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=None,
-                     diagnostics=None, max_pixels=16777216, max_total_bytes=268435456,
+                     diagnostics=None, max_pixels=16777216, max_total_bytes=RELOCATION_BYTE_BUDGET,
                      max_raster_tests=100000000, relocate_empty_uv=False,
                      upscale_textures_for_uv_reuse=True, uv_placement=None,
                      reserved=None, atlas_fallback=True, keep_receiver_textures=False):

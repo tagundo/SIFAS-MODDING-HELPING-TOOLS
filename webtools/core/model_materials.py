@@ -23,6 +23,8 @@ FLOATS = {
     "_MainTexMipmapBias": 0, "_CullMode": 2, "_OutlineStencilComp": 8,
 }
 MAX_ARRAY_BYTES = 64 * 1024 * 1024
+# A full 4096² RGBA32 mip chain includes its base image and 12 smaller levels.
+MAX_MIP_BYTES = sum((4096 >> level) ** 2 * 4 for level in range(13))
 # MemberCheekBase.Initialize (GL 3.12.0 0x27c4a88) puts one cached texture into
 # _CheekTex: SetCheekTexture (0x27c4b2c) loads it once with
 # Resources.Load<Texture2DArray>("Live/Characters/facialAssets/cheek_array"),
@@ -141,7 +143,7 @@ def _original_mips(obj, texture, *, stage=False):
     if pvrtc and (width & (width - 1) or height & (height - 1)):
         raise ValueError("Authored PVRTC mip chains require power-of-two dimensions.")
     data = texture.get_image_data()
-    if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_ARRAY_BYTES:
+    if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_MIP_BYTES:
         raise ValueError("The authored mip data exceeds the preview limits.")
     if crunch65:
         # Every level uses the original complete CRN stream. Slice only the

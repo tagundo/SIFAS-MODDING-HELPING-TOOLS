@@ -12,6 +12,12 @@
   function same(left, right) { return !!key(left) && key(left) === key(right); }
   function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
   function copyImage(value) { return { width: value.width, height: value.height, data: new Uint8ClampedArray(value.data) }; }
+  var SIZE_ERROR = "Choose power-of-two texture dimensions up to 4096 pixels per side.";
+  function powerOfTwoSize(value) { return Number.isInteger(value) && value >= 1 && value <= 4096 && (value & (value - 1)) === 0; }
+  function checkModelSize(width, height, original) {
+    if (original && width === original.width && height === original.height) return;
+    if (!powerOfTwoSize(width) || !powerOfTwoSize(height)) throw new Error(SIZE_ERROR);
+  }
   function equalPixels(left, right) {
     if (!left || !right || left.width !== right.width || left.height !== right.height || left.data.length !== right.data.length) return false;
     for (var index = 0; index < left.data.length; index++) if (left.data[index] !== right.data[index]) return false;
@@ -214,7 +220,10 @@
     "Preparing exact texture pixels…": ["정확한 텍스쳐 픽셀을 준비하는 중…", "正確なテクスチャピクセルを準備中…"], "Preparing color preview…": ["색상 미리보기를 준비하는 중…", "色のプレビューを準備中…"],
     "Preview ready. Apply to keep this change.": ["미리보기가 준비됐습니다. 적용하면 편집 내용에 남습니다.", "プレビューできました。適用すると編集に保存されます。"],
     "Texture edits ready. Save model edits or a Mod ZIP to export.": ["텍스쳐 편집이 준비됐습니다. 모델 편집 저장 또는 모드 ZIP으로 내보내세요.", "テクスチャを編集しました。モデル編集やMod ZIPで保存してください。"],
-    "Texture dimensions must match the original.": ["텍스쳐 크기는 원본과 같아야 합니다.", "テクスチャのサイズは元画像と同じにしてください。"],
+    "Layer dimensions must match the texture.": ["레이어 크기는 텍스쳐 크기와 같아야 합니다.", "レイヤーのサイズはテクスチャと同じにしてください。"],
+    "Choose power-of-two texture dimensions up to 4096 pixels per side.": ["가로와 세로를 각각 4096 이하의 2의 거듭제곱으로 지정하세요.", "幅と高さをそれぞれ4096以下の2の累乗に指定してください。"],
+    "Resize texture": ["텍스쳐 크기 변경", "テクスチャのサイズを変更"], "Width (px)": ["가로 (px)", "幅 (px)"], "Height (px)": ["세로 (px)", "高さ (px)"],
+    "Apply size": ["크기 적용", "サイズを適用"],
     "Lossless pixels; saved texture data can use more memory.": ["픽셀을 손실 없이 저장하므로 텍스쳐 데이터 용량이 늘어날 수 있습니다.", "ピクセルを可逆保存するためテクスチャ容量が増える場合があります。"],
     "Selected pixels": ["선택 픽셀", "選択ピクセル"], "Estimated source": ["추정 원본", "推定元"], "Saved changes": ["편집 텍스쳐", "編集テクスチャ"],
     "Expand editor": ["편집창 확대", "編集画面を拡大"], "Collapse editor": ["편집창 축소", "編集画面を縮小"],
@@ -418,6 +427,13 @@
     var brushSize = slider(content, "Brush size", 24, 1, 512, 1, "viewer-texture-brush-size", syncBrush), opacity = slider(content, "Opacity", 100, 0, 100, 1, "viewer-texture-opacity", syncBrush), softness = slider(paintPanel, "Softness", 20, 0, 100, 1, "viewer-texture-softness", syncBrush);
     var filled = check(paintPanel, "Filled shapes", true), imageActions = node("div", paintPanel, null, "viewer-texture-actions"), fileInput = node("input", paintPanel); fileInput.type = "file"; fileInput.accept = "image/png,.png"; fileInput.hidden = true;
     button(imageActions, "Import PNG", choosePNG, "viewer-texture-import"); var exportButton = button(imageActions, "Export PNG", exportPNG, "viewer-texture-export");
+    var resizeMenu = node("details", paintPanel, null, "viewer-texture-resize-menu");
+    node("summary", resizeMenu, "Resize texture");
+    var resizeFields = node("div", resizeMenu, null, "viewer-texture-row");
+    var resizeWidth = number(resizeFields, "Width (px)", 1, 1, 4096, 1, "viewer-texture-resize-width");
+    var resizeHeight = number(resizeFields, "Height (px)", 1, 1, 4096, 1, "viewer-texture-resize-height");
+    var resizeApply = button(resizeFields, "Apply size", function () { if (resizeActive(Number(resizeWidth.value), Number(resizeHeight.value))) resizeMenu.open = false; }, "viewer-texture-resize-apply");
+    listen(resizeMenu, "toggle", function () { if (resizeMenu.open && active && active.engine) { var state = active.engine.getState(); resizeWidth.value = state.width; resizeHeight.value = state.height; } });
     var clipboardActions = node("div", paintPanel, null, "viewer-texture-actions"), clipboardButtons = {};
     [["copy", "Copy", "copySelection"], ["cut", "Cut", "cutSelection"], ["paste", "Paste", "pasteClipboard"], ["move", "Move selected pixels", "startMoveSelection"], ["commit", "Apply moved pixels", "commitFloating"], ["cancel", "Cancel move", "cancelFloating"]].forEach(function (row) {
       clipboardButtons[row[0]] = button(clipboardActions, row[1], function () { clipboardAction(row[2]); }, "viewer-texture-" + (row[0] === "cancel" ? "cancel-move" : row[0]));
@@ -555,7 +571,7 @@
     function compact(button, symbol) { button.classList.add("viewer-texture-icon-button"); button.dataset.symbol = symbol; button.title = button.textContent; return button; }
     function buildWorkspace() {
       var header = node("div", content, null, "viewer-texture-header"), fileMenu = node("details", header, null, "viewer-texture-file-menu");
-      node("summary", fileMenu, "File"); var fileMenuBody = node("div", fileMenu, null, "viewer-texture-menu-body"); move(fileMenuBody, [imageActions, projectActions]);
+      node("summary", fileMenu, "File"); var fileMenuBody = node("div", fileMenu, null, "viewer-texture-menu-body"); move(fileMenuBody, [imageActions, resizeMenu, projectActions]);
       move(header, [textureLabel, tabs, expandButton]); compact(expandButton, "↗︎");
       var settingsButton = button(header, "Color and layers", function () { workspace.inspector.open = !workspace.inspector.open; }, "viewer-texture-toggle-inspector"); compact(settingsButton, ""); settingsButton.setAttribute("aria-expanded", "true"); settingsButton.setAttribute("aria-label", t("Color and layers"));
       var workbench = node("div", content, null, "viewer-texture-workbench"); workbench.id = "viewer-texture-workbench";
@@ -608,7 +624,7 @@
       bindWorkspaceResize(sizeHandle, "height"); bindWorkspaceResize(dockHandle, "width");
       [fileMenu, viewOptions, more].forEach(function (menu) {
         listen(menu, "toggle", function () { if (menu.open) [fileMenu, viewOptions, more].forEach(function (other) { if (other !== menu && other.open) other.open = false; }); });
-        listen(menu, "click", function (event) { var action = event.target.closest && event.target.closest("button"); if (action && !action.disabled) { menu.open = false; if (menu !== fileMenu && active && active.canvas) active.canvas.focus({ preventScroll: true }); } });
+        listen(menu, "click", function (event) { var action = event.target.closest && event.target.closest("button"); if (action && !action.disabled && action !== resizeApply) { menu.open = false; if (menu !== fileMenu && active && active.canvas) active.canvas.focus({ preventScroll: true }); } });
         listen(menu, "keydown", function (event) { if (event.key === "Escape" && menu.open) { menu.open = false; menu.querySelector("summary").focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); } });
       });
       listen(section, "pointerdown", function (event) { [fileMenu, viewOptions, more].forEach(function (menu) { if (menu.open && !menu.contains(event.target)) menu.open = false; }); });
@@ -919,8 +935,13 @@
         });
       }); if (path) { entry.uvPath = path; entry.uvPathSignature = signature; context.stroke(path); } else context.stroke(); context.restore();
     }
-    function layerChanged(entry) {
-      if (!entry || entry.loading || suppressed) return;
+    function layerChanged(entry, state) {
+      if (entry.editWidth !== state.width || entry.editHeight !== state.height) {
+        entry.editWidth = state.width; entry.editHeight = state.height;
+        entry.seeds = []; entry.exclusions = []; entry.lastUVSelection = null; entry.lastModelSelection = null;
+        removeOverlays();
+      }
+      if (entry.loading || suppressed) return;
       entry.stats = null; entry.featherCache = null; cancelPreview();
       if (entry === active && compare.checked && entry.engine.setDisplayOverride) entry.engine.setDisplayOverride(entry.original);
       if (entry === active) { layerSignature = ""; refreshLayers(); updateTone(); }
@@ -978,6 +999,18 @@
       cancelPreview();
       try { var result = operation(); layerSignature = ""; refreshLayers(); refreshButtons(); return result; }
       catch (err) { say("", err.message); refreshLayers(); return false; }
+    }
+    function resizeActive(width, height) {
+      if (hasPending()) return false;
+      return layerOperation(function () {
+        checkModelSize(width, height, active.original);
+        var state = active.engine.getState();
+        if (state.width === width && state.height === height) return true;
+        ensureLayerBudget(width * height * state.layers.length * 4, active);
+        active.nextKind = "paint";
+        try { active.engine.resize(width, height); } finally { active.nextKind = null; }
+        return true;
+      });
     }
     function changeLayer(action) {
       return layerOperation(function () {
@@ -1056,7 +1089,7 @@
       entry.pane = pane; entry.canvas = canvas;
       entry.engine = global.TexturePaintEngine.create({ canvas: canvas, maxHistoryBytes: 64 * 1024 * 1024, maxHistoryEntries: 40,
         onChange: function () { touchEntry(entry); }, onSelectionChange: function (event) { entry.hasSelection = !!(event.state.selectionActive && event.state.selectedPixels); selectionChanged(entry); }, onHistoryChange: refreshButtons,
-        onLayerChange: function () { layerChanged(entry); }, onFloatingChange: function (event) { entry.hasFloatingSelection = !!event.state.floatingSelection; floatingChanged(entry); },
+        onLayerChange: function (event) { layerChanged(entry, event.state); }, onFloatingChange: function (event) { entry.hasFloatingSelection = !!event.state.floatingSelection; floatingChanged(entry); },
         onSelectUV: function (point, tool, mode) { return selectUVAt(entry, point, tool, mode); },
         // Each undo step keeps the operations before and after it, so Undo, Redo
         // and steps dropped from the history never mix them up.
@@ -1082,6 +1115,7 @@
       }
       ["pointerdown", "pointermove", "pointerup", "pointercancel"].forEach(function (name) { canvas.addEventListener(name, liveStroke); entry.events.push(function () { canvas.removeEventListener(name, liveStroke); }); });
       entry.hasSelection = false; entry.hasFloatingSelection = false;
+      entry.editWidth = image.width; entry.editHeight = image.height;
       entry.engine.setImage(image); entry.engine.selectNone();
       entry.initialLayerSignature = entry.engine.getLayers ? JSON.stringify(entry.engine.getLayers()) : "";
       if (entry.engine.setSelectionVisible) entry.engine.setSelectionVisible(showSelection.checked); entry.pane.hidden = entry !== active; return entry.engine;
@@ -1526,6 +1560,7 @@
       textureSelect.disabled = !catalogue.length || !!loading || !!floating(active); section.classList.toggle("viewer-texture-busy", !!loading || !!previewJobs); updateInformation(); refreshLayers();
       entries.forEach(function (entry) { if (entry.engine && entry.engine.setReadOnly) entry.engine.setReadOnly(!canEdit(entry)); if (entry.canvas) { entry.canvas.style.pointerEvents = loading || pendingRestore ? "none" : ""; entry.canvas.setAttribute("aria-disabled", String(!!loading || !!pendingRestore)); } });
       var pending = hasPending();
+      resizeApply.disabled = resizeWidth.disabled = resizeHeight.disabled = !state || blocked || pending;
       refreshToolstrip();
       if (pending !== notifiedPending) { notifiedPending = pending; if (options.onPendingChange) options.onPendingChange(pending); else if (options.onChange) options.onChange(); }
       if (options.onSelectionChange) options.onSelectionChange(canClearSelection());
@@ -1558,7 +1593,8 @@
     }
     function applyImported(entry, image, born) {
       if (born !== epoch || entry !== active || !canEdit(entry) || floating(entry)) return false;
-      if (image.width !== entry.original.width || image.height !== entry.original.height) throw new Error(t("Texture dimensions must match the original."));
+      checkModelSize(image.width, image.height, entry.original);
+      ensureLayerBudget(image.data.byteLength, entry);
       entry.nextKind = "paint";
       // The PNG is the final pixels (Export PNG includes an applied bake), so
       // a bake kept on top would apply twice. Clear it in the same undo step.
@@ -1660,13 +1696,13 @@
       return Promise.resolve().then(read).then(validateProject).then(function (project) {
         if (born !== epoch || active !== initial) throw abort();
         remembered = projectOperations.get(projectKey(project)) || null;
-        if (entry && (project.width !== entry.original.width || project.height !== entry.original.height)) throw new Error(t("Texture dimensions must match the original."));
+        if (entry) checkModelSize(project.width, project.height, entry.original);
         ensureLayerBudget(project.width * project.height * project.layers.length * 4, initial);
         var raw = { format: project.format, version: project.version, width: project.width, height: project.height, activeLayer: project.activeLayer, layers: [] }, chain = Promise.resolve();
         project.layers.forEach(function (layer) { chain = chain.then(function () {
           if (born !== epoch || active !== initial) throw abort();
           return api("/api/texture/editor/decode", { png: layer.png }).then(function (response) {
-            var image = exact(response); if (image.width !== project.width || image.height !== project.height) throw new Error(t("Texture dimensions must match the original."));
+            var image = exact(response); if (image.width !== project.width || image.height !== project.height) throw new Error("Layer dimensions must match the texture.");
             raw.layers.push({ id: layer.id, name: layer.name, visible: layer.visible, opacity: layer.opacity, image: image });
           });
         }); }); return chain.then(function () { return raw; });
@@ -2035,17 +2071,20 @@
           return load(record).then(function (entry) {
             if (born !== epoch) throw abort();
             if (entry.sourceSha256 !== row.sourceSha256) throw new Error(t("The texture source changed. Reload the original model."));
-            var size = entry.original.width * entry.original.height;
-            if (row.mask && (!(row.mask instanceof Uint8Array) || row.mask.length !== size)) throw new Error("Invalid texture document snapshot.");
             if (row.view && (!Number.isFinite(row.view.x) || !Number.isFinite(row.view.y) || !Number.isFinite(row.view.zoom) || row.view.zoom <= 0)) throw new Error("Invalid texture document snapshot.");
+            function checkMask(size) {
+              if (row.mask && (!(row.mask instanceof Uint8Array) || row.mask.length !== size)) throw new Error("Invalid texture document snapshot.");
+            }
             if (row.project) {
-              if (row.project.width !== entry.original.width || row.project.height !== entry.original.height || !Array.isArray(row.project.layers) || !row.project.layers.length || row.project.layers.length > 8) throw new Error("Invalid texture document snapshot.");
-              validateProject({ format: row.project.format, version: row.project.version, width: row.project.width, height: row.project.height, activeLayer: row.project.activeLayer, layers: row.project.layers.map(function (layer) { return { id: layer.id, name: layer.name, visible: layer.visible, opacity: layer.opacity, png: "data:image/png;base64," }; }) });
-              row.project.layers.forEach(function (layer) { if (!layer.image || layer.image.width !== entry.original.width || layer.image.height !== entry.original.height || !(layer.image.data instanceof Uint8ClampedArray || layer.image.data instanceof Uint8Array) || layer.image.data.length !== size * 4) throw new Error("Invalid texture document snapshot."); });
+              var project = row.project, size = project.width * project.height;
+              checkModelSize(project.width, project.height, entry.original); checkMask(size);
+              if (!Array.isArray(project.layers) || !project.layers.length || project.layers.length > 8) throw new Error("Invalid texture document snapshot.");
+              validateProject({ format: project.format, version: project.version, width: project.width, height: project.height, activeLayer: project.activeLayer, layers: project.layers.map(function (layer) { return { id: layer.id, name: layer.name, visible: layer.visible, opacity: layer.opacity, png: "data:image/png;base64," }; }) });
+              project.layers.forEach(function (layer) { if (!layer.image || layer.image.width !== project.width || layer.image.height !== project.height || !(layer.image.data instanceof Uint8ClampedArray || layer.image.data instanceof Uint8Array) || layer.image.data.length !== size * 4) throw new Error("Invalid texture document snapshot."); });
               plans.push({ row: row, record: record, entry: entry, project: row.project }); return;
             }
             var image = row.png ? decodePatch(entry, row.png) : Promise.resolve(entry.original);
-            return image.then(function (value) { if (born !== epoch) throw abort(); if (value.width !== entry.original.width || value.height !== entry.original.height) throw new Error("Invalid texture document snapshot."); plans.push({ row: row, record: record, entry: entry, image: value }); });
+            return image.then(function (value) { if (born !== epoch) throw abort(); checkModelSize(value.width, value.height, entry.original); checkMask(value.width * value.height); plans.push({ row: row, record: record, entry: entry, image: value }); });
           });
         }); }); return chain.then(function () { return snapshot.documents.some(function (row) { return row && row.blush; }) ? loadCheek() : null; });
       }).then(function () {
@@ -2102,7 +2141,7 @@
             if (entry.png === row.png && !entry.encoding && !entry.preview && flatBase && !floating(entry)) { plans.push({ entry: entry, row: row, image: entry.engine.getImage(false), same: true }); return; }
             return decodePatch(entry, row.png).then(function (image) {
               if (born !== epoch) throw abort();
-              if (image.width !== entry.original.width || image.height !== entry.original.height) throw new Error("Texture dimensions must match the original.");
+              checkModelSize(image.width, image.height, entry.original);
               plans.push({ entry: entry, row: row, image: image });
             });
           });

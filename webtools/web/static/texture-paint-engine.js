@@ -287,6 +287,13 @@
     function assignProject(value) {
       layers = value.layers.map(function (layer) { return Object.assign({}, layer); }); activeLayerId = value.activeLayer; doc = findLayer(activeLayerId).image; preview = null; displayOverride = null; invalidate();
     }
+    function resetCanvasSize(selection) {
+      selected = selection; countSelection(); maskPixels = null;
+      if (canvas) [imageCanvas, maskCanvas, previewCanvas].forEach(function (target) { target.width = doc.width; target.height = doc.height; });
+      compositeDirty = displayDirty = previewCanvasDirty = pendingImage = pendingMask = dimensions();
+      previewCanvasImage = null;
+      fit();
+    }
     function retainedBytes() {
       var current = new Set(layers.map(function (layer) { return layer.image.data; })), retained = new Set(), total = 0;
       history.concat(future).forEach(function (record) { total += record.bytes || 0; if (record.project) record.project.layers.forEach(function (layer) { var bytes = layer.image.data; if (!current.has(bytes) && !retained.has(bytes)) { retained.add(bytes); total += bytes.byteLength; } }); }); return total;
@@ -308,7 +315,7 @@
         record.host = options.onHistoryRecord(record.label, { pixels: record.image.length > 0, selection: record.mask.length > 0 || record.activeBefore !== record.activeAfter, layers: !!before, state: !!record.stateOnly,
           flattenedChanged: function () {
             if (!live) throw new Error("A history step's flattened image is compared during onHistoryRecord only.");
-            if (flattened === null) flattened = before ? !sameFlattened(before.layers, layers) : record.image.length > 0;
+            if (flattened === null) flattened = before ? before.width !== doc.width || before.height !== doc.height || !sameFlattened(before.layers, layers) : record.image.length > 0;
             return flattened;
           } });
       } finally { live = false; }
@@ -318,22 +325,24 @@
       requireImage(); if (floating) throw new Error("Apply or cancel the floating selection first."); if (transaction) rollback();
       var before = snapshot(false), oldHistory = history.slice(), oldFuture = future.slice(); callback();
       if (layers.length > MAX_LAYERS || layerBytes() > MAX_LAYER_PIXELS * 4) { assignProject(before); throw new Error("Texture layers exceed the 8-layer or 128 MiB image limit."); }
+      var resized = before.width !== doc.width || before.height !== doc.height;
+      var selection = resized ? selected : null;
       preview = null; displayOverride = null;
       if (config && config.history === false) { history = []; future = []; }
       else {
-        future = []; history.push({ label: label, project: before, image: [], mask: [], bytes: 0, dirty: dimensions(), custom: config && typeof config.custom === "function" ? config.custom : null });
+        future = []; history.push({ label: label, project: before, projectMask: selection, image: [], mask: [], bytes: selection ? selection.byteLength : 0, dirty: dimensions(), custom: config && typeof config.custom === "function" ? config.custom : null });
         // A single operation must remain undoable; never silently discard it.
-        if (retainedBytes() > Math.min(128 * 1024 * 1024, maxBytes * 2) && before.layers.reduce(function (sum, layer) { return sum + (layers.some(function (next) { return next.image.data === layer.image.data; }) ? 0 : layer.image.data.byteLength); }, 0) > Math.min(128 * 1024 * 1024, maxBytes * 2)) {
+        if (retainedBytes() > Math.min(128 * 1024 * 1024, maxBytes * 2) && before.layers.reduce(function (sum, layer) { return sum + (layers.some(function (next) { return next.image.data === layer.image.data; }) ? 0 : layer.image.data.byteLength); }, selection ? selection.byteLength : 0) > Math.min(128 * 1024 * 1024, maxBytes * 2)) {
           assignProject(before); history = oldHistory; future = oldFuture; historyBytes = retainedBytes(); throw new Error("This layer operation exceeds the texture undo memory limit.");
         }
         recorded(history[history.length - 1]);
       }
-      trimHistory(); layerChanged(); redraw(dimensions(), dimensions()); notify(true, false, dimensions()); return activeLayerId;
+      if (resized) resetCanvasSize(null);
+      trimHistory(); layerChanged(); redraw(dimensions(), dimensions()); notify(true, resized, dimensions()); return activeLayerId;
     }
     function checkedProject(value) {
       if (!value || value.format !== "elichika-texture-project" || value.version !== 1 || !Array.isArray(value.layers) || !value.layers.length || value.layers.length > MAX_LAYERS) throw new Error("Invalid texture layer project.");
       var width = Number(value.width), height = Number(value.height), ids = new Set();
-      if (doc && (width !== doc.width || height !== doc.height)) throw new Error("Texture dimensions must match the original.");
       if (width * height * value.layers.length > MAX_LAYER_PIXELS) throw new Error("Texture layers exceed the 128 MiB image limit.");
       var checked = value.layers.map(function (layer) {
         if (!layer || typeof layer.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(layer.id) || ids.has(layer.id) || typeof layer.visible !== "boolean" || typeof layer.opacity !== "number" || !Number.isFinite(layer.opacity) || layer.opacity < 0 || layer.opacity > 1) throw new Error("Invalid texture layer project.");
@@ -493,7 +502,16 @@
       if (options.onHistoryTravel && Object.prototype.hasOwnProperty.call(record, "host")) options.onHistoryTravel(record.host, useAfter);
       if (record.stateOnly) { record.custom(useAfter); to.push(record); trimHistory(); if (options.onHistoryChange) options.onHistoryChange(getState()); return true; }
       if (record.project) {
-        var oppositeProject = snapshot(false); assignProject(record.project); record.project = oppositeProject; to.push(record); trimHistory(); if (record.custom) record.custom(useAfter); layerChanged(); redraw(dimensions(), dimensions()); notify(true, false, dimensions()); return true;
+        var oppositeProject = snapshot(false);
+        assignProject(record.project); record.project = oppositeProject;
+        var resized = oppositeProject.width !== doc.width || oppositeProject.height !== doc.height;
+        if (resized) {
+          var oppositeMask = selected;
+          resetCanvasSize(record.projectMask);
+          record.projectMask = oppositeMask;
+          record.bytes = oppositeMask ? oppositeMask.byteLength : 0;
+        }
+        to.push(record); trimHistory(); if (record.custom) record.custom(useAfter); layerChanged(); redraw(dimensions(), dimensions()); notify(true, resized, dimensions()); return true;
       }
       var currentDoc = doc, sourceLayer = findLayer(record.layerId); doc = sourceLayer.image;
       var activeTarget = useAfter ? record.activeAfter : record.activeBefore;
@@ -548,8 +566,27 @@
       return changeLayers("Open texture project", function () { assignProject(checked); }, config);
     }
     function replaceImageData(value, config) {
-      requireImage(); var pixels = image(value, doc), id = nextLayerId();
+      requireImage(); var pixels = image(value), id = nextLayerId();
       return changeLayers(config && config.label || "Replace texture", function () { layers = [{ id: id, name: "Background", visible: true, opacity: 1, image: pixels }]; activeLayerId = id; doc = pixels; }, config);
+    }
+    function resize(width, height) {
+      requireImage();
+      if (width === doc.width && height === doc.height) return false;
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width * height > MAX_PIXELS || width * height * layers.length > MAX_LAYER_PIXELS) throw new Error("Texture layers exceed the 8-layer or 128 MiB image limit.");
+      return changeLayers("Resize texture", function () {
+        var oldWidth = doc.width, oldHeight = doc.height, columns = new Uint32Array(width);
+        for (var x = 0; x < width; x++) columns[x] = Math.floor((x + .5) * oldWidth / width);
+        layers = layers.map(function (layer) {
+          var input = new Uint32Array(layer.image.data.buffer, layer.image.data.byteOffset, oldWidth * oldHeight);
+          var output = new Uint32Array(width * height);
+          for (var y = 0; y < height; y++) {
+            var row = Math.floor((y + .5) * oldHeight / height) * oldWidth;
+            for (var x = 0; x < width; x++) output[y * width + x] = input[row + columns[x]];
+          }
+          return Object.assign({}, layer, { image: { width: width, height: height, data: new Uint8ClampedArray(output.buffer) } });
+        });
+        doc = findLayer(activeLayerId).image;
+      });
     }
     function recordState(label, change) {
       requireImage(); if (typeof change !== "function") throw new Error("A state change needs an undo function.");
@@ -644,7 +681,12 @@
       if (!doc) return;
       var flattened = compositeImage(false), display = compositeImage(true);
       if (pendingImage) { var r = pendingImage; imageContext.putImageData(new ImageData(flattened.data, doc.width, doc.height), 0, 0, r.x, r.y, r.width, r.height); pendingImage = null; }
-      if (display !== flattened && (previewCanvasImage !== display || previewCanvasDirty)) { var displayRect = previewCanvasImage !== display ? dimensions() : previewCanvasDirty; previewContext.putImageData(new ImageData(display.data, doc.width, doc.height), 0, 0, displayRect.x, displayRect.y, displayRect.width, displayRect.height); previewCanvasImage = display; previewCanvasDirty = null; }
+      if (display !== flattened && (previewCanvasImage !== display || previewCanvasDirty)) {
+        if (previewCanvas.width !== display.width || previewCanvas.height !== display.height) { previewCanvas.width = display.width; previewCanvas.height = display.height; }
+        var displayRect = previewCanvasImage !== display ? { x: 0, y: 0, width: display.width, height: display.height } : previewCanvasDirty;
+        previewContext.putImageData(new ImageData(display.data, display.width, display.height), 0, 0, displayRect.x, displayRect.y, displayRect.width, displayRect.height);
+        previewCanvasImage = display; previewCanvasDirty = null;
+      }
       if (selected && pendingMask) {
         if (!maskPixels) maskPixels = new Uint8ClampedArray(doc.width * doc.height * 4);
         var rect = pendingMask;
@@ -761,8 +803,8 @@
       redraw();
     }
     return {
-      setImage: setImage, getImage: function (copy) { var value = compositeImage(false); return value ? copy === false ? value : image(value) : null; }, getActiveImage: function (copy) { return doc ? copy === false ? doc : image(doc) : null; }, getDisplayImage: function () { return compositeImage(true); }, applyImageData: applyImageData, replaceImageData: replaceImageData, recordState: recordState, setPreviewImage: setPreviewImage,
-      setDisplayOverride: function (value) { displayOverride = value === null ? null : image(value, doc); displayComposite = null; previewCanvasDirty = dimensions(); redraw(); },
+      setImage: setImage, getImage: function (copy) { var value = compositeImage(false); return value ? copy === false ? value : image(value) : null; }, getActiveImage: function (copy) { return doc ? copy === false ? doc : image(doc) : null; }, getDisplayImage: function () { return compositeImage(true); }, applyImageData: applyImageData, replaceImageData: replaceImageData, resize: resize, recordState: recordState, setPreviewImage: setPreviewImage,
+      setDisplayOverride: function (value) { displayOverride = value === null ? null : image(value); displayComposite = null; previewCanvasDirty = dimensions(); redraw(); },
       getLayers: layerRows, selectLayer: selectLayer, addLayer: addLayer, duplicateLayer: duplicateLayer, renameLayer: renameLayer, removeLayer: removeLayer, moveLayer: moveLayer, setLayerVisible: setLayerVisible, setLayerOpacity: setLayerOpacity, mergeLayerDown: mergeLayerDown,
       getProject: function (copy) { requireImage(); return snapshot(copy !== false); }, restoreProject: restoreProject,
       copySelection: copySelection, cutSelection: cutSelection, pasteClipboard: pasteClipboard, startMoveSelection: startMoveSelection, moveFloating: moveFloating, commitFloating: commitFloating, cancelFloating: cancelFloating,
