@@ -56,7 +56,8 @@ async function main() {
       await page.evaluate(() => openModelViewer(['/generated/compact-controls.unity']));
       await page.waitForFunction(() => ModelViewer.getState().loaded && !ModelViewer.getState().loading);
       const initial = await page.evaluate(() => {
-        const roots = [...document.querySelectorAll('#viewer-control-panel > details[id]')].map(node => node.id);
+        const roots = [...document.getElementById('viewer-control-panel').children]
+          .filter(node => node.matches('details[id], #viewer-texture-tool-slot')).map(node => node.id);
         const relocatedParents = ['viewer-display-options', 'viewer-save-panel'].map(id => document.getElementById(id).parentElement.id);
         const sidebarOrder = [...document.getElementById('viewer-files-panel').children]
           .filter(node => ['viewer-macos-display-slot', 'viewer-macos-save-slot'].includes(node.id) || node.matches('.viewer-file-actions'))
@@ -72,7 +73,10 @@ async function main() {
         assert.equal(initial.roots[0], 'viewer-display-options');
         assert.deepEqual(initial.relocatedParents, ['viewer-control-panel', 'viewer-control-panel'], 'Phone and fold keep the existing inspector cards');
       }
-      assert.equal(initial.roots[initial.roots.indexOf('viewer-adjustments') + 1], 'viewer-expression-adjustments');
+      const poseIndex = initial.roots.indexOf('viewer-adjustments');
+      assert.deepEqual(initial.roots.slice(poseIndex, poseIndex + 4), [
+        'viewer-adjustments', 'viewer-texture-tool-slot', 'viewer-uv-move-panel', 'viewer-expression-adjustments',
+      ], 'The standalone UV panel follows the texture tools and precedes expressions');
       assert(initial.roots.includes('viewer-outline-card') && initial.roots.indexOf('viewer-outline-card') < initial.roots.indexOf('viewer-body-adjustments'), 'Dynamic outline keeps its intended default position');
       assert.equal(initial.pose, false); assert.equal(initial.expression, false); assert.deepEqual(initial.weights, exact);
       await page.locator('#viewer-adjustments > summary').click();
