@@ -2186,6 +2186,16 @@
     }, t("Open mod or project"), ["zip", "unity", "bundle", "asset", "bytes", "json", "glb"]);
   }
 
+  function outfitMotionSource(actor) {
+    if (actor?.motionSource) return actor.motionSource;
+    if (!actor?.glb || !actor.motion?.bodySegments?.length) return null;
+    const identity = (clip) => JSON.stringify([clip.sourceHash, clip.sourceName]);
+    const selected = new Set(actor.motion.bodySegments.map(identity));
+    const clips = (actor.rig?.clips || []).filter((clip) => Number.isInteger(clip.index) && selected.has(identity(clip)))
+      .map(({ name, sourceHash, sourceName, bindingComplete }) => ({ name, sourceHash, sourceName, bindingComplete }));
+    return clips.length ? { glb: actor.glb, clips } : null;
+  }
+
   function importAsset(kind, replaceActor = null) {
     if (!project || pending) return;
     // LiveCoreMemberManager.MemberMax: an MV has up to 12 performers.
@@ -2197,7 +2207,9 @@
     settings.pickFile((path) => {
       if (activeProject !== project || !visible) return;
       operation("Importing MV asset…", async (signal) => {
-        const response = await request("asset", { path, kind }, signal);
+        const currentActor = activeProject.performers.find((actor) => actor.id === replaceActor);
+        const motionSource = outfitMotionSource(currentActor);
+        const response = await request("asset", { path, kind, ...(motionSource ? { motionSource } : {}) }, signal);
         if (!response.asset || typeof response.asset.id !== "string") throw new Error("The MV asset could not be imported.");
         const next = copy(project);
         next.assets = (next.assets || []).filter((asset) => asset.id !== response.asset.id);
@@ -2207,11 +2219,12 @@
           if (replaceActor == null) next.performers = (next.performers || []).concat(response.performer);
           else next.performers = next.performers.map((actor) => actor.id === replaceActor
             ? { ...response.performer, id: actor.id, position: actor.position, themeColor: actor.themeColor,
-                transform: actor.transform || response.performer.transform } : actor);
+                transform: actor.transform || response.performer.transform,
+                ...(motionSource ? { motionSource, motion: { ...actor.motion, facialClips: [] } } : {}) } : actor);
         }
         if (response.soundtrack) next.soundtrack = response.soundtrack;
         await commit(next, true, kind === "outfit" && response.performer ? replaceActor : null);
-        report("");
+        if (!byId("mv-status").classList.contains("mv-error")) report(t(response.motionWarning || ""));
       });
     }, t(kind === "audio" ? "Import soundtrack" : "Import MV asset"), kind === "audio"
       ? ["m4a", "mp3", "ogg", "wav", "flac"] : ["unity", "bundle", "asset", "bytes", "zip", "glb"]);

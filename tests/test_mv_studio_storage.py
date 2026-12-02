@@ -38,6 +38,25 @@ class MVStudioStorageTests(unittest.TestCase):
         self.assertEqual(mv_studio._native(reopened), self.original)
         self.assertEqual(len(list((self.root / "native" / "blobs").glob("*.unity"))), 1)
 
+    def test_replacement_outfit_keeps_the_original_motion_model_in_the_archive(self):
+        from webtools.core.model_viewer import _Glb
+
+        donor = _Glb()
+        donor.doc["asset"]["generator"] = "Original"
+        original = mv_studio._media(donor.finish(), "glb")
+        replacement = mv_studio._media(_Glb().finish(), "glb")
+        project = mv_studio._blank("Replacement")
+        project["performers"] = [{"id": "member-1", "glb": replacement,
+                                 "motionSource": {"glb": original, "clips": []}}]
+        result = mv_studio.save(project)
+        original_name = original.rsplit("/", 1)[-1]
+        original_path, _ = mv_studio.media(original_name)
+        original_path.unlink()
+        with ZipFile(result["path"]) as archive:
+            restored = mv_studio._open_saved(archive, mv_studio._archive_entries(archive))
+        self.assertEqual(restored["performers"], project["performers"])
+        self.assertEqual(mv_studio.media(original_name)[0].read_bytes(), donor.finish())
+
     def test_corrupt_blob_fails_save_until_source_is_reopened(self):
         first = mv_studio._register(mv_studio._blank("Recorded"), self.original)
         blob, = (self.root / "native" / "blobs").glob("*.unity")

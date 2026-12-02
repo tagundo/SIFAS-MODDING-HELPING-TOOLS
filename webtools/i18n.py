@@ -3056,6 +3056,12 @@ _MV_STUDIO_TRANSLATIONS = {
     "Performers": ("출연자", "出演者"),
     "Performer": ("출연자", "出演者"),
     "No performers are loaded.": ("불러온 출연자가 없습니다.", "読み込まれた出演者がいません。"),
+    "The replacement model cannot play this performer's dance. Choose a model with a compatible skeleton.": (
+        "교체 모델에서 이 퍼포머의 댄스를 재생할 수 없습니다. 호환되는 뼈대를 가진 모델을 선택하세요.",
+        "交換するモデルではこのパフォーマーのダンスを再生できません。互換性のある骨格のモデルを選んでください。"),
+    "The replacement model is dancing. Some animation channels have no matching bones.": (
+        "교체 모델에 댄스를 적용했습니다. 일부 애니메이션 채널에 해당하는 본이 없습니다.",
+        "交換したモデルにダンスを適用しました。一部のアニメーションチャンネルに対応するボーンがありません。"),
     "Replace outfit": ("의상 교체", "衣装を交換"),
     "This MV already has twelve performers. Choose an existing performer to replace their outfit.": [
         "이 MV에는 이미 출연자가 12명 있습니다. 기존 출연자를 선택해 의상을 교체하세요.",

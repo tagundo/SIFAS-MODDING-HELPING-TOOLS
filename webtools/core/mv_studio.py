@@ -334,12 +334,41 @@ def _asset(path, kind, *, stage_bindings=()):
     return result
 
 
-def import_asset(path, kind):
+def import_asset(path, kind, *, motion_source=None):
     if kind == "effects":
         kind = "effect"
     if not isinstance(kind, str) or kind not in _ROLES:
         raise ValueError("Choose the kind of MV asset to replace.")
-    return _asset(_path(path), kind)
+    if motion_source is None:
+        return _asset(_path(path), kind)
+    from . import mv_studio_outfit_motion
+
+    if kind != "outfit" or not isinstance(motion_source, dict):
+        raise ValueError(mv_studio_outfit_motion.INCOMPATIBLE)
+    clips = motion_source.get("clips")
+    if (not isinstance(clips, list) or not 0 < len(clips) <= 1024
+            or any(not isinstance(row, dict) or not all(isinstance(row.get(field), str) and row[field]
+                   for field in ("name", "sourceHash", "sourceName")) for row in clips)):
+        raise ValueError(mv_studio_outfit_motion.INCOMPATIBLE)
+    try:
+        source, _ = media(_media_reference(motion_source.get("glb"), extension="glb"))
+    except (FileNotFoundError, ValueError) as error:
+        raise ValueError(mv_studio_outfit_motion.INCOMPATIBLE) from error
+    clips = [{field: row[field] for field in ("name", "sourceHash", "sourceName")} |
+             {"bindingComplete": row.get("bindingComplete") is not False} for row in clips]
+    result = _asset(_path(path), kind)
+    performer = result["performer"]
+    target, _ = media(_media_reference(performer["glb"], extension="glb"))
+    payload, rebound, partial = mv_studio_outfit_motion.transfer(source.read_bytes(), target.read_bytes(), clips)
+    url = _media(payload, "glb")
+    performer["glb"] = result["asset"]["previewUrl"] = url
+    identities = {(clip["sourceHash"], clip["sourceName"]) for clip in rebound}
+    own_clips = [clip for clip in performer["rig"].get("clips", ())
+                 if (clip.get("sourceHash"), clip.get("sourceName")) not in identities]
+    performer["rig"] = {**performer["rig"], "clips": own_clips + rebound}
+    if partial:
+        result["motionWarning"] = mv_studio_outfit_motion.PARTIAL
+    return result
 
 
 def _timeline(path, store=None, reused=None):
@@ -951,6 +980,15 @@ def _document(value):
     return data
 
 
+def _media_reference(value, *, extension=None):
+    if not isinstance(value, str) or not value.startswith(_MEDIA_URL):
+        raise ValueError("An MV preview references an invalid media address.")
+    name = value[len(_MEDIA_URL):]
+    if not _MEDIA_NAME.fullmatch(name) or extension is not None and not name.endswith("." + extension):
+        raise ValueError("An MV preview references an invalid media address.")
+    return name
+
+
 def _references(project):
     names = set()
     for objects, fields in (([project.get("stage") or {}], ("glb", "effectsGlb")),
@@ -960,9 +998,13 @@ def _references(project):
         for item in objects:
             for field in fields:
                 if value := item.get(field):
-                    if not isinstance(value, str) or not value.startswith(_MEDIA_URL) or not _MEDIA_NAME.fullmatch(value[len(_MEDIA_URL):]):
-                        raise ValueError("An MV preview references an invalid media address.")
-                    names.add(value[len(_MEDIA_URL):])
+                    names.add(_media_reference(value))
+    for performer in project["performers"]:
+        source = performer.get("motionSource")
+        if source is not None:
+            if not isinstance(source, dict):
+                raise ValueError("An MV preview references an invalid media address.")
+            names.add(_media_reference(source.get("glb"), extension="glb"))
     if len(names) > MAX_MEDIA:
         raise ValueError("The MV project references too many preview assets.")
     return sorted(names)
