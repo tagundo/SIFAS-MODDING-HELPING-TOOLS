@@ -421,12 +421,18 @@
                 <label><input id="viewer-accessory-enabled" type="checkbox" disabled><span data-i18n="Correct accessory clipping">Correct accessory clipping</span></label>
                 <p class="viewer-control-note" data-i18n="Moves overlapping ornaments with the resized body while keeping their shape. Uses the original model for every preview and save.">Moves overlapping ornaments with the resized body while keeping their shape. Uses the original model for every preview and save.</p>
                 <p id="viewer-accessory-status" class="viewer-render-note" role="status" aria-live="polite" data-i18n="Open a model to check accessories.">Open a model to check accessories.</p>
-                <p id="viewer-accessory-targets" class="viewer-control-note" hidden></p>
                 <button id="viewer-accessory-retry" type="button" data-i18n="Check accessories again" hidden disabled>Check accessories again</button>
-                <label class="viewer-accessory-selection" hidden><span data-i18n="Correction target">Correction target</span><select id="viewer-accessory-scope" disabled></select></label>
+                <div id="viewer-accessory-targets" hidden>
+                  <div class="viewer-accessory-target-heading">
+                    <span id="viewer-accessory-target-label" data-i18n="Accessory anchors">Accessory anchors</span>
+                    <span data-i18n="Correction strength">Correction strength</span>
+                  </div>
+                  <ul id="viewer-accessory-target-list" aria-labelledby="viewer-accessory-target-label"></ul>
+                  <button id="viewer-accessory-clear-selection" type="button" data-i18n="Clear selection" hidden>Clear selection</button>
+                </div>
                 <details class="viewer-scale-details">
                   <summary data-i18n="Advanced correction settings">Advanced correction settings</summary>
-                  <label hidden><input id="viewer-accessory-individual" type="checkbox" disabled><span data-i18n="Correct this accessory">Correct this accessory</span></label>
+                  <label hidden><input id="viewer-accessory-individual" type="checkbox" disabled><span id="viewer-accessory-individual-label">Correct this accessory</span></label>
                   <label><span data-i18n="Correction strength">Correction strength</span><input id="viewer-accessory-strength" type="number" min="0" max="3" step="0.05" value="1" inputmode="decimal" disabled></label>
                   <label><span data-i18n="Minimum overlap (0–1)">Minimum overlap (0–1)</span><input id="viewer-accessory-overlap" type="number" min="0" max="1" step="0.01" value="0.15" inputmode="decimal" disabled></label>
                   <label><input id="viewer-accessory-close-gaps" type="checkbox" disabled><span data-i18n="Also close gaps after shrinking">Also close gaps after shrinking</span></label>

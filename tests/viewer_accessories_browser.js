@@ -238,14 +238,25 @@ print(json.dumps(result))
         await (await show(page, 'viewer-accessory-enabled')).check();
         await ready();
         const defaultA = await bonePosition(page, anchorA), defaultB = await bonePosition(page, anchorB);
-        const scope = await show(page, 'viewer-accessory-scope');
-        await scope.selectOption(String(anchorA));
-        await (await show(page, 'viewer-accessory-strength')).fill('2');
+        const selectAnchor = id => page.locator('#viewer-accessory-target-list [data-anchor-selection="' + id + '"]');
+        const anchorStrength = id => page.locator('#viewer-accessory-target-list [data-anchor-strength="' + id + '"]');
+        await selectAnchor(anchorA).check();
+        await selectAnchor(anchorB).check();
+        await (await show(page, 'viewer-accessory-strength')).fill('1.5');
+        await ready();
+        const grouped = await page.evaluate(() => ModelViewer.getAuthoringState().accessoryUnclip);
+        assert.equal(grouped.strength, 1, 'A bulk strength edit leaves the common defaults alone');
+        assert.deepStrictEqual(grouped.overrides.map(row => row.strength), [1.5, 1.5]);
+        await anchorStrength(anchorB).fill('1');
+        await anchorStrength(anchorA).fill('2');
         await ready();
         const movedA = await bonePosition(page, anchorA);
         assert.notDeepEqual(movedA, defaultA);
-        near(await bonePosition(page, anchorB), defaultB, 'Selecting A leaves B at the global default');
-        await scope.selectOption(String(anchorB));
+        near(await bonePosition(page, anchorB), defaultB, 'An inline change to A leaves B at its own strength');
+        assert.equal(await page.locator('#viewer-accessory-strength').inputValue(), '', 'The bulk field shows mixed strengths');
+        assert.equal(await anchorStrength(anchorA).inputValue(), '2');
+        assert.equal(await anchorStrength(anchorB).inputValue(), '1');
+        await selectAnchor(anchorA).uncheck();
         assert.equal(await page.locator('#viewer-accessory-strength').inputValue(), '1');
         await (await show(page, 'viewer-accessory-individual')).uncheck();
         await ready();
@@ -254,8 +265,11 @@ print(json.dumps(result))
         await (await show(page, 'viewer-accessory-defaults')).click();
         await ready();
         near(await bonePosition(page, anchorB), defaultB, 'Reset restores the inherited settings');
-        await page.locator('#viewer-accessory-individual').uncheck();
-        desired.accessoryUnclip.overrides = [{ node: anchorA, strength: 2 }, { node: anchorB, enabled: false }]
+        await anchorStrength(anchorB).fill('0.65');
+        await ready();
+        assert.notDeepEqual(await bonePosition(page, anchorB), defaultB, 'B can preview a different custom strength');
+        near(await bonePosition(page, anchorA), movedA, 'Editing B leaves A at its own strength');
+        desired.accessoryUnclip.overrides = [{ node: anchorA, strength: 2 }, { node: anchorB, strength: .65 }]
           .sort((a, b) => a.node - b.node);
       } else await page.evaluate(desired => ModelViewer.restoreAuthoringState(desired), desired);
       await ready();

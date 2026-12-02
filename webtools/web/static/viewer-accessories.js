@@ -6,12 +6,16 @@
     var enabled = node("viewer-accessory-enabled"), strength = node("viewer-accessory-strength");
     var overlap = node("viewer-accessory-overlap"), gaps = node("viewer-accessory-close-gaps");
     var message = node("viewer-accessory-status"), retry = node("viewer-accessory-retry");
-    var targets = node("viewer-accessory-targets"), scope = node("viewer-accessory-scope");
+    var targets = node("viewer-accessory-targets"), targetList = node("viewer-accessory-target-list");
+    var clearSelection = node("viewer-accessory-clear-selection"), targetLabel = node("viewer-accessory-target-label");
     var individual = node("viewer-accessory-individual"), defaults = node("viewer-accessory-defaults");
-    if (!enabled || !strength || !overlap || !gaps || !message || !retry || !scope || !individual || !defaults) return null;
+    var individualLabel = node("viewer-accessory-individual-label");
+    if (!enabled || !strength || !overlap || !gaps || !message || !retry || !targets || !targetList || !clearSelection || !targetLabel || !individual || !defaults || !individualLabel) return null;
     var disposed = false, refreshing = false, timer = null, flight = null, wanted = null;
     var currentRig = null, lastKey = "", lastResult = null, failedKey = "", error = "", draftError = "";
-    var phase = "idle", count = 0, lastNotification = "", events = [], accessories = [], scopeKey = "", resetInputs = false;
+    var phase = "idle", count = 0, lastNotification = "", events = [], accessories = [], targetKey = "", resetInputs = false;
+    var selectedAnchors = new Set(), targetControls = new Map(), invalidNumbers = new Set();
+    var numberError = "Enter a correction strength from 0 to 3 and an overlap from 0 to 1.";
     var translate = options.translate;
     function translatedMessage(value) {
       var prefix = "The accessory skin cannot be analyzed safely: ";
@@ -34,62 +38,77 @@
       message.classList.toggle("error", phase === "error");
       retry.hidden = phase !== "error";
       retry.disabled = !wanted || !!flight;
-      if (targets) { targets.hidden = true; targets.textContent = ""; }
     }
     function resultDisplay() {
-      if (count) {
-        display("Corrected accessory anchors", ": " + count);
-        if (targets && wanted) {
-          var metadata = (options.context() || {}).editing || {};
-          var names = lastResult.corrections.map(function (correction) {
-            var target = (metadata.nodes || []).filter(function (entry) { return entry.node === correction.node; })[0];
-            return target ? target.name : String(correction.node);
-          });
-          targets.textContent = translate("Affected anchors") + ": " + names.slice(0, 8).join(", ") + (names.length > 8 ? "…" : "");
-          targets.hidden = false;
-        }
-      }
+      if (count) display("Corrected accessory anchors", ": " + count);
       else {
         var status = lastResult && lastResult.summary && lastResult.summary.status;
         display(status === "no_scaling" ? "No resized saved body regions were found." :
           "No overlapping accessories need correction for these settings.");
       }
     }
-    function overrideFor(config) {
-      var id = scope.value;
-      return id && (config.overrides || []).find(function (row) { return String(row.node) === id; });
+    function overridesOf(config) {
+      return new Map((config && config.overrides || []).map(function (row) { return [row.node, row]; }));
+    }
+    function syncTargets(config, locked, metadata, overrides) {
+      var available = new Set(accessories.concat(Array.from(overrides.keys())));
+      var entries = (metadata.nodes || []).filter(function (row) { return available.has(row.node); });
+      var names = new Map(), key = JSON.stringify(entries.map(function (row) { return [row.node, row.name]; }));
+      if (targetKey !== key) {
+        entries.forEach(function (row) { names.set(row.name, (names.get(row.name) || 0) + 1); });
+        var content = document.createDocumentFragment();
+        clearDraft(); targetControls.clear();
+        entries.forEach(function (entry) {
+          var id = entry.node, name = names.get(entry.name) > 1 ? entry.name + " (" + id + ")" : entry.name;
+          var row = document.createElement("li"), label = document.createElement("label");
+          var choose = document.createElement("input"), value = document.createElement("input");
+          choose.type = "checkbox"; choose.dataset.anchorSelection = id;
+          label.append(choose, document.createTextNode(name));
+          value.type = "number"; value.min = "0"; value.max = "3"; value.step = ".05"; value.inputMode = "decimal";
+          value.dataset.anchorStrength = id;
+          row.append(label, value); content.append(row);
+          targetControls.set(id, { choose: choose, strength: value, name: name });
+        });
+        targetList.textContent = ""; targetList.append(content); targetKey = key;
+        selectedAnchors.forEach(function (id) { if (!targetControls.has(id)) selectedAnchors.delete(id); });
+      }
+      targets.hidden = !config || !entries.length;
+      targetLabel.textContent = translate("Accessory anchors");
+      clearSelection.hidden = !selectedAnchors.size;
+      clearSelection.disabled = locked;
+      targetControls.forEach(function (row, id) {
+        var values = Object.assign({}, config, overrides.get(id));
+        row.choose.checked = selectedAnchors.has(id); row.choose.disabled = locked || !config;
+        row.strength.disabled = locked || !config;
+        row.strength.setAttribute("aria-label", translate("Correction strength") + ": " + row.name);
+        syncNumber(row.strength, values.strength);
+      });
+    }
+    function syncNumber(input, value) {
+      input.placeholder = value === undefined ? translate("Mixed values") : "";
+      if (resetInputs || document.activeElement !== input && !invalidNumbers.has(input)) input.value = value === undefined ? "" : String(value);
     }
     function syncControls(config, locked, metadata) {
-      var overrides = config && config.overrides || [];
-      var available = new Set(accessories.concat(overrides.map(function (row) { return row.node; })));
-      var entries = (metadata.nodes || []).filter(function (row) { return available.has(row.node); });
-      var names = new Map();
-      entries.forEach(function (row) { names.set(row.name, (names.get(row.name) || 0) + 1); });
-      var rows = [["", translate("All accessories (defaults)")]].concat(entries.map(function (row) {
-        return [String(row.node), names.get(row.name) > 1 ? row.name + " (" + row.node + ")" : row.name];
-      }));
-      var key = JSON.stringify(rows);
-      if (scopeKey !== key) {
-        var previous = scope.value;
-        scope.replaceChildren(...rows.map(function (row) { return new Option(row[1], row[0]); }));
-        scope.value = rows.some(function (row) { return row[0] === previous; }) ? previous : "";
-        scopeKey = key;
-      }
-      var selected = !!config && !!scope.value;
-      var current = selected && overrideFor(config);
-      var effective = Object.assign({}, config, current);
-      scope.closest("label").hidden = !config || rows.length === 1;
-      scope.disabled = locked || !config;
+      var overrides = overridesOf(config);
+      syncTargets(config, locked, metadata, overrides);
+      var ids = Array.from(selectedAnchors), selected = !!config && !!ids.length;
+      var values = selected ? ids.map(function (id) { return Object.assign({}, config, overrides.get(id)); }) : config ? [config] : [];
+      var enabledCount = values.filter(function (row) { return row.enabled !== false; }).length;
       individual.closest("label").hidden = !selected;
       individual.disabled = locked || !selected;
-      individual.checked = effective.enabled !== false;
+      individual.checked = !!values.length && enabledCount === values.length;
+      individual.indeterminate = enabledCount > 0 && enabledCount < values.length;
+      individualLabel.textContent = translate(ids.length > 1 ? "Correct selected accessories" : "Correct this accessory");
       defaults.hidden = !selected;
-      defaults.disabled = locked || !current;
-      [strength, overlap, gaps].forEach(function (input) { input.disabled = locked || !config || !individual.checked; });
+      defaults.disabled = locked || !ids.some(function (id) { return overrides.has(id); });
+      [strength, overlap, gaps].forEach(function (input) { input.disabled = locked || !config; });
       if (config) {
-        if (resetInputs || document.activeElement !== strength) strength.value = String(effective.strength);
-        if (resetInputs || document.activeElement !== overlap) overlap.value = String(effective.overlap);
-        gaps.checked = effective.closeGaps;
+        function common(field) { return values.every(function (row) { return row[field] === values[0][field]; }) ? values[0][field] : undefined; }
+        syncNumber(strength, common("strength"));
+        syncNumber(overlap, common("overlap"));
+        var closeGaps = common("closeGaps");
+        gaps.indeterminate = closeGaps === undefined;
+        gaps.checked = closeGaps === true;
       }
       resetInputs = false;
     }
@@ -144,7 +163,7 @@
         if (currentRig !== rig) {
           currentRig = rig || null; wanted = null; lastKey = ""; lastResult = null;
           failedKey = ""; error = ""; clearDraft(); count = 0; stopTimer();
-          accessories = []; scope.value = "";
+          accessories = []; selectedAnchors.clear();
         }
         var config = rig && rig.getAccessoryUnclip && rig.getAccessoryUnclip();
         var ready = !!(context.current && !context.reviewingSaved && metadata.available && metadata.token &&
@@ -194,40 +213,43 @@
     function clearDraft() {
       draftError = "";
       resetInputs = true;
-      [strength, overlap].forEach(function (input) { input.setCustomValidity(""); input.removeAttribute("aria-invalid"); });
+      invalidNumbers.forEach(function (input) { input.setCustomValidity(""); input.removeAttribute("aria-invalid"); });
+      invalidNumbers.clear();
     }
-    function writeOverride(config, fields) {
-      var id = Number(scope.value);
-      var rows = (config.overrides || []).filter(function (row) { return row.node !== id; });
-      if (Object.keys(fields).length) rows.push(Object.assign({ node: id }, fields));
-      currentRig.setAccessoryUnclip(Object.assign({}, config, { overrides: rows }));
+    function writeOverrides(config, ids, update) {
+      var overrides = overridesOf(config);
+      ids.forEach(function (id) {
+        var row = Object.assign({}, overrides.get(id));
+        delete row.node;
+        var fields = update(row);
+        if (Object.keys(fields).length) overrides.set(id, Object.assign({ node: id }, fields));
+        else overrides.delete(id);
+      });
+      currentRig.setAccessoryUnclip(Object.assign({}, config, { overrides: Array.from(overrides.values()) }));
     }
     function readInputs(event) {
-      var config = { strength: Number(strength.value), overlap: Number(overlap.value), closeGaps: gaps.checked };
-      draftError = "";
-      [[strength, config.strength, 3], [overlap, config.overlap, 1]].forEach(function (entry) {
-        var invalid = !entry[0].value.trim() || !isFinite(entry[1]) || entry[1] < 0 || entry[1] > entry[2];
-        var text = invalid ? "Enter a correction strength from 0 to 3 and an overlap from 0 to 1." : "";
-        entry[0].setCustomValidity(translate(text));
-        if (invalid) { entry[0].setAttribute("aria-invalid", "true"); draftError = text; }
-        else entry[0].removeAttribute("aria-invalid");
-      });
+      var input = event.target, anchor = input.dataset.anchorStrength;
       var saved = currentRig && currentRig.getAccessoryUnclip();
-      if (!draftError && saved) {
-        if (scope.value) {
-          var row = Object.assign({}, overrideFor(saved));
-          delete row.node;
-          var field = event.target === strength ? "strength" : event.target === overlap ? "overlap" : "closeGaps";
-          row[field] = config[field];
-          writeOverride(saved, row);
-        } else currentRig.setAccessoryUnclip(Object.assign({}, saved, config));
+      if (!saved || input.disabled || (input !== strength && input !== overlap && input !== gaps && anchor === undefined)) return;
+      var field = input === gaps ? "closeGaps" : input === overlap ? "overlap" : "strength";
+      var value = input === gaps ? input.checked : Number(input.value);
+      if (input !== gaps) {
+        var invalid = !input.value.trim() || !isFinite(value) || value < 0 || value > Number(input.max);
+        input.setCustomValidity(invalid ? translate(numberError) : "");
+        if (invalid) { invalidNumbers.add(input); input.setAttribute("aria-invalid", "true"); }
+        else { invalidNumbers.delete(input); input.removeAttribute("aria-invalid"); }
+        draftError = invalidNumbers.size ? numberError : "";
+        if (invalid) { refresh(); return; }
       }
+      var ids = anchor === undefined ? Array.from(selectedAnchors) : [Number(anchor)];
+      if (ids.length) writeOverrides(saved, ids, function (row) { row[field] = value; return row; });
+      else currentRig.setAccessoryUnclip(Object.assign({}, saved, { [field]: value }));
       refresh();
     }
     listen(enabled, "change", function () {
       if (!currentRig || enabled.disabled) return;
       clearDraft();
-      scope.value = "";
+      selectedAnchors.clear();
       if (enabled.checked) {
         node("viewer-accessory-card").open = true;
         strength.value = "1"; overlap.value = "0.15"; gaps.checked = false;
@@ -237,24 +259,32 @@
     });
     [strength, overlap].forEach(function (input) { listen(input, "input", readInputs); });
     listen(gaps, "change", readInputs);
-    listen(scope, "change", function () {
-      if (scope.value) strength.closest("details").open = true;
+    listen(targetList, "input", readInputs);
+    listen(targetList, "change", function (event) {
+      var input = event.target;
+      if (input.dataset.anchorSelection === undefined || input.disabled) return;
+      var id = Number(input.dataset.anchorSelection);
+      if (input.checked) { selectedAnchors.add(id); strength.closest("details").open = true; }
+      else selectedAnchors.delete(id);
       clearDraft(); refresh();
     });
+    listen(clearSelection, "click", function () { selectedAnchors.clear(); clearDraft(); refresh(); });
     listen(individual, "change", function () {
       var config = currentRig && currentRig.getAccessoryUnclip();
-      if (!config || !scope.value || individual.disabled) return;
+      if (!config || !selectedAnchors.size || individual.disabled) return;
       clearDraft();
-      var row = Object.assign({}, overrideFor(config));
-      delete row.node;
-      if (individual.checked) delete row.enabled;
-      else row.enabled = false;
-      writeOverride(config, row); refresh();
+      var enable = individual.checked;
+      writeOverrides(config, selectedAnchors, function (row) {
+        if (enable) delete row.enabled;
+        else row.enabled = false;
+        return row;
+      });
+      refresh();
     });
     listen(defaults, "click", function () {
       var config = currentRig && currentRig.getAccessoryUnclip();
-      if (!config || !scope.value || defaults.disabled) return;
-      clearDraft(); writeOverride(config, {}); refresh();
+      if (!config || !selectedAnchors.size || defaults.disabled) return;
+      clearDraft(); writeOverrides(config, selectedAnchors, function () { return {}; }); refresh();
     });
     listen(retry, "click", function () { failedKey = ""; error = ""; wanted = null; refresh(); });
     refresh();
