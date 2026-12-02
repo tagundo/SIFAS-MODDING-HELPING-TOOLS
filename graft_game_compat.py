@@ -549,14 +549,14 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
     from graft_texture_atlas import AtlasCompatibilityError, MaterialSource, bake_game_atlas
     from graft_atlas_geometry import flatten_material_groups
     from costume_part_transplant import _make_object, _rand_pids
-    from graft_uv_reuse import split_uv_islands
+    from graft_uv_reuse import UV_PLACEMENTS, UV_RELOCATION_DIVISORS, split_uv_islands
 
     if any(type(value) is not bool for value in
            (reuse_empty_uv, relocate_empty_uv, upscale_textures_for_uv_reuse)):
         raise ValueError("UV reuse options must be true or false.")
     if uv_placement is not None and (not isinstance(uv_placement, str) or
-                                     uv_placement not in ("same_position", "move_to_empty", "atlas")):
-        raise ValueError("Choose same_position, move_to_empty or atlas for UV placement.")
+                                     uv_placement not in UV_PLACEMENTS):
+        raise ValueError("Choose original UV positions, empty UV areas, or a new texture atlas.")
     if uv_placement is None and relocate_empty_uv and not reuse_empty_uv:
         raise ValueError("Enable empty UV reuse before relocating donor UVs.")
     objects = _index(environment)
@@ -623,7 +623,7 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
 
     source_count = len(sources)
     fallback_diagnostics = []
-    relocating = uv_placement == "move_to_empty" or (uv_placement is None and reuse_empty_uv and relocate_empty_uv)
+    relocating = uv_placement in UV_RELOCATION_DIVISORS or (uv_placement is None and reuse_empty_uv and relocate_empty_uv)
     if relocating:
         # Each connected UV island finds its own free texels; one shared box
         # for the whole selection needs far more empty space than its pixels.

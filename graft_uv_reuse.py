@@ -20,6 +20,8 @@ from graft_texture_atlas import (
 )
 
 RELOCATION_BYTE_BUDGET = 1 << 30
+UV_RELOCATION_DIVISORS = {"move_to_empty": 1, "move_to_empty_half": 2, "move_to_empty_quarter": 4}
+UV_PLACEMENTS = ("same_position", *UV_RELOCATION_DIVISORS, "atlas")
 
 
 class _CoverageLimit(ValueError):
@@ -938,8 +940,7 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
     """
     if type(upscale_textures_for_uv_reuse) is not bool:
         raise ValueError("Texture enlargement for UV reuse must be true or false.")
-    if uv_placement is not None and (type(uv_placement) is not str or uv_placement not in
-                                    ("same_position", "move_to_empty", "atlas")):
+    if uv_placement is not None and (type(uv_placement) is not str or uv_placement not in UV_PLACEMENTS):
         raise ValueError("Choose original UV positions, empty UV areas, or a new texture atlas.")
     sources = list(sources)
     reasons = []
@@ -953,10 +954,11 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
         return None
     if uv_placement == "same_position":
         relocate_empty_uv, upscale_textures_for_uv_reuse = False, True
-    elif uv_placement == "move_to_empty":
+    elif uv_placement in UV_RELOCATION_DIVISORS:
         from graft_uv_upscale import ReceiverMapsLocked, prepare_upscaled_sources, finish_upscaled_reuse
         moving_sources, messages, target_views = sources, [], {}
         moving_options = options
+        donor_divisor = UV_RELOCATION_DIVISORS[uv_placement]
         valid_limits = all(type(value) is int and value > 0 for value in
                            (max_pixels, max_total_bytes, max_raster_tests))
         if not valid_limits:
@@ -967,14 +969,17 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
                 if original_group_count == 1 and 2 <= len(sources) <= 64:
                     enlarged = prepare_upscaled_sources(sources, image_decoder=image_decoder,
                         max_pixels=max_pixels, max_total_bytes=max_total_bytes, preserve_main=True,
-                        fixed_receiver=keep_receiver_textures)
+                        fixed_receiver=keep_receiver_textures, donor_divisor=donor_divisor)
                 if enlarged is not None:
                     moving_sources, messages, reserved_bytes, target_views = enlarged
                     moving_options = dict(options, max_total_bytes=max_total_bytes - reserved_bytes)
                 result = _prepare_relocated_uv(moving_sources, mesh_tree, original_group_count,
                                                 diagnostics=reasons, **moving_options)
                 if result is not None:
-                    messages.insert(0, "Main texture resolutions retained; each selected UV group and its UV-driven maps moved into unused areas.")
+                    if donor_divisor == 1:
+                        messages.insert(0, "Main texture resolutions retained; each selected UV group and its UV-driven maps moved into unused areas.")
+                    else:
+                        messages.insert(0, f"Donor Main scaled to 1/{donor_divisor} per side before moving UV groups; receiver Main resolution retained.")
                     return finish_upscaled_reuse(result, messages, target_views)
             except ReceiverMapsLocked:
                 raise

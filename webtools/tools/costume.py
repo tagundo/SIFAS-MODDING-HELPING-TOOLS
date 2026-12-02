@@ -177,10 +177,12 @@ def _face_companions(value):
 
 
 def run_costume_part_transplant(job, params):
+    from graft_uv_reuse import UV_PLACEMENTS
+
     uv_placement = params.get("uv_placement")
     if "uv_placement" in params and (not isinstance(uv_placement, str) or
-                                     uv_placement not in ("same_position", "move_to_empty", "atlas")):
-        raise ValueError("Choose same_position, move_to_empty or atlas for UV placement.")
+                                     uv_placement not in UV_PLACEMENTS):
+        raise ValueError("Choose original UV positions, empty UV areas, or a new texture atlas.")
     reuse_empty_uv = params.get("reuse_empty_uv", True)
     relocate_empty_uv = params.get("relocate_empty_uv", False)
     upscale_textures_for_uv_reuse = params.get("upscale_textures_for_uv_reuse", True)

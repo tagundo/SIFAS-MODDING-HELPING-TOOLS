@@ -1,5 +1,7 @@
 """Independent pixel, authored-LOD and saved-Unity tests for optional UV-map resizing."""
 from copy import deepcopy
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -10,6 +12,8 @@ import UnityPy
 import costume_part_transplant as cpt
 from graft_game_compat import bake_renderer_for_game
 from graft_uv_reuse import prepare_uv_reuse
+from transplant_bundle_io import finish_working_bundle, write_working_bundle
+from webtools.core.model_viewer import _preflight_bundle
 from test_graft_game_compat import fixture, raw_objects
 from test_graft_texture_atlas import image, levels, source, texture_asset
 from test_graft_uv_reuse import mesh, RECEIVER, DONOR, linear_sample
@@ -488,6 +492,23 @@ class ExplicitUVPlacementPixelTests(unittest.TestCase):
 
 
 class ExplicitUVPlacementUnitySaveTests(unittest.TestCase):
+    def test_shrinking_the_donor_makes_an_oversized_island_fit(self):
+        target = source('receiver', [image((32, 32), 'red')], rim=[image((16, 16), 'white')])
+        donor = source('donor', [image((64, 64), 'blue')], rim=[image((32, 32), 'black')])
+        geometry = mesh([RECEIVER, ((.15, .15), (.8, .15), (.15, .8))])
+        original = signature([target, donor])
+        self.assertIsNone(prepare_uv_reuse([target, donor], geometry, 1, uv_placement='move_to_empty'))
+        for strategy, scale in [('move_to_empty_half', 1.), ('move_to_empty_quarter', .5)]:
+            with self.subTest(strategy=strategy):
+                baked = prepare_uv_reuse([target, donor], geometry, 1, uv_placement=strategy)
+                self.assertIsNotNone(baked)
+                self.assertEqual(baked.transforms[1].scale, (scale, scale))
+                self.assertEqual(baked.textures['_MainTex'].width, 32)
+                self.assertEqual(baked.textures['_RimlightTex'].width, 16)
+                np.testing.assert_array_equal(levels(baked.textures['_MainTex'])[0][-7, 3], (255, 0, 0, 255))
+                self.assertTrue((levels(baked.textures['_MainTex'])[0][:, :, 2] == 255).any())
+                self.assertEqual(signature([target, donor]), original)
+
     def test_move_to_empty_saves_4096_body_and_preserves_donor_texel_density(self):
         target, renderer, mesh_object, material = native_fixture(4096, 2048, (10, 20, 30, 255), (7, 27, 47, 255))
         donor, _, _, donor_material = native_fixture(2048, 1024, (180, 150, 120, 255), (190, 13, 83, 255))
@@ -497,7 +518,13 @@ class ExplicitUVPlacementUnitySaveTests(unittest.TestCase):
             additional_sources=[(donor, donor_material.path_id)], uv_placement='move_to_empty')
         self.assertEqual(stats['texture_mode'], 'relocate_empty_uv')
 
-        saved = UnityPy.load(target.file.save(packer='lz4'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'relocated.unity'
+            flags = write_working_bundle(target.file, path)
+            finish_working_bundle(path, flags)
+            bundle = path.read_bytes()
+        self.assertGreater(_preflight_bundle(bundle), 64 * 1024 * 1024)
+        saved = UnityPy.load(bundle)
         objects = {obj.path_id: obj for obj in saved.objects}
         saved_mesh = objects[mesh_object.path_id].read_typetree()
         count, channels, strides, starts, _ = cpt.stream_layout(saved_mesh)
@@ -521,6 +548,8 @@ class ExplicitUVPlacementUnitySaveTests(unittest.TestCase):
         for strategy, expected_mode, main_size, rim_size, donor_scale in (
                 ('same_position', 'reuse_empty_uv', (64, 64), (16, 16), (1., 1.)),
                 ('move_to_empty', 'relocate_empty_uv', (64, 64), (32, 32), (.5, .5)),
+                ('move_to_empty_half', 'relocate_empty_uv', (64, 64), (16, 16), (.25, .25)),
+                ('move_to_empty_quarter', 'relocate_empty_uv', (64, 64), (16, 16), (.125, .125)),
                 ('atlas', 'atlas', None, None, None)):
             with self.subTest(strategy=strategy):
                 target, renderer, mesh_object, material = native_fixture(64, 16, (10, 20, 30, 255), (7, 27, 47, 255))
@@ -528,7 +557,7 @@ class ExplicitUVPlacementUnitySaveTests(unittest.TestCase):
                 donor_before = raw_objects(donor)
                 old_texture_bytes = {obj.path_id: obj.get_raw_data() for obj in target.objects if obj.type.name == 'Texture2D'}
                 material_before = material.read_typetree()
-                tree, uv = two_native_groups(mesh_object, donor=RECEIVER if strategy == 'move_to_empty' else DONOR)
+                tree, uv = two_native_groups(mesh_object, donor=RECEIVER if strategy.startswith('move_to_empty') else DONOR)
                 stats = bake_renderer_for_game(target, renderer, mesh_object, mesh_tree=tree,
                     additional_sources=[(donor, donor_material.path_id)], uv_placement=strategy)
                 self.assertEqual(stats['texture_mode'], expected_mode)

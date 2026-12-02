@@ -103,6 +103,11 @@ def _uv_placement_field(default):
              "help": "Keep main-texture resolution, match auxiliary-map ratios, and move each selected UV island "
                      "with its textures into unused space. If no space fits, use a new atlas. Head meshes are "
                      "never combined into an atlas. No padding is added."},
+            *({"value": value, "label": label,
+               "help": "Reduce the donor UV textures before moving each island. The receiving textures keep "
+                       "their original sizes. If the islands still do not fit, use an atlas where supported."}
+              for value, label in (("move_to_empty_half", "Move into empty UV areas (donor 50%)"),
+                                   ("move_to_empty_quarter", "Move into empty UV areas (donor 25%)"))),
             {"value": "atlas", "label": "Build a new texture atlas",
              "help": "Combine textures into a new atlas and remap UVs. Not available for head meshes. "
                      "No padding is added."},

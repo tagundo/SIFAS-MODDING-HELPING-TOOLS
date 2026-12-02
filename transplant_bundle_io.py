@@ -1,12 +1,14 @@
 """Keep expensive bundle compression out of intermediate transplant passes.
 
 The geometry/physics helpers intentionally reopen their completed predecessor.
-Their temporary representation can be uncompressed; the published bundle keeps
-the wearer's original UnityFS data and block-info compression flags.
+Their temporary representation can be uncompressed. Published UnityFS
+bundles keep the original compression when it can use bounded data blocks.
 """
 import os
 from pathlib import Path
 import tempfile
+
+MAX_UNCHUNKED_BYTES = 64 * 1024 * 1024
 
 
 def original_packer(bundle):
@@ -24,12 +26,17 @@ def write_working_bundle(bundle, path):
 
 
 def finish_working_bundle(path, flags):
-    if flags is None or flags == (64, 64):
+    if flags is None:
+        return
+    path = Path(path)
+    # UnityPy writes uncompressed and LZMA data as one block. A large edited
+    # texture could make that block unreadable in the bounded model preview.
+    needs_chunks = (flags[1] & 0x3F) in (0, 1) and path.stat().st_size > MAX_UNCHUNKED_BYTES
+    if flags == (64, 64) and not needs_chunks:
         return
     import UnityPy
-    path = Path(path)
     environment = UnityPy.load(str(path))
-    encoded = environment.file.save(packer=flags)
+    encoded = environment.file.save(packer="lz4" if needs_chunks else flags)
     # Final compression cannot leave a truncated output if encoding/writing fails.
     descriptor, temporary = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
     try:

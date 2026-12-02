@@ -62,12 +62,12 @@ async function start() {
     page.setDefaultTimeout(45000); await page.goto(server.url);
     await page.waitForFunction(() => window.ModelViewer && typeof openModelViewer === 'function');
     report.uvOptionsForm = { defaultPlacement: 'same_position', locales: [] };
-    const placementChoices = ['same_position', 'move_to_empty', 'atlas'];
+    const placementChoices = ['same_position', 'move_to_empty', 'move_to_empty_half', 'move_to_empty_quarter', 'atlas'];
     const oldUVFields = ['reuse_empty_uv', 'relocate_empty_uv', 'upscale_textures_for_uv_reuse'];
-    for (const [language, fieldLabel, labels, noPadding] of [
-      ['ko', '텍스처·UV 배치 방식', ['원래 UV 위치 재사용', '빈 UV 영역으로 이동', '새 아틀라스로 합치기'], '패딩은 추가하지 않습니다.'],
-      ['ja', 'テクスチャ・UVの配置方法', ['元のUV位置を再利用', '空きUV領域へ移動', '新しいテクスチャアトラスを作成'], 'パディングは追加しません。'],
-      ['en', 'Texture and UV placement', ['Reuse original UV positions', 'Move into empty UV areas', 'Build a new texture atlas'], 'No padding is added.']
+    for (const [language, fieldLabel, labels, noPadding, keepReceiver] of [
+      ['ko', '텍스처·UV 배치 방식', ['원래 UV 위치 재사용', '빈 UV 영역으로 이동', '빈 UV 영역으로 이동 (도너 50%)', '빈 UV 영역으로 이동 (도너 25%)', '새 아틀라스로 합치기'], '패딩은 추가하지 않습니다.', '크기는 유지합니다'],
+      ['ja', 'テクスチャ・UVの配置方法', ['元のUV位置を再利用', '空きUV領域へ移動', '空きUV領域へ移動（移植元50%）', '空きUV領域へ移動（移植元25%）', '新しいテクスチャアトラスを作成'], 'パディングは追加しません。', 'サイズは維持します'],
+      ['en', 'Texture and UV placement', ['Reuse original UV positions', 'Move into empty UV areas', 'Move into empty UV areas (donor 50%)', 'Move into empty UV areas (donor 25%)', 'Build a new texture atlas'], 'No padding is added.', 'keep their original sizes']
     ]) {
       await page.evaluate(async language => { await changeLang(language); selectTool('costume_part_transplant'); }, language);
       const form = page.locator('#tool-form'), placement = form.locator('#f_uv_placement');
@@ -83,9 +83,9 @@ async function start() {
         assert.equal(params.uv_placement, choice);
         for (const name of oldUVFields) assert.equal(Object.hasOwn(params, name), false, 'New form sends only the chosen UV method');
         hints[choice] = await placement.locator('xpath=..').locator('.help').innerText();
-        assert(hints[choice].includes(noPadding), 'Each method explains that no padding is added');
+        assert(hints[choice].includes(choice.endsWith('_half') || choice.endsWith('_quarter') ? keepReceiver : noPadding));
       }
-      assert.equal(new Set(Object.values(hints)).size, 3, 'The help changes for all three UV methods');
+      assert.equal(new Set(Object.values(hints)).size, 4, 'The two donor sizes share help and the other methods describe their distinct behavior');
       await placement.selectOption('same_position');
       report.uvOptionsForm.locales.push({ language, fieldLabel, choices: labels, hints, defaultPlacement: 'same_position', legacyCheckboxesAbsent: true, valuesCollected: true });
       await page.evaluate(() => selectTool('lower_body_swap'));
@@ -106,6 +106,7 @@ async function start() {
       { id: 'viewer-lower-transplant', value: 'lower', button: 'Replace lower body' }
     ]) {
       let previewSelectedTriangles = 0, selectedPart = '';
+      let chosenPlacement;
       await page.evaluate(source => openModelViewer([source]), source);
       await page.waitForFunction(() => ModelViewer.getState().loaded && !ModelViewer.getState().loading && ModelViewer.getEditingMetadata().available);
       await page.evaluate(() => {
@@ -179,6 +180,9 @@ async function start() {
         const moveHint = await hint.innerText();
         assert(moveHint.includes('Keep main-texture resolution, match auxiliary-map ratios'));
         assert(moveHint.includes('If no space fits, use a new atlas.'));
+        chosenPlacement = realModels ? 'move_to_empty' : 'move_to_empty_half';
+        await placement.selectOption(chosenPlacement);
+        if (!realModels) assert((await hint.innerText()).includes('receiving textures keep their original sizes'));
         assert.equal(new Set([sameHint, atlasHint, moveHint]).size, 3);
         for (const text of [sameHint, atlasHint, moveHint]) assert(text.includes('No padding is added.'));
         if (!realModels) await panel.locator('#viewer-part-transplant-part').selectOption('BreastSize');
@@ -230,12 +234,14 @@ async function start() {
         assert.equal(await placement.isDisabled(), false);
         await placement.selectOption('same_position');
         assert((await panel.locator('#viewer-lower-transplant-uv-placement-help').innerText()).includes('keep the original UV positions.'));
+        chosenPlacement = realModels ? 'same_position' : 'move_to_empty_quarter';
+        await placement.selectOption(chosenPlacement);
         assert.equal(await panel.locator('#' + operation.id + '-high').inputValue(), '.92', 'The default upper cut is .92');
         await panel.locator('#' + operation.id + '-low').fill(realModels ? '.38' : '.5');
         if (realModels) await panel.locator('.viewer-transplant-cuts select').nth(1).selectOption('lower_belly');
         const cuts = await page.evaluate(() => ModelViewer.getState().transplants.donors.find(entry => entry.operation === 'lower'));
         assert.equal(cuts.cutLow, realModels ? .38 : .5); assert.equal(cuts.cutHigh, .92);
-        assert.equal(cuts.uvPlacement, 'same_position');
+        assert.equal(cuts.uvPlacement, chosenPlacement);
         assert(cuts.selectedTriangles > 0, 'Exact highlighted donor selection must be nonempty');
         previewSelectedTriangles = cuts.selectedTriangles;
         await panel.scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(evidence, 'lower-cut-preview.png') });
@@ -271,12 +277,12 @@ async function start() {
       }
       if (operation.value === 'part') {
         assert.equal(requests.at(-1).partRoot, selectedPart); assert.equal(requests.at(-1).partSelectionMode, 'bones'); assert(requests.at(-1).partRoots.includes(selectedPart));
-        assert.equal(requests.at(-1).uvPlacement, 'move_to_empty', 'The chosen move method reaches the actual graft request');
+        assert.equal(requests.at(-1).uvPlacement, chosenPlacement, 'The chosen move method reaches the actual graft request');
         for (const name of ['reuseEmptyUV', 'relocateEmptyUV', 'upscaleTexturesForUVReuse']) assert.equal(Object.hasOwn(requests.at(-1), name), false, 'The new request carries one UV method');
       }
       if (operation.value === 'lower') {
         assert.equal(requests.at(-1).cutLow, realModels ? .38 : .5); assert.equal(requests.at(-1).cutHigh, .92);
-        assert.equal(requests.at(-1).uvPlacement, 'same_position', 'Lower-body placement reaches the actual graft request');
+        assert.equal(requests.at(-1).uvPlacement, chosenPlacement, 'Lower-body placement reaches the actual graft request');
         assert((await panel.locator('.viewer-transplant-log').innerText()).includes('one game-compatible submesh'));
         const selected = (await panel.locator('.viewer-transplant-log').innerText()).match(/donor take: (\d+) tris/);
         assert(selected); assert.equal(Number(selected[1]), previewSelectedTriangles, 'Preview and written donor triangle counts match');

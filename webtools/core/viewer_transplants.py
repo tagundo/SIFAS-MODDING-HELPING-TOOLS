@@ -392,13 +392,15 @@ def _preserve_face_companions(context, saved, models, body, body_platform, *, pr
 
 
 def validate_request(params):
+    from graft_uv_reuse import UV_PLACEMENTS
+
     required = {
             "token", "state", "donor", "variant", "operation", "partRoot", "cutLow", "cutHigh", "region"}
     if not isinstance(params, dict) or not required <= set(params) or set(params) - required - OPTIONAL_FIELDS:
         raise ValueError("Unsupported costume transplant request.")
     if "uvPlacement" in params and (not isinstance(params["uvPlacement"], str) or
-                                     params["uvPlacement"] not in ("same_position", "move_to_empty", "atlas")):
-        raise ValueError("Choose same_position, move_to_empty or atlas for UV placement.")
+                                     params["uvPlacement"] not in UV_PLACEMENTS):
+        raise ValueError("Choose a supported UV placement strategy.")
     source_bound = bool(set(params) & PART_SELECTION_FIELDS)
     params = {"matchSkin": False, "skinOnly": True, "excludeAccessories": True, "reuseEmptyUV": True, "relocateEmptyUV": False, "upscaleTexturesForUVReuse": True, "uvPlacement": None,
               "selectionScope": "skin", "donorRenderer": "", "targetRenderer": "",

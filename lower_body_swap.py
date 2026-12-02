@@ -733,9 +733,11 @@ def graft_one(target_path, donor_path, out_path, cut_low=-INF, cut_high=INF,
     Source textures and remapped UVs share the original game Body material and
     one submesh. The legacy atlas/cap mode can additionally snap its
     lower cut to a coincident vertex ring when ``weld`` is enabled."""
+    from graft_uv_reuse import UV_PLACEMENTS
+
     if uv_placement is not None and (not isinstance(uv_placement, str) or
-                                     uv_placement not in ("same_position", "move_to_empty", "atlas")):
-        raise ValueError("Choose same_position, move_to_empty or atlas for UV placement.")
+                                     uv_placement not in UV_PLACEMENTS):
+        raise ValueError("Choose a supported UV placement strategy.")
     game_materials = preserve_materials and not any((open_cap_lift, open_cap_edge, open_cap_edge_front,
                                                      open_cap_edge_back, open_cap_edge_left, open_cap_edge_right))
     if not game_materials and uv_placement not in (None, "atlas"):

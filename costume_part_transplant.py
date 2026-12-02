@@ -2115,6 +2115,8 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     `face_companions` lists the wearer's separate facial bundles, or is a
     callable returning that list. They are only read, and only for a head-mesh
     target, which needs their eye/mouth UVs to keep those texels."""
+    from graft_uv_reuse import UV_PLACEMENTS
+
     def log(*a):
         if log_callback is not None:
             log_callback(" ".join(map(str, a)))
@@ -2124,8 +2126,8 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
            (reuse_empty_uv, relocate_empty_uv, upscale_textures_for_uv_reuse)):
         raise ValueError("Empty UV options must be true or false.")
     if uv_placement is not None and (not isinstance(uv_placement, str) or
-                                     uv_placement not in ("same_position", "move_to_empty", "atlas")):
-        raise ValueError("Choose same_position, move_to_empty or atlas for UV placement.")
+                                     uv_placement not in UV_PLACEMENTS):
+        raise ValueError("Choose a supported UV placement strategy.")
     UP = _require_unitypy()
     donor = UP.load(donor_path)
     target = UP.load(target_path)
@@ -2843,7 +2845,8 @@ def build_parser():
                     help="atlas: game-compatible combined body (default); other modes are standalone Unity exports")
     pt.add_argument("--patch-texture", action="store_true",
                     help="copy the part's UV region onto the target body atlas (needs Pillow)")
-    pt.add_argument("--uv-placement", choices=("same_position", "move_to_empty", "atlas"),
+    from graft_uv_reuse import UV_PLACEMENTS
+    pt.add_argument("--uv-placement", choices=UV_PLACEMENTS,
                     help="UV strategy: retain original positions, move into empty space, or build an atlas; overrides legacy UV flags")
     pt.add_argument("--reuse-empty-uv", action="store_true", default=True,
                     help="reuse unoccupied wearer UV positions before building a larger atlas (default on)")
