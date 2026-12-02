@@ -63,7 +63,10 @@
     if (!stage) return;
     var canvas = stage.querySelector('canvas'), inspector = workspace.querySelector('.uv-edit-inspector'), settings = workspace.querySelector('[data-uv-settings]'), handle = workspace.querySelector('.uv-canvas-resizer');
     if (!canvas || !inspector || !settings || !handle) return;
-    var preference = 'elichika.uv-view-height.v1.' + record.node.id, height = 0, scheduled = 0, drag = null, shortLayout = false, moved = [], rail = null, menuPlacers = [];
+    var preference = 'elichika.uv-view-height.v1.' + record.node.id, height = 0, scheduled = 0, drag = null, shortLayout = false, moved = [], rail = null;
+    var selectionMenu = workspace.querySelector('.uv-selection-menu');
+    var menuTrigger = selectionMenu && selectionMenu.querySelector('summary'), menuDialog = selectionMenu && selectionMenu.querySelector('dialog');
+    var menuPopover = menuDialog && typeof menuDialog.showPopover === 'function';
     try { height = +localStorage.getItem(preference) || 0; } catch (_) {}
     if (!Number.isFinite(height) || height < 180 || height > 4096) height = 0;
     var heading = document.createElement('div'), caption = document.createElement('strong'), close = document.createElement('button');
@@ -74,6 +77,7 @@
     function restorePositions() { moved.forEach(function (item) { if (item.marker.parentNode) item.marker.replaceWith(item.node); }); moved = []; if (rail) rail.remove(); rail = null; stage.parentElement.classList.remove('uv-short-columns'); }
     function compactLayout(value) {
       if (shortLayout === value) return;
+      closeMenu(false);
       if (shortLayout) restorePositions();
       shortLayout = value; workspace.classList.toggle('uv-short-workspace', value);
       if (!value) return;
@@ -92,7 +96,7 @@
     }
     function fit() {
       scheduled = 0;
-      if (!stage.isConnected || !stage.getClientRects().length) return;
+      if (!stage.isConnected || !stage.getClientRects().length) { closeMenu(false); return; }
       compactLayout(active === record && viewport().height < 500 ? viewport().width >= 600 ? 'columns' : 'stack' : false);
       if (active === record) {
         // <details> groups its body in an anonymous box on older WebViews;
@@ -116,7 +120,7 @@
       if (canvas.style.height !== side + 'px') canvas.style.height = side + 'px';
       var values = { 'aria-valuemin': '180', 'aria-valuemax': String(maximum()), 'aria-valuenow': String(Math.round(stage.clientHeight)) };
       Object.keys(values).forEach(function (key) { if (handle.getAttribute(key) !== values[key]) handle.setAttribute(key, values[key]); });
-      menuPlacers.forEach(function (place) { place(); });
+      placeMenu();
     }
     function schedule() { if (!scheduled) scheduled = global.requestAnimationFrame(fit); }
     function setHeight(value) {
@@ -141,25 +145,66 @@
     }
     listen(settings, 'click', function (event) { event.preventDefault(); toggle(inspector.hidden); });
     listen(close, 'click', function () { toggle(false); });
-    workspace.querySelectorAll('.uv-selection-menu').forEach(function (menu) {
-      var content = menu.querySelector('div');
-      function placeMenu() {
-        if (!menu.open) return;
-        var rect = menu.querySelector('summary').getBoundingClientRect(), bounds = content.getBoundingClientRect(), view = viewport();
-        var fixed = global.getComputedStyle(content).position === 'fixed';
-        var left = Math.max(view.x + 8, Math.min(fixed ? rect.left : rect.right - bounds.width, view.x + view.width - bounds.width - 8));
-        var top = Math.max(view.y + 8, Math.min(rect.bottom + 4, view.y + view.height - bounds.height - 8));
-        // Ordinary toolbars use an absolute popup relative to their summary;
-        // the short-screen rail uses fixed positioning to escape its scroller.
-        var positions = { left: (fixed ? left : left - rect.left) + 'px', top: (fixed ? top : top - rect.top) + 'px', right: 'auto' };
-        Object.keys(positions).forEach(function (key) { if (content.style[key] !== positions[key]) content.style[key] = positions[key]; });
+    function menuOpen() { return !!(menuDialog && (menuPopover ? menuDialog.matches(':popover-open') : menuDialog.open)); }
+    function closeMenu(restoreFocus) {
+      if (!selectionMenu || !selectionMenu.open && !menuOpen()) return false;
+      if (menuOpen()) {
+        if (menuPopover) menuDialog.hidePopover();
+        else menuDialog.close();
       }
-      menuPlacers.push(placeMenu);
-      listen(menu, 'click', function (event) { if (event.target.closest('button')) menu.open = false; });
-      listen(workspace, 'pointerdown', function (event) { if (menu.open && !menu.contains(event.target)) menu.open = false; });
-      listen(menu, 'keydown', function (event) { if (event.key === 'Escape' && menu.open) { event.preventDefault(); event.stopPropagation(); menu.open = false; menu.querySelector('summary').focus(); } });
-      listen(menu, 'toggle', placeMenu); listen(global, 'scroll', placeMenu, true); listen(global, 'resize', placeMenu);
-    });
+      selectionMenu.open = false;
+      if (restoreFocus) menuTrigger.focus({ preventScroll: true });
+      return true;
+    }
+    function placeMenu() {
+      if (!menuOpen()) return;
+      var rect = menuTrigger.getBoundingClientRect(), view = viewport(), margin = 8;
+      menuDialog.style.setProperty('--uv-menu-width', Math.max(1, view.width - 2 * margin) + 'px');
+      menuDialog.style.setProperty('--uv-menu-height', Math.max(1, view.height - 2 * margin) + 'px');
+      var bounds = menuDialog.getBoundingClientRect(), right = view.x + view.width - margin, bottom = view.y + view.height - margin;
+      var left = shortLayout === 'columns' ? rect.left : rect.right - bounds.width;
+      var top = rect.bottom + 4;
+      if (top + bounds.height > bottom && rect.top - bounds.height - 4 >= view.y + margin) top = rect.top - bounds.height - 4;
+      menuDialog.style.left = Math.max(view.x + margin, Math.min(left, right - bounds.width)) + 'px';
+      menuDialog.style.top = Math.max(view.y + margin, Math.min(top, bottom - bounds.height)) + 'px';
+    }
+    if (menuDialog) {
+      // The browser's top layer escapes both the inspector's overflow clip
+      // and the model viewport's stacking context.
+      menuTrigger.id = record.node.id + '-selection-menu-label';
+      menuDialog.setAttribute('aria-labelledby', menuTrigger.id);
+      menuTrigger.setAttribute('aria-haspopup', 'dialog');
+      if (menuPopover) {
+        menuDialog.setAttribute('popover', 'manual');
+        listen(document, 'pointerdown', function (event) {
+          if (menuOpen() && !selectionMenu.contains(event.target)) closeMenu(true);
+        }, true);
+        listen(selectionMenu, 'keydown', function (event) {
+          if (event.key === 'Escape' && closeMenu(true)) { event.preventDefault(); event.stopPropagation(); }
+        });
+      }
+      listen(selectionMenu, 'toggle', function () {
+        if (!selectionMenu.open || !menuTrigger.getClientRects().length) { closeMenu(false); return; }
+        if (!menuOpen()) {
+          if (menuPopover) menuDialog.showPopover();
+          else menuDialog.showModal();
+        }
+        placeMenu();
+      });
+      listen(menuDialog, 'cancel', function (event) { event.preventDefault(); closeMenu(true); });
+      listen(menuDialog, 'click', function (event) {
+        if (event.target.closest('button')) closeMenu(true);
+        else if (event.target === menuDialog) {
+          var bounds = menuDialog.getBoundingClientRect();
+          if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeMenu(true);
+        }
+      });
+      listen(global, 'scroll', placeMenu, true); listen(global, 'resize', placeMenu);
+      if (global.visualViewport) {
+        listen(global.visualViewport, 'resize', placeMenu); listen(global.visualViewport, 'scroll', placeMenu);
+      }
+      record.removers.push(function () { closeMenu(false); });
+    }
     workspace.querySelectorAll('.uv-edit-viewbar > button').forEach(function (button, index) { if (index < 3) { button.classList.add(['uv-zoom-out-button', 'uv-zoom-in-button', 'uv-fit-button'][index]); button.title = button.textContent; } });
     listen(handle, 'pointerdown', function (event) { if (event.button !== 0 || active === record) return; event.preventDefault(); drag = { id: event.pointerId, y: event.clientY, height: stage.clientHeight }; handle.setPointerCapture(event.pointerId); });
     listen(handle, 'pointermove', function (event) { if (!drag || event.pointerId !== drag.id) return; event.preventDefault(); setHeight(drag.height + event.clientY - drag.y); });
@@ -174,7 +219,7 @@
     listen(global, 'resize', schedule); listen(record.node, 'toggle', schedule); listen(canvas, 'texturepanechange', schedule);
     record.removers.push(function () { if (scheduled) global.cancelAnimationFrame(scheduled); });
     record.removers.push(restorePositions);
-    record.workspace = { layout: schedule, language: language, inspectorOpen: function () { return !inspector.hidden; }, closeInspector: function () { toggle(false); } }; language(); schedule();
+    record.workspace = { layout: schedule, language: language, menuOpen: menuOpen, closeMenu: closeMenu, inspectorOpen: function () { return !inspector.hidden; }, closeInspector: function () { toggle(false); } }; language(); schedule();
   }
   function viewport() {
     var v = global.visualViewport;
@@ -235,6 +280,7 @@
     if (!active) return;
     options = options || {};
     var record = active; active = null; cancelPointers(record);
+    if (record.workspace) record.workspace.closeMenu(false);
     restoreCursors(record); lower(record); record.node.classList.remove("texture-pane-expanded");
     ["left", "top", "width", "height"].forEach(function (name) { record.node.style.removeProperty("--texture-pane-" + name); });
     document.body.style.overflow = record.bodyOverflow;
@@ -328,15 +374,18 @@
     });
   }
   function scheduleRefresh() { if (!pending) pending = global.requestAnimationFrame(function () { pending = 0; refresh(); }); }
+  function updateLanguage() {
+    records.forEach(function (record) { updateButton(record); if (record.workspace) record.workspace.language(); });
+  }
   function keydown(event) {
     if (active && event.key === "Escape") {
       event.preventDefault(); event.stopImmediatePropagation();
-      var menu = active.node.querySelector('.uv-selection-menu[open]');
-      if (menu) { menu.open = false; menu.querySelector('summary').focus(); }
-      else if (active.workspace && active.workspace.inspectorOpen()) active.workspace.closeInspector();
+      if (active.workspace && active.workspace.closeMenu(true)) return;
+      if (active.workspace && active.workspace.inspectorOpen()) active.workspace.closeInspector();
       else collapse();
     }
     else if (active && event.key === "Tab") {
+      if (active.workspace && active.workspace.menuOpen()) return;
       var targets = Array.from(active.node.querySelectorAll("button,input,select,textarea,a[href],summary,[tabindex]"))
         .filter(function (target) { return !target.disabled && target.tabIndex >= 0 && target.getClientRects().length; });
       if (!targets.length) return;
@@ -356,7 +405,7 @@
       if (changes.some(function (change) { return change.type === "childList" || active && (change.target === active.node || change.target.contains(active.node)); })) scheduleRefresh();
     });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "open"] });
-    languageObserver = new MutationObserver(function () { records.forEach(function (record) { updateButton(record); if (record.workspace) record.workspace.language(); }); });
+    languageObserver = new MutationObserver(updateLanguage);
     languageObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
     refresh();
   }
@@ -368,7 +417,7 @@
     if (global.visualViewport) { global.visualViewport.removeEventListener("resize", resize); global.visualViewport.removeEventListener("scroll", resize); }
     Array.from(records.values()).forEach(remove); if (backdrop) backdrop.remove(); backdrop = null;
   }
-  global.TexturePanelExpand = { init: init, refresh: refresh, expand: expand, collapse: collapse, dispose: dispose,
+  global.TexturePanelExpand = { init: init, refresh: refresh, expand: expand, collapse: collapse, dispose: dispose, updateLanguage: updateLanguage,
     getState: function () { return { expanded: active && active.node.id || "", topLayer: !!(active && active.topLayer), registered: Array.from(records.keys()).map(function (node) { return node.id; }) }; } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true }); else init();
 })(typeof window !== "undefined" ? window : globalThis);

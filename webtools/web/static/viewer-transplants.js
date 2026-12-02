@@ -910,7 +910,7 @@
       [['paint', 'Brush'], ['erase', 'Erase'], ['connected', 'Linked'], ['pan', 'Pan']].forEach(function (row) { quickButton(tools, row[0], row[1], false); });
       move(entry.selectionUndo, tools); move(entry.selectionRedo, tools); entry.selectionUndo.classList.add('uv-undo-button'); entry.selectionRedo.classList.add('uv-redo-button');
       var settings = element('button', { type: 'button', text: 'Tool settings', className: 'uv-icon-button uv-settings-button', 'data-uv-settings': '', 'aria-expanded': 'false' }); tools.appendChild(settings);
-      var menu = element('details', { className: 'uv-selection-menu' }, [element('summary', { text: 'Selection' })]), items = element('div', {}); menu.appendChild(items); items.appendChild(entry.selectionClear); tools.appendChild(menu);
+      var menu = element('details', { className: 'uv-selection-menu' }, [element('summary', { text: 'Selection' })]), items = element('dialog', {}); menu.appendChild(items); items.appendChild(entry.selectionClear); tools.appendChild(menu);
       tools.insertBefore(entry.brushRadius.parentElement, entry.selectionUndo); tools.appendChild(settings);
       [['Zoom out', -1], ['Zoom in', 1]].forEach(function (row) { var button = element('button', { type: 'button', text: row[0] }); view.appendChild(button); zoomButtons.push(button); button.addEventListener('click', function () { entry.textureZoom.value = String(Math.max(1, Math.min(16, Number(entry.textureZoom.value) * Math.pow(Math.SQRT2, row[1])))); entry.textureZoom.dispatchEvent(new Event('input', { bubbles: true })); }); });
       move(entry.textureFit, view); move(entry.textureZoomText, view); move(entry.selectionStatus, view); move(entry.textureStatus, main);

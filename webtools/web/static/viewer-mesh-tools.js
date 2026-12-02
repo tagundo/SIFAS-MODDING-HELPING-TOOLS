@@ -5,6 +5,7 @@
     'Mesh deleter': ['메시 삭제 도구', 'メッシュ削除'], 'Mesh modify': ['메시 수정 도구', 'メッシュ編集'],
     'Load meshes': ['메시 목록 불러오기', 'メッシュ一覧を読み込む'], 'Mesh': ['메시', 'メッシュ'], 'Material / submesh': ['머티리얼 / 서브메시', 'マテリアル / サブメッシュ'],
     'Choose a mesh': ['메시 선택', 'メッシュを選択'], 'Brush radius': ['브러시 반경', 'ブラシ半径'],
+    '{count} meshes': ['메시 {count}개', 'メッシュ{count}件'],
     'Paint': ['칠하기', '塗る'], 'Erase': ['지우기', '消す'], 'Undo': ['실행 취소', '元に戻す'],
     'Redo': ['다시 실행', 'やり直す'], 'Clear selection': ['선택 해제', '選択解除'],
     'Invert selection': ['선택 반전', '選択を反転'], 'Select all': ['모두 선택', 'すべて選択'],
@@ -60,10 +61,17 @@
     'The mesh recipe is invalid.': ['메시 편집 설정이 올바르지 않습니다.', 'メッシュ編集レシピが無効です。'],
     'The mesh recipe exceeds the undo history limit.': ['메시 편집 설정이 실행 취소 기록의 크기 제한을 넘습니다.', 'メッシュ編集レシピが元に戻す履歴の上限を超えています。'],
     'Wait for mesh editing to finish before restoring a recipe.': ['메시 작업이 끝난 뒤 편집 설정을 불러오세요.', 'メッシュの処理が完了してからレシピを復元してください。'],
-    'The model changed while restoring mesh edits.': ['메시 편집을 복원하는 동안 모델이 바뀌었습니다.', 'メッシュ編集の復元中にモデルが変更されました。']
+    'The model changed while restoring mesh edits.': ['메시 편집을 복원하는 동안 모델이 바뀌었습니다.', 'メッシュ編集の復元中にモデルが変更されました。'],
+    'This mesh exceeds the UV editor vertex limit or has no inline vertices.': ['이 메시의 정점 수가 UV 편집 한도를 초과했거나 자체 정점 데이터가 없습니다.', 'UV編集の頂点数上限を超えているか、メッシュ内に頂点データがありません。'],
+    'This shared mesh has inconsistent skin bindings.': ['이 공유 메시의 스킨 바인딩이 서로 다릅니다.', 'この共有メッシュのスキンバインディングが一致しません。'],
+    'This mesh has unsupported vertex positions.': ['이 메시의 정점 위치 형식은 지원되지 않습니다.', 'このメッシュの頂点位置形式には対応していません。'],
+    'Open the original face file explicitly with the model to edit its geometry or skin weights.': ['얼굴의 형상이나 스킨 웨이트를 편집하려면 얼굴 원본 파일을 모델과 함께 여세요.', '顔の形状やスキンウェイトを編集するには、元の顔ファイルをモデルと一緒に開いてください。'],
+    'Paint or change at least one vertex before saving.': ['저장하기 전에 칠하거나 정점을 하나 이상 변경하세요.', '保存する前に塗るか、頂点を1つ以上変更してください。'],
+    'An original model changed after opening. Reopen it before saving.': ['열어 둔 원본 모델 파일이 바뀌었습니다. 다시 연 뒤 저장하세요.', '開いた後に元のモデルが変わりました。開き直してから保存してください。'],
+    'This ZIP contains alternative model copies. Open an individual Unity bundle to edit mesh vertices or weights.': ['이 ZIP에는 모델의 여러 버전이 있습니다. 정점이나 웨이트를 편집하려면 개별 Unity 번들을 여세요.', 'このZIPには複数のモデル版が含まれています。頂点やウェイトを編集するには個別のUnityバンドルを開いてください。'],
+    'Mesh correspondence between platform or Rina variants is not verified. Open an individual Unity bundle before mesh editing.': ['플랫폼 또는 리나 버전 간 메시 대응을 확인할 수 없습니다. 개별 Unity 번들을 열어 메시를 편집하세요.', 'プラットフォームまたは璃奈の別バージョン間でメッシュの対応を確認できません。個別のUnityバンドルを開いて編集してください。']
   };
-  function language() { try { return localStorage.getItem('sifas_lang') || document.documentElement.lang || 'en'; } catch (_) { return document.documentElement.lang || 'en'; } }
-  function translated(key, external) { var text = external ? external(key) : key, lang = language().slice(0, 2); return text !== key ? text : WORDS[key] && (lang === 'ko' || lang === 'ja') ? WORDS[key][lang === 'ko' ? 0 : 1] : key; }
+  function translated(key, external) { var text = external ? external(key) : key, lang = (document.documentElement.lang || 'en').slice(0, 2); return text !== key ? text : WORDS[key] && (lang === 'ko' || lang === 'ja') ? WORDS[key][lang === 'ko' ? 0 : 1] : key; }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
   function normalize(values, locks, old) {
     var merged = {}, fixed = {}, slots = 4, fixedTotal = 0;
@@ -313,12 +321,13 @@
     options = options || {};
     var holder = document.getElementById('viewer-control-panel'); if (!holder) return null;
     var token = null, records = [], cache = {}, panels = [], disposed = false, busy = false, request = 0, lastSaved = null, editRevision = 0;
-    var listeners = [], labels = [], titles = [], history = [], future = [], historyBytes = 0, activePanel = null, runtimeEngine = null, runtimeGesture = null, savedToken = null, savedFingerprint = null, uvCursor = null;
+    var listeners = [], labels = [], titles = [], accessibleLabels = [], history = [], future = [], historyBytes = 0, activePanel = null, runtimeEngine = null, runtimeGesture = null, savedToken = null, savedFingerprint = null, uvCursor = null;
     function t(key) { return translated(key, options.translate); }
     function interactive() { return !options.isInteractive || options.isInteractive(); }
     function el(tag, parent, key) { var e = document.createElement(tag); if (key) { e.textContent = t(key); labels.push([e, key]); } if (parent) parent.appendChild(e); return e; }
     // Tooltips follow a language switch like labels: a key, or a function for composed text.
     function titled(e, text) { e.title = typeof text === 'function' ? text() : t(text); titles.push([e, text]); return e; }
+    function ariaLabel(e, key) { e.setAttribute('aria-label', t(key)); accessibleLabels.push([e, key]); }
     function on(e, type, handler) { e.addEventListener(type, handler); listeners.push(function () { e.removeEventListener(type, handler); }); }
     function button(parent, key, handler) { var b = el('button', parent, key); b.type = 'button'; on(b, 'click', handler); return b; }
     function select(parent, key, values) { var label = el('label', parent), span = el('span', label, key), s = el('select', label); span.style.display = 'block'; (values || []).forEach(function (entry) { var o = el('option', s, entry[1]); o.value = entry[0]; }); return s; }
@@ -331,7 +340,7 @@
     style.textContent += '.viewer-mesh-tools .uv-short-workspace .uv-edit-toolbar>.mesh-reset{width:auto;min-width:0;flex:0 1 auto;font-size:12px;white-space:normal}#viewer-mesh-deleter .uv-short-rail .uv-edit-toolbar{grid-template-columns:repeat(4,minmax(0,1fr))}.viewer-mesh-tools .uv-short-rail .uv-edit-toolbar>.mesh-reset{grid-column:1/-1;width:100%}';
     async function api(route, payload) {
       var response = await fetch('/api/viewer/mesh/' + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      var result = await response.json(); if (!response.ok || result.error) throw new Error(result.error || t('Mesh editing failed.')); return result;
+      var result = await response.json(); if (!response.ok || result.error) throw new Error(result.error || 'Mesh editing failed.'); return result;
     }
     function key(mesh) { return JSON.stringify({ source: mesh.source, file: mesh.file, id: mesh.id }); }
     function current(panel) { return cache[panel.mesh.value] || null; }
@@ -389,19 +398,26 @@
     function restore(value) { var state = JSON.parse(value); Object.keys(cache).forEach(function (k) { var row = state[k] || { deleted: [], marked: [], selected: [], positions: {}, weights: {} }, m = cache[k]; if (!samePositions(m, m.positions, row.positions)) positionsChanged(m); m.deleted = new Set(row.deleted); m.marked = new Set(row.marked || []); m.selected = selectionSet(row.selected); m.positions = row.positions; m.weights = row.weights; m.weightRevision = (m.weightRevision || 0) + 1; geometryChanged(m); }); panels.forEach(function (p) { p.positionDraft = false; }); changed(); }
     function undo() { if (busy || runtimeGesture || !interactive() || !history.length) return; future.push(JSON.stringify(snapshot())); var value = history.pop(); historyBytes -= value.length; restore(value); }
     function redo() { if (busy || runtimeGesture || !interactive() || !future.length) return; var value = JSON.stringify(snapshot()); history.push(value); historyBytes += value.length; restore(future.pop()); }
-    function status(panel, text, error) { panel.status.textContent = text; panel.status.classList.toggle('mesh-error', !!error); }
+    function renderStatus(panel) {
+      var text = t(panel.statusKey);
+      panel.status.textContent = panel.statusCount === undefined ? text : text.replace('{count}', panel.statusCount);
+    }
+    function status(panel, key, error, count) {
+      panel.statusKey = key; panel.statusCount = count; renderStatus(panel);
+      panel.status.classList.toggle('mesh-error', !!error);
+    }
     function changed() { editRevision++; Object.keys(cache).forEach(function (id) { var m = cache[id]; m.positionCount = Object.keys(m.positions).length; m.weightCount = Object.keys(m.weights).length; }); redraw(); if (options.onChange) options.onChange(); }
     function fillMeshes() {
-      panels.forEach(function (p) { var previous = p.mesh.value; p.mesh.textContent = ''; var empty = el('option', p.mesh, 'Choose a mesh'); empty.value = ''; records.forEach(function (r) { var o = el('option', p.mesh); o.value = key(r.mesh); var source = options.sourceLabel && r.mesh && typeof r.mesh.source === 'number' ? options.sourceLabel(r.mesh.source) : ''; o.textContent = r.name + ' · ' + (source || r.sourceName) + ' (' + r.vertices + ')'; o.disabled = !r.available; o.title = [r.reason || '', r.sourceName || ''].filter(Boolean).join('\n'); }); if (Array.from(p.mesh.options).some(function (o) { return o.value === previous; })) p.mesh.value = previous; });
+      panels.forEach(function (p) { var previous = p.mesh.value; p.mesh.textContent = ''; var empty = el('option', p.mesh); empty.textContent = t('Choose a mesh'); empty.value = ''; records.forEach(function (r) { var o = el('option', p.mesh); o.value = key(r.mesh); var source = options.sourceLabel && r.mesh && typeof r.mesh.source === 'number' ? options.sourceLabel(r.mesh.source) : ''; o.textContent = r.name + ' · ' + (source || r.sourceName) + ' (' + r.vertices + ')'; o.disabled = !r.available; o.title = [r.reason ? t(r.reason) : '', r.sourceName || ''].filter(Boolean).join('\n'); }); if (Array.from(p.mesh.options).some(function (o) { return o.value === previous; })) p.mesh.value = previous; });
     }
     async function inspectMeshes(panel) {
       refresh(); if (!token || busy || !interactive()) return;
-      var ticket = ++request; busy = true; status(panel, t('Loading…')); redraw(); if (options.onChange) options.onChange();
+      var ticket = ++request; busy = true; status(panel, 'Loading…'); redraw(); if (options.onChange) options.onChange();
       try {
         var response = await api('inspect', { token: token }); if (disposed || ticket !== request) return;
         records = response.meshes || [];
         fillMeshes();
-        status(panel, records.length + ' ' + t('Mesh'));
+        status(panel, '{count} meshes', false, records.length);
       } catch (error) { if (ticket === request) status(panel, error.message, true); }
       finally { if (ticket === request) { busy = false; redraw(); if (options.onChange) options.onChange(); } }
     }
@@ -422,11 +438,11 @@
     async function chooseMesh(panel) {
       var id = panel.mesh.value; if (!id || busy || !interactive()) { redraw(); return; }
       activePanel = panel; if (cache[id]) { fillBones(panel); fillSubmeshes(panel); redraw(); return; }
-      var ticket = ++request; busy = true; status(panel, t('Loading…')); redraw(); if (options.onChange) options.onChange();
+      var ticket = ++request; busy = true; status(panel, 'Loading…'); redraw(); if (options.onChange) options.onChange();
       try {
         var data = await api('data', { token: token, mesh: JSON.parse(id) }); if (disposed || ticket !== request) return;
         var m = makeMesh(data);
-        cache[id] = m; fillBones(panel); fillSubmeshes(panel); status(panel, data.uv ? t('Changes are temporary until saved. Original files are preserved.') : t('No UV coordinates are available. Select vertices by index.'));
+        cache[id] = m; fillBones(panel); fillSubmeshes(panel); status(panel, data.uv ? 'Changes are temporary until saved. Original files are preserved.' : 'No UV coordinates are available. Select vertices by index.');
       } catch (error) { if (ticket === request) status(panel, error.message, true); }
       finally { if (ticket === request) { busy = false; redraw(); if (options.onChange) options.onChange(); } }
     }
@@ -685,7 +701,7 @@
     function nudgeSelection(panel, axis, sign) {
       var m = current(panel), amount = +panel.moveStep.value;
       if (!m || !m.data.positionWritable || !m.selected.size || busy || runtimeGesture || !interactive()) return;
-      if (!panel.moveStep.value.trim() || !panel.moveStep.checkValidity() || !Number.isFinite(amount) || amount <= 0) return status(panel, t('Enter a positive move distance.'), true);
+      if (!panel.moveStep.value.trim() || !panel.moveStep.checkValidity() || !Number.isFinite(amount) || amount <= 0) return status(panel, 'Enter a positive move distance.', true);
       var updates = {}, valid = true;
       movingVertices(panel, m).forEach(function (vertex) {
         var value = (m.positions[vertex] || m.data.positions[vertex]).slice(); value[axis] += amount * sign;
@@ -742,7 +758,7 @@
         seeds = panel.modify ? m.data.triangles.reduce(function (list, face, index) { if (face.some(function (vertex) { return m.selected.has(vertex); })) list.push(index); return list; }, []) : Array.from(m.marked);
       }
       var faces = connectedFaces(graph, seeds, function (face) { return visibleFace(panel, m, face) && !m.deleted.has(face); });
-      if (!faces.length) { status(panel, t('Choose a face or vertex first.')); return; }
+      if (!faces.length) { status(panel, 'Choose a face or vertex first.'); return; }
       var values = faces;
       if (panel.modify) { var vertices = new Set(); faces.forEach(function (face) { m.data.triangles[face].forEach(function (vertex) { vertices.add(vertex); }); }); values = Array.from(vertices); }
       var set = panel.modify ? m.selected : m.marked;
@@ -824,8 +840,8 @@
       on(panel.canvas, 'keydown', function (event) { if (!valid() || event.ctrlKey || event.metaKey || event.altKey) return; var zoom = event.key === '+' || event.key === '=' ? panel.view.zoom * Math.SQRT2 : event.key === '-' ? panel.view.zoom / Math.SQRT2 : event.key === '0' ? 1 : null; if (zoom === null) return; event.preventDefault(); view(event.key === '0' ? { zoom: 1, x: 0, y: 0 } : zoomView(panel.view, zoom)); hideCursor(); });
     }
     function changePosition(panel, absolute) {
-      var m = current(panel); if (!m || !m.selected.size) return status(panel, t('Choose vertices first.'), true);
-      if (absolute && m.selected.size !== 1) return status(panel, t('Choose one vertex for an absolute position.'), true);
+      var m = current(panel); if (!m || !m.selected.size) return status(panel, 'Choose vertices first.', true);
+      if (absolute && m.selected.size !== 1) return status(panel, 'Choose one vertex for an absolute position.', true);
       var fields = absolute ? panel.xyz : panel.delta, value = fields.map(function (i) { return +i.value; });
       if (fields.some(function (i) { return !i.checkValidity() || !i.value.trim(); }) || value.some(function (v) { return !Number.isFinite(v); })) return;
       // Partners of the one absolutely placed vertex take the same value.
@@ -836,7 +852,7 @@
       var m = current(panel); if (!m || !m.data.skinWritable || !m.selected.size) return;
       var bone = +panel.bone.value, sourceBone = +panel.sourceBone.value, amount = +panel.weight.value, mode = panel.weightMode.value, locks = {};
       Array.from(panel.locks.querySelectorAll('input:checked')).forEach(function (i) { locks[i.value] = true; });
-      if (locks[bone]) return status(panel, t('Select a different unlocked bone.'), true);
+      if (locks[bone]) return status(panel, 'Select a different unlocked bone.', true);
       if (!panel.weight.checkValidity() || !Number.isFinite(amount) || !panel.weight.value.trim()) return;
       var before = clone(m.weights), updates = {};
       m.selected.forEach(function (vertex) {
@@ -852,7 +868,7 @@
     }
     async function save(panel) {
       var state = operationState(); if (!token || busy || !interactive() || !canSaveCopy()) return;
-      var ticket = ++request, selectedToken = token; busy = true; status(panel, t('Saving…')); redraw(); if (options.onChange) options.onChange();
+      var ticket = ++request, selectedToken = token; busy = true; status(panel, 'Saving…'); redraw(); if (options.onChange) options.onChange();
       try {
         var response = await api('export', { token: selectedToken, state: state, bodyState: options.getBodyState ? options.getBodyState() : null });
         if (disposed || ticket !== request) return;
@@ -869,16 +885,16 @@
       var main = el('div', workspace); main.className = 'uv-edit-main';
       var source = el('div', main); source.className = 'uv-edit-source';
       if (p.modify) {
-        p.moveTools = el('div', main); p.moveTools.className = 'mesh-transform-tools'; p.moveTools.setAttribute('role', 'group'); p.moveTools.setAttribute('aria-label', t('Move selected vertices'));
+        p.moveTools = el('div', main); p.moveTools.className = 'mesh-transform-tools'; p.moveTools.setAttribute('role', 'group'); ariaLabel(p.moveTools, 'Move selected vertices');
         var moveRow = el('div', p.moveTools); moveRow.className = 'mesh-transform-row'; p.moveModeButtons = [];
         [['pick', 'Pick'], ['drag', 'Move']].forEach(function (entry) {
-          var quick = button(moveRow, entry[1], function () { setMovementMode(p, entry[0]); }); quick.dataset.meshSceneMode = entry[0]; quick.id = p.root.id + '-quick-' + entry[0]; quick.setAttribute('aria-pressed', 'false'); quick.setAttribute('aria-label', t(entry[0] === 'pick' ? 'Pick vertices' : 'Move vertices in 3D')); p.moveModeButtons.push(quick);
+          var quick = button(moveRow, entry[1], function () { setMovementMode(p, entry[0]); }); quick.dataset.meshSceneMode = entry[0]; quick.id = p.root.id + '-quick-' + entry[0]; quick.setAttribute('aria-pressed', 'false'); ariaLabel(quick, entry[0] === 'pick' ? 'Pick vertices' : 'Move vertices in 3D'); p.moveModeButtons.push(quick);
         });
         p.moveAxis = select(moveRow, 'Move axis', [['screen', 'Screen plane'], ['x', 'X'], ['y', 'Y'], ['z', 'Z']]); p.moveAxis.id = p.root.id + '-move-axis';
-        p.moveAxis.parentElement.classList.add('mesh-transform-axis-label'); p.moveAxis.parentElement.hidden = true; p.moveAxis.setAttribute('aria-label', t('Move axis'));
+        p.moveAxis.parentElement.classList.add('mesh-transform-axis-label'); p.moveAxis.parentElement.hidden = true; ariaLabel(p.moveAxis, 'Move axis');
         on(p.moveAxis, 'change', function () { activePanel = p; if (options.onChange) options.onChange(); syncRuntime(); });
         p.moveNudges = el('div', p.moveTools); p.moveNudges.className = 'mesh-transform-row'; p.moveNudges.hidden = true;
-        p.moveStep = numeric(p.moveNudges, 'Step', .01, .000001, 1000000, 'any'); p.moveStep.id = p.root.id + '-move-step'; p.moveStep.setAttribute('aria-label', t('Move step'));
+        p.moveStep = numeric(p.moveNudges, 'Step', .01, .000001, 1000000, 'any'); p.moveStep.id = p.root.id + '-move-step'; ariaLabel(p.moveStep, 'Move step');
         on(p.moveStep, 'input', function () { syncMovementTools(p, current(p)); });
         p.moveNudgeButtons = [];
         [-1, 1].forEach(function (sign) {
@@ -889,7 +905,7 @@
         p.samePosition = togetherBox(p, p.moveTogetherRow, p.root.id + '-same-position');
         titled(p.moveTools, 'Drag an axis arrow, or use the step buttons. Axis values use the source mesh coordinates.');
       }
-      var tools = el('div', main); tools.className = 'uv-edit-toolbar'; tools.setAttribute('role', 'toolbar'); tools.setAttribute('aria-label', t('Texture interaction'));
+      var tools = el('div', main); tools.className = 'uv-edit-toolbar'; tools.setAttribute('role', 'toolbar'); ariaLabel(tools, 'Texture interaction');
       var stage = el('div', main); stage.className = 'uv-canvas-stage'; stage.appendChild(p.canvas);
       var resize = el('div', main); resize.className = 'uv-canvas-resizer'; resize.tabIndex = 0; resize.setAttribute('role', 'separator'); resize.setAttribute('aria-orientation', 'horizontal');
       var view = el('div', main); view.className = 'uv-edit-viewbar';
@@ -909,7 +925,7 @@
       });
       move(p.radius, tools); p.radius.parentElement.classList.add('uv-compact-radius');
       tools.insertBefore(p.undo, settings); tools.insertBefore(p.redo, settings); p.undo.classList.add('uv-undo-button'); p.redo.classList.add('uv-redo-button');
-      var menu = el('details', tools); menu.className = 'uv-selection-menu'; el('summary', menu, 'Selection'); var items = el('div', menu);
+      var menu = el('details', tools); menu.className = 'uv-selection-menu'; el('summary', menu, 'Selection'); var items = el('dialog', menu);
       p.actions.slice(0, 3).forEach(function (b) { items.appendChild(b); }); move(p.connected, items);
       tools.insertBefore(p.radius.parentElement, p.undo); tools.appendChild(settings);
       move(p.zoomOut, view); move(p.zoomIn, view); move(p.fitTexture, view); view.appendChild(p.zoomText); move(p.count, view);
@@ -957,7 +973,7 @@
       var zoomLabel = el('label', row); el('span', zoomLabel, 'Texture zoom'); p.zoom = el('input', zoomLabel); p.zoom.type = 'range'; p.zoom.min = 1; p.zoom.max = 16; p.zoom.step = .25; p.zoom.value = 1;
       p.zoomText = el('output', zoomLabel); p.zoomText.textContent = '100%'; on(p.zoom, 'input', function () { setView(zoomView(p.view, +p.zoom.value)); });
       el('p', box, 'Scroll or pinch to zoom. Use Move texture, Alt-drag or right-drag to pan.').className = 'viewer-render-note';
-      p.canvas = el('canvas', box); p.canvas.width = 640; p.canvas.height = 640; p.canvas.setAttribute('aria-label', t(modify ? 'Selected vertices' : 'Selected faces')); p.canvas.tabIndex = 0;
+      p.canvas = el('canvas', box); p.canvas.width = 640; p.canvas.height = 640; ariaLabel(p.canvas, modify ? 'Selected vertices' : 'Selected faces'); p.canvas.tabIndex = 0;
       on(p.canvas, 'texturepanechange', function () { if (!disposed) draw(p); });
       if (typeof ResizeObserver === 'function') {
         var textureObserver = new ResizeObserver(function () { if (!disposed && p.canvas.getBoundingClientRect().width > 0) draw(p); });
@@ -988,7 +1004,7 @@
       }
       p.reset = button(box, 'Restore mesh changes', function () { var m = current(p); if (!m) return; remember(); if (Object.keys(m.positions).length) positionsChanged(m); m.deleted.clear(); m.marked.clear(); m.selected.clear(); m.positions = {}; m.weights = {}; m.weightRevision++; geometryChanged(m); changed(); }); p.reset.className = 'mesh-reset'; p.actions.push(p.reset);
       p.save = button(box, 'Save mesh copy', function () { save(p); }); p.save.className = 'mesh-save'; el('p', box, 'Saved copies keep their version. Undo restores the live mesh; save again to create a restored copy.').className = 'viewer-render-note'; p.result = el('ul', box);
-      p.status = el('p', box, 'Open a model first.'); p.status.className = 'viewer-render-note'; p.status.setAttribute('role', 'status'); p.status.setAttribute('aria-live', 'polite');
+      p.status = el('p', box); status(p, 'Open a model first.'); p.status.className = 'viewer-render-note'; p.status.setAttribute('role', 'status'); p.status.setAttribute('aria-live', 'polite');
       var prefix = box.id;
       ['load', 'mesh', 'submesh', 'sceneMode', 'show3d', 'showVertices', 'deleteFaces', 'reset', 'canvas', 'save', 'undo', 'redo', 'count', 'status', 'vertex', 'weight', 'weightMode', 'bone', 'positionSet', 'translate', 'weightApply', 'mode', 'radius', 'seams', 'connected', 'textureMode', 'zoom', 'zoomIn', 'zoomOut', 'fitTexture'].forEach(function (name) {
         if (p[name]) p[name].id = prefix + '-' + ({ mesh: 'select', sceneMode: 'scene-mode', show3d: 'show-selection', showVertices: 'show-vertices', deleteFaces: 'delete', weight: 'weight-value', weightMode: 'weight-mode', bone: 'weight-bone', positionSet: 'position-set', weightApply: 'weight-apply', textureMode: 'texture-mode', zoomIn: 'zoom-in', zoomOut: 'zoom-out', fitTexture: 'fit-texture' }[name] || name);
@@ -1061,12 +1077,12 @@
     function refresh() {
       var next = options.getToken ? options.getToken() : null;
       if (next !== token) { token = next; request++; editRevision++; busy = false; records = []; cache = {}; history = []; future = []; historyBytes = 0; runtimeGesture = null; savedToken = null; savedFingerprint = null; if (runtimeEngine) runtimeEngine.reset();
-        panels.forEach(function (p) { p.baseKey = ''; p.view = { zoom: 1, x: 0, y: 0 }; p.mesh.textContent = ''; var o = el('option', p.mesh, 'Choose a mesh'); o.value = ''; fillBones(p); fillSubmeshes(p); status(p, t(token ? 'Changes are temporary until saved. Original files are preserved.' : 'Open a model first.')); }); }
+        panels.forEach(function (p) { p.baseKey = ''; p.view = { zoom: 1, x: 0, y: 0 }; p.mesh.textContent = ''; var o = el('option', p.mesh); o.textContent = t('Choose a mesh'); o.value = ''; fillBones(p); fillSubmeshes(p); status(p, token ? 'Changes are temporary until saved. Original files are preserved.' : 'Open a model first.'); }); }
       redraw();
     }
     build(false); build(true);
     initializeRuntime(); initializeShortcuts(); refresh();
-    return { refresh: refresh, getStatus: quickStatus, canClearSelection: canClearSelection, clearSelection: clearSelection, beforeRender: function () { if (runtimeEngine) runtimeEngine.beforeRender(); }, beforeModelDispose: function () { if (runtimeEngine) runtimeEngine.reset(); }, handleShortcut: handleShortcut, undo: undo, redo: redo, save: function () { return save(activePanel || panels[0]); }, projectVertex: function (mesh, index) { return runtimeEngine && runtimeEngine.projectVertex(mesh, index); }, updateLanguage: function () { labels.forEach(function (pair) { pair[0].textContent = t(pair[1]); }); titles.forEach(function (pair) { pair[0].title = typeof pair[1] === 'function' ? pair[1]() : t(pair[1]); }); panels.forEach(function (p) { if (p.uvColor) p.uvColor.updateLanguage(); }); fillMeshes(); redraw(); },
+    return { refresh: refresh, getStatus: quickStatus, canClearSelection: canClearSelection, clearSelection: clearSelection, beforeRender: function () { if (runtimeEngine) runtimeEngine.beforeRender(); }, beforeModelDispose: function () { if (runtimeEngine) runtimeEngine.reset(); }, handleShortcut: handleShortcut, undo: undo, redo: redo, save: function () { return save(activePanel || panels[0]); }, projectVertex: function (mesh, index) { return runtimeEngine && runtimeEngine.projectVertex(mesh, index); }, updateLanguage: function () { labels.forEach(function (pair) { pair[0].textContent = t(pair[1]); }); titles.forEach(function (pair) { pair[0].title = typeof pair[1] === 'function' ? pair[1]() : t(pair[1]); }); accessibleLabels.forEach(function (pair) { pair[0].setAttribute('aria-label', t(pair[1])); }); panels.forEach(function (p) { renderStatus(p); if (p.uvColor) p.uvColor.updateLanguage(); }); fillMeshes(); redraw(); },
       getEdits: function () { return clone(operationState()); }, getEditRevision: function () { return editRevision; }, restoreEdits: restoreEdits,
       getState: function () { var state = operationState(), summary = quickStatus(); return { token: token, busy: busy, dirty: summary.dirty, dirtyCount: summary.dirtyCount, hasUnappliedSelection: summary.hasUnappliedSelection, canSave: summary.canSave, edits: state, history: history.length, future: future.length, selectedFaces: activePanel && current(activePanel) ? Array.from(current(activePanel).marked) : [], selectedVertices: activePanel && current(activePanel) ? Array.from(current(activePanel).selected) : [], textureViews: panels.map(function (p) { return { panel: p.root.id, zoom: p.view.zoom, x: p.view.x, y: p.view.y, mode: p.textureMode.value }; }), runtime: runtimeEngine && runtimeEngine.getState(), lastSaved: lastSaved,
         samePosition: (function () { var p = panels.filter(function (panel) { return panel.modify; })[0], m = activePanel && activePanel.modify ? current(activePanel) : null, together = m ? samePosition(activePanel, m) : null;

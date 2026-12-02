@@ -2687,6 +2687,7 @@
     if (accessoryController) accessoryController.updateLanguage();
     if (outlineController) outlineController.updateLanguage();
     if (interactionController) interactionController.updateLanguage();
+    if (window.TexturePanelExpand) window.TexturePanelExpand.updateLanguage();
     syncPartVisibility();
     refreshMaterialStatus();
     refreshQualityStatus();

@@ -47,8 +47,17 @@
 .uv-selection-menu { position: relative; margin: 0; padding: 0; border: 0; }
 .uv-selection-menu > summary { min-height: 32px !important; display: flex; align-items: center; padding: 4px 7px; border: 1px solid var(--line, #d8deea); border-radius: 6px; cursor: pointer; background: var(--panel, #fff); font-size: 12px; list-style: none; white-space: nowrap; }
 .uv-selection-menu > summary::after { content: '▾'; margin-left: 5px; }
-.uv-selection-menu > div { position: absolute; right: 0; top: calc(100% + 3px); z-index: 5; display: grid; min-width: 170px; gap: 4px; padding: 6px; border: 1px solid var(--line, #d8deea); border-radius: 7px; background: var(--panel, #fff); box-shadow: 0 4px 18px #0003; }
-.uv-selection-menu:not([open]) > div { display: none; }
+.uv-selection-menu > dialog {
+  position: fixed; inset: auto; margin: 0; box-sizing: border-box;
+  width: max-content; min-width: min(170px, var(--uv-menu-width, 100vw)); max-width: var(--uv-menu-width, 100vw);
+  max-height: var(--uv-menu-height, 100vh); overflow: auto; overscroll-behavior: contain;
+  gap: 4px; padding: 6px; border: 1px solid var(--line, #d8deea); border-radius: 7px;
+  background: var(--panel, #fff); color: var(--text, #222); box-shadow: 0 4px 18px #0003;
+}
+.uv-selection-menu > dialog[open] { display: grid; }
+.uv-selection-menu > dialog:popover-open { display: grid; }
+.uv-selection-menu > dialog::backdrop { background: transparent; }
+.uv-selection-menu > dialog button { white-space: normal; }
 .uv-canvas-stage { display: grid; place-items: center; width: 100%; height: 360px; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg, #eef1f7); border-radius: 5px; }
 .viewer-mesh-tools .uv-canvas-stage canvas, .viewer-transplant-texture-panel .uv-canvas-stage canvas { max-width: none; flex: 0 0 auto; margin: 0; box-sizing: border-box; }
 .uv-canvas-resizer { height: 14px; flex: 0 0 14px; display: grid; place-items: center; cursor: ns-resize; touch-action: none; outline-offset: -1px; border-radius: 3px; background: var(--bg, #eef1f7); }
@@ -88,7 +97,6 @@
 .uv-short-rail .uv-edit-toolbar > button, .uv-short-rail .uv-edit-toolbar .uv-compact-radius, .uv-short-rail .uv-edit-toolbar .uv-compact-radius input { width: 100%; min-width: 0; }
 .uv-short-rail .uv-selection-menu > summary { font-size: 0; justify-content: center; }
 .uv-short-rail .uv-selection-menu > summary::after { content: '▧'; font-size: 19px; margin: 0; }
-.uv-short-rail .uv-selection-menu > div { position: fixed; top: var(--uv-menu-top, 60px); left: var(--uv-menu-left, 20px); right: auto; max-height: calc(100vh - 16px); overflow: auto; }
 .uv-short-rail .uv-edit-viewbar > button { width: 100%; min-width: 0; font-size: 0; }
 .uv-short-rail .uv-edit-viewbar > .texture-pane-controls, .uv-short-rail .texture-pane-expand-button { width: 100%; }
 .uv-short-rail .uv-zoom-out-button::before { content: '−'; font-size: 20px; }
