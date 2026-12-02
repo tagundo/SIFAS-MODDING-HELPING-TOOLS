@@ -200,14 +200,29 @@
     "Selection kept; tint hidden.": ["선택 유지 · 색상 확인 중", "選択保持・色を確認中"],
     "Color adjustments hide selection tint without clearing the selection.": ["색을 조절하면 선택 영역을 유지한 채 표시 색만 숨깁니다.", "色の調整時は選択範囲を保持したまま表示色だけを隠します。"],
     "Complete the number before applying color.": ["숫자 입력을 마친 뒤 색상을 적용하세요.", "数値の入力を完了してから色を適用してください。"],
-    "Relative OKLCH": ["OKLCH 상대 조절", "OKLCH相対調整"], "Target color, keep shading": ["목표색 · 명암 보존", "指定色・陰影を保持"], "Mode": ["방식", "方式"], "Target color": ["목표색", "指定色"],
+    "Adjust existing colors (OKLCH)": ["기존 색상 조절 (OKLCH)", "元の色を調整 (OKLCH)"], "Target color, keep shading": ["목표색 · 명암 보존", "指定色・陰影を保持"], "Mode": ["방식", "方式"], "Target color": ["목표색", "指定色"],
+    "Preview adjustment": ["조정 미리보기", "調整をプレビュー"], "Reset adjustments": ["조정값 초기화", "調整値をリセット"],
+    "Fine adjustments": ["미세 조정", "微調整"], "Sampling options": ["표본 설정", "サンプル設定"],
+    "Collect skin pixels of a similar color on the model or texture.": ["모델이나 텍스처에서 찍은 피부색과 비슷한 픽셀을 선택합니다.", "モデルやテクスチャで指定した肌色に近いピクセルを選択します。"],
+    "Exclude similar colors from the skin selection.": ["찍은 색과 비슷한 픽셀을 피부 선택 영역에서 뺍니다.", "指定した色に近いピクセルを肌の選択範囲から除きます。"],
+    "Select a UV island joined in the texture.": ["텍스처에서 이어진 UV 섬 하나를 선택합니다.", "テクスチャ上でつながったUVアイランドを選択します。"],
+    "Select a single UV face.": ["UV 면 하나를 선택합니다.", "UV面を1つ選択します。"],
+    "Paint the selection with a brush.": ["브러시로 선택 영역을 칠합니다.", "ブラシで選択範囲を描きます。"],
+    "Select neighboring pixels of a similar color.": ["색이 비슷한 인접 픽셀을 선택합니다.", "色が近い隣接ピクセルを選択します。"],
+    "Pick a color from the texture.": ["텍스처에서 색상을 가져옵니다.", "テクスチャから色を取得します。"],
+    "Drag to move the canvas view.": ["드래그해서 캔버스 보기 위치를 옮깁니다.", "ドラッグしてキャンバスの表示位置を移動します。"],
+    "Fit the whole texture in the canvas.": ["텍스처 전체가 캔버스에 들어오도록 맞춥니다.", "テクスチャ全体がキャンバスに収まるように表示します。"],
+    "Zoom in": ["확대", "拡大"], "Zoom out": ["축소", "縮小"], "Show texture at actual size.": ["텍스처를 실제 크기로 표시합니다.", "テクスチャを等倍で表示します。"],
+    "Bake blush into a compatible face texture.": ["호환되는 얼굴 텍스처에 홍조를 굽습니다.", "対応する顔テクスチャに頬紅を焼き込みます。"],
+    "Open a model with a compatible face texture to bake blush.": ["홍조를 구우려면 호환되는 얼굴 텍스처가 있는 모델을 여세요.", "頬紅を焼き込むには対応する顔テクスチャのあるモデルを開いてください。"],
     "Lightness": ["명도", "明度"], "Chroma": ["채도", "彩度"], "Hue": ["색상각", "色相"], "Strength": ["강도", "強度"], "Apply color": ["색상 적용", "色を適用"],
     "Cancel preview": ["미리보기 취소", "プレビューを取り消す"], "Compare original": ["원본 비교", "元画像を比較"], "Restore original texture": ["편집 전 텍스쳐로 되돌리기", "編集前のテクスチャに戻す"],
     "Restore the image loaded before editing? This replaces all its layers and can be undone.": ["처음 불러온 편집 전 이미지로 되돌릴까요? 이 텍스쳐의 모든 레이어를 교체하며, 되돌리기로 복구할 수 있습니다.", "読み込み時の編集前画像に戻しますか？ このテクスチャの全レイヤーを置き換えます。「元に戻す」で復元できます。"],
     "Restore texture": ["편집 전으로 되돌리기", "編集前に戻す"], "Keep editing": ["계속 편집", "編集を続ける"],
     "The texture changed. Review it before restoring.": ["텍스쳐가 변경되었습니다. 현재 내용을 확인한 뒤 다시 되돌리기를 선택하세요.", "テクスチャが変更されました。現在の内容を確認してから、もう一度戻す操作を選択してください。"],
     "Original texture restored. Undo restores your edited layers.": ["편집 전 텍스쳐로 되돌렸습니다. 되돌리기를 누르면 편집한 레이어를 복구합니다.", "編集前のテクスチャに戻しました。「元に戻す」で編集したレイヤーを復元できます。"],
-    "Source tone": ["원본 스킨톤", "元の肌色"], "Target tone": ["대상 스킨톤", "変換先の肌色"], "Auto from selection": ["선택 영역에서 추정", "選択範囲から推定"], "Slight (approximate)": ["slight (근사)", "slight（近似）"],
+    "Source tone": ["원본 스킨톤", "元の肌色"], "Target tone": ["목표 스킨톤", "変換先の肌色"], "Auto from selection": ["선택 영역에서 추정", "選択範囲から推定"], "Slight (approximate)": ["살짝 어두운 톤 (근사)", "やや暗め（近似）"],
+    "Default skin tone": ["기본 톤", "標準"], "Bright skin tone": ["밝은 톤", "明るめ"], "Medium skin tone": ["미디엄 톤", "中間色"],
     "Apply skin tone": ["스킨톤 적용", "肌色を適用"], "Sample tolerance": ["표본 허용치", "サンプル許容差"], "Connected pixels only": ["연결된 픽셀만", "つながったピクセルのみ"],
     "Limit samples to current selection": ["표본 찾기를 현재 선택 범위로 제한", "サンプルを現在の選択範囲内に制限"], "Feather inward": ["선택 안쪽 경계 흐림", "選択範囲の内側をぼかす"],
     "Pick skin on the model or texture, then refine with the selection brush.": ["모델 또는 텍스쳐에서 피부를 찍은 뒤 선택 브러시로 영역을 보정하세요.", "モデルやテクスチャの肌をクリックし、選択ブラシで範囲を調整してください。"],
@@ -381,8 +396,13 @@
     expandButton.setAttribute("aria-pressed", "false");
     var tabButtons = {};
     [["costume", "Costume color"], ["skin", "Skin tone"], ["paint", "Paint"], ["blush", "Bake blush"]].forEach(function (pair) {
-      var button = node("button", tabs, pair[1]); button.type = "button"; button.id = "viewer-texture-tab-" + pair[0]; button.setAttribute("role", "tab"); tabButtons[pair[0]] = button; listen(button, "click", function () { setTab(pair[0]); });
+      var button = node("button", tabs, pair[1]); button.type = "button"; button.id = "viewer-texture-tab-" + pair[0]; button.setAttribute("role", "tab"); tabButtons[pair[0]] = button;
+      listen(button, "click", function () {
+        setTab(pair[0]);
+        if (activeTab === pair[0] && activeTab !== "paint") workspace.inspector.open = true;
+      });
     });
+    tabButtons.blush.dataset.textureHint = "Bake blush into a compatible face texture.";
     var textureLabel = node("label", content, "Texture", "viewer-texture-field"); var textureSelect = node("select", textureLabel); textureSelect.id = "viewer-texture-select"; textureSelect.setAttribute("aria-label", t("Texture"));
     var sceneRow = node("div", content, null, "viewer-texture-row");
     function select(parent, label, choices, id) {
@@ -394,11 +414,25 @@
     function number(parent, label, value, min, max, step, id) {
       var wrap = node("label", parent, label, "viewer-texture-field"), field = node("input", wrap); field.type = "number"; field.value = value; field.min = min; field.max = max; field.step = step; if (id) field.id = id; return field;
     }
+    function hexField(parent, color, id, onColor) {
+      var field = node("input", node("label", parent, "Hex color", "viewer-texture-field"));
+      field.id = id; field.type = "text"; field.maxLength = 7; field.value = color.value.toUpperCase();
+      field.spellcheck = false; field.autocapitalize = "off";
+      function commit() {
+        var value = field.value.trim().replace(/^#/, ""), before = color.value;
+        if (/^[0-9a-f]{6}$/i.test(value)) color.value = "#" + value;
+        field.value = color.value.toUpperCase();
+        if (before !== color.value) onColor();
+      }
+      listen(field, "change", commit);
+      listen(field, "keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); commit(); } });
+      return field;
+    }
     function slider(parent, label, value, min, max, step, id, callback) {
       var wrap = node("label", parent, null, "viewer-texture-slider"), title = node("span", wrap, label), range = node("input", wrap), field = node("input", wrap);
       var unit = label === "Lightness" ? " Δ (%p)" : ["Chroma", "Strength", "Opacity", "Softness"].indexOf(label) >= 0 ? " (%)" : label === "Hue" ? " (°)" : ["Brush size", "Feather inward"].indexOf(label) >= 0 ? " (px)" : "";
       if (unit) { units.push([title, unit]); title.textContent += unit; }
-      title.className = "viewer-texture-slider-title"; range.type = "range"; field.type = "number"; range.min = field.min = min; range.max = field.max = max; range.step = field.step = step; range.value = field.value = value; field.id = id; range.setAttribute("aria-label", t(label));
+      title.className = "viewer-texture-slider-title"; range.type = "range"; field.type = "number"; range.min = field.min = min; range.max = field.max = max; range.step = field.step = step; field.defaultValue = value; range.value = field.value = value; field.id = id; range.setAttribute("aria-label", t(label));
       if (min < 0 && global.ViewerSignedInputs) global.ViewerSignedInputs.attach(field, { signButton: false });
       function incomplete() { return !field.value.trim() || field.validity && field.validity.badInput || !isFinite(Number(field.value)); }
       function change(from, to) {
@@ -425,28 +459,54 @@
     button(selectionActions, "Clear selection", function () { if (active && active.engine && canEdit(active)) { cancelPreview(); active.engine.clearSelection(); } }, "viewer-texture-selection-clear");
     button(selectionActions, "Invert selection", function () { if (active && active.engine && canEdit(active)) { cancelPreview(); active.engine.invertSelection(); } });
     var colorPanel = node("div", content, null, "viewer-texture-panel"); colorPanel.id = "viewer-texture-costume-panel";
-    var colorMode = select(colorPanel, "Mode", [["relative", "Relative OKLCH"], ["colorize", "Target color, keep shading"]], "viewer-texture-color-mode");
-    var targetLabel = node("label", colorPanel, "Target color", "viewer-texture-field"), targetColor = node("input", targetLabel); targetColor.type = "color"; targetColor.value = "#ce416a"; targetColor.id = "viewer-texture-target-color";
+    var colorSelectionHint = node("p", colorPanel, "Choose faces or a texture region before applying color.", "viewer-texture-hint");
+    var colorMode = select(colorPanel, "Mode", [["relative", "Adjust existing colors (OKLCH)"], ["colorize", "Target color, keep shading"]], "viewer-texture-color-mode");
+    var targetColorRow = node("div", colorPanel, null, "viewer-texture-row viewer-texture-target-color-row");
+    var targetLabel = node("label", targetColorRow, "Target color", "viewer-texture-field"), targetColor = node("input", targetLabel); targetColor.type = "color"; targetColor.value = "#ce416a"; targetColor.id = "viewer-texture-target-color";
+    var targetHex = hexField(targetColorRow, targetColor, "viewer-texture-target-hex", schedulePreview);
     var colorL = slider(colorPanel, "Lightness", 0, -100, 100, .1, "viewer-texture-lightness", schedulePreview), colorC = slider(colorPanel, "Chroma", 100, 0, 300, 1, "viewer-texture-chroma", schedulePreview), colorH = slider(colorPanel, "Hue", 0, -180, 180, 1, "viewer-texture-hue", schedulePreview), colorStrength = slider(colorPanel, "Strength", 100, 0, 100, 1, "viewer-texture-color-strength", schedulePreview);
     var skinPanel = node("div", content, null, "viewer-texture-panel"); skinPanel.id = "viewer-texture-skin-panel"; skinPanel.hidden = true;
-    var tones = [["auto", "Auto from selection"], ["default", "default"], ["bright", "bright"], ["slight", "Slight (approximate)"], ["medium_tone", "medium_tone"]];
-    var skinRow = node("div", skinPanel, null, "viewer-texture-row"), sourceTone = select(skinRow, "Source tone", tones, "viewer-texture-source-tone"), targetTone = select(skinRow, "Target tone", tones.slice(1), "viewer-texture-target-tone"); targetTone.value = "bright";
-    node("p", skinPanel, "Pick skin on the model or texture, then refine with the selection brush.", "viewer-texture-hint");
+    var tones = [["auto", "Auto from selection"], ["default", "Default skin tone"], ["bright", "Bright skin tone"], ["slight", "Slight (approximate)"], ["medium_tone", "Medium skin tone"]];
+    var skinSelectionHint = node("p", skinPanel, "Pick skin on the model or texture, then refine with the selection brush.", "viewer-texture-hint");
     var seedRow = node("div", skinPanel, null, "viewer-texture-actions");
-    button(seedRow, "Skin sample", function () { setSceneMode("skin"); if (active && active.engine) active.engine.setTool("picker"); });
-    button(seedRow, "Exclude sample", function () { setSceneMode("exclude"); if (active && active.engine) active.engine.setTool("picker"); });
-    var tolerance = slider(skinPanel, "Sample tolerance", .08, .01, .3, .01, "viewer-texture-sample-tolerance", function () { if (active && active.seeds.length) growSelection(active); });
-    var connected = check(skinPanel, "Connected pixels only", true, "viewer-texture-connected-pixels"), sampleGate = check(skinPanel, "Limit samples to current selection", false, "viewer-texture-sample-gate");
-    var feather = slider(skinPanel, "Feather inward", 0, 0, 8, 1, "viewer-texture-feather", schedulePreview);
-    var skinL = slider(skinPanel, "Lightness", 0, -100, 100, .1, "viewer-texture-skin-lightness", schedulePreview), skinC = slider(skinPanel, "Chroma", 100, 0, 300, 1, "viewer-texture-skin-chroma", schedulePreview), skinH = slider(skinPanel, "Hue", 0, -180, 180, 1, "viewer-texture-skin-hue", schedulePreview), skinStrength = slider(skinPanel, "Strength", 100, 0, 100, 1, "viewer-texture-skin-strength", schedulePreview);
+    var skinSampleButton = button(seedRow, "Skin sample", function () { setSceneMode(sceneMode === "skin" ? "orbit" : "skin"); }, "viewer-texture-skin-sample");
+    var excludeSampleButton = button(seedRow, "Exclude sample", function () { setSceneMode(sceneMode === "exclude" ? "orbit" : "exclude"); }, "viewer-texture-exclude-sample");
+    skinSampleButton.dataset.textureHint = "Collect skin pixels of a similar color on the model or texture.";
+    excludeSampleButton.dataset.textureHint = "Exclude similar colors from the skin selection.";
+    var sampling = adjustmentDetails(skinPanel, "Sampling options");
+    var tolerance = slider(sampling, "Sample tolerance", .08, .01, .3, .01, "viewer-texture-sample-tolerance", function () { if (active && active.seeds.length) growSelection(active); });
+    var connected = check(sampling, "Connected pixels only", true, "viewer-texture-connected-pixels"), sampleGate = check(sampling, "Limit samples to current selection", false, "viewer-texture-sample-gate");
+    var skinRow = node("div", skinPanel, null, "viewer-texture-row"), sourceTone = select(skinRow, "Source tone", tones, "viewer-texture-source-tone"), targetTone = select(skinRow, "Target tone", tones.slice(1), "viewer-texture-target-tone"); targetTone.value = "bright";
+    function toneSwatch(field) {
+      var swatch = node("span", null, null, "viewer-texture-tone-swatch");
+      swatch.setAttribute("aria-hidden", "true"); field.parentNode.classList.add("viewer-texture-tone-field"); field.before(swatch); return swatch;
+    }
+    var sourceToneSwatch = toneSwatch(sourceTone), targetToneSwatch = toneSwatch(targetTone);
     var toneEstimate = node("output", skinPanel, null, "viewer-texture-hint"); toneEstimate.id = "viewer-texture-tone-estimate";
+    var skinStrength = slider(skinPanel, "Strength", 100, 0, 100, 1, "viewer-texture-skin-strength", schedulePreview);
+    var skinFine = adjustmentDetails(skinPanel, "Fine adjustments");
+    var skinL = slider(skinFine, "Lightness", 0, -100, 100, .1, "viewer-texture-skin-lightness", schedulePreview), skinC = slider(skinFine, "Chroma", 100, 0, 300, 1, "viewer-texture-skin-chroma", schedulePreview), skinH = slider(skinFine, "Hue", 0, -180, 180, 1, "viewer-texture-skin-hue", schedulePreview);
+    var feather = slider(skinFine, "Feather inward", 0, 0, 8, 1, "viewer-texture-feather", schedulePreview);
+    function adjustmentDetails(panel, label) {
+      var details = node("details", panel, null, "viewer-texture-adjustment-details"); node("summary", details, label);
+      return node("div", details, null, "viewer-texture-adjustment-fields");
+    }
+    function adjustmentControls(panel, controls) {
+      var row = node("div", panel, null, "viewer-texture-actions");
+      var preview = button(row, "Preview adjustment", function () { preparePreview(); }, panel.id + "-preview");
+      var reset = button(row, "Reset adjustments", function () {
+        controls.forEach(function (control) { control.set(control.field.defaultValue); });
+        if (validSelection(active)) schedulePreview(); else refreshButtons();
+      }, panel.id + "-reset");
+      return { preview: preview, reset: reset };
+    }
+    var costumeControls = adjustmentControls(colorPanel, [colorL, colorC, colorH, colorStrength]);
+    var skinControls = adjustmentControls(skinPanel, [skinL, skinC, skinH, skinStrength, feather]);
     var paintPanel = node("div", content, null, "viewer-texture-panel"); paintPanel.id = "viewer-texture-paint-panel"; paintPanel.hidden = true;
     var paintRow = node("div", paintPanel, null, "viewer-texture-row");
     var paintTool = select(paintRow, "Paint", [["brush", "Brush"], ["eraser", "Eraser"], ["fill", "Fill"], ["select-uv-island", "UV island"], ["select-uv-face", "UV face"], ["select-rectangle", "Rectangle selection"], ["select-lasso", "Lasso selection"], ["select-wand", "Magic wand"], ["select-brush", "Selection brush"], ["move", "Move selected pixels"], ["line", "Line"], ["rectangle", "Draw rectangle"], ["ellipse", "Ellipse"], ["picker", "Eyedropper"], ["pan", "Pan"]], "viewer-texture-paint-tool");
     var colorLabel = node("label", paintRow, "Color", "viewer-texture-field"), paintColor = node("input", colorLabel); paintColor.type = "color"; paintColor.value = "#e84e76"; paintColor.id = "viewer-texture-paint-color";
-    var paintHex = node("input", node("label", paintRow, "Hex color", "viewer-texture-field"));
-    paintHex.id = "viewer-texture-paint-hex"; paintHex.type = "text"; paintHex.maxLength = 7;
-    paintHex.value = paintColor.value; paintHex.spellcheck = false; paintHex.autocapitalize = "off";
+    var paintHex = hexField(paintRow, paintColor, "viewer-texture-paint-hex", syncBrush);
     var paintAlpha = number(paintRow, "Color alpha", 100, 0, 100, 1, "viewer-texture-paint-alpha");
     var brushSize = slider(content, "Brush size", 24, 1, 512, 1, "viewer-texture-brush-size", syncBrush), opacity = slider(content, "Opacity", 100, 0, 100, 1, "viewer-texture-opacity", syncBrush), softness = slider(paintPanel, "Softness", 20, 0, 100, 1, "viewer-texture-softness", syncBrush);
     var filled = check(paintPanel, "Filled shapes", true), imageActions = node("div", paintPanel, null, "viewer-texture-actions"), fileInput = node("input", paintPanel); fileInput.type = "file"; fileInput.accept = "image/png,.png"; fileInput.hidden = true;
@@ -502,6 +562,7 @@
     // recolour suits) follow the save line, counted by one line above the
     // types; explanations come after them.
     var B = global.TextureBlush, blushInfo = null, cheek = null, cheekPromise = null, cheekError = "";
+    tabButtons.blush.hidden = !B;
     var blushChoice = { layer: B ? B.DEFAULT_LAYER : 0, k: B ? B.levelK(B.DEFAULT_LEVEL) : 1, level: B ? B.DEFAULT_LEVEL : "medium", encoding: B ? B.DEFAULT_ENCODING : "exact" }, blushPending = false, blushBefore = false, blushSwatches = null;
     var blushPanel = node("div", content, null, "viewer-texture-panel viewer-texture-blush"); blushPanel.id = "viewer-texture-blush-panel"; blushPanel.hidden = true;
     var blushTarget = node("output", blushPanel, null, "viewer-texture-blush-target"); blushTarget.id = "viewer-texture-blush-target";
@@ -581,9 +642,10 @@
     restoreTextureButton.setAttribute("aria-controls", restoreTexturePrompt.id); restoreTextureButton.setAttribute("aria-expanded", "false");
     var views = node("div", content, null, "viewer-texture-actions");
     var undoButton = button(views, "Undo", undo, "viewer-texture-undo"), redoButton = button(views, "Redo", redo, "viewer-texture-redo");
-    button(views, "Fit", function () { if (active && active.engine) active.engine.fit(); });
-    button(views, "−", function () { if (active && active.engine) zoomAtCenter(active.engine.getView().zoom / 1.4); });
-    button(views, "+", function () { if (active && active.engine) zoomAtCenter(active.engine.getView().zoom * 1.4); });
+    button(views, "Fit", function () { if (active && active.engine) active.engine.fit(); }).dataset.textureHint = "Fit the whole texture in the canvas.";
+    var zoomOut = button(views, "−", function () { if (active && active.engine) zoomAtCenter(active.engine.getView().zoom / 1.4); });
+    var zoomIn = button(views, "+", function () { if (active && active.engine) zoomAtCenter(active.engine.getView().zoom * 1.4); });
+    zoomOut.setAttribute("aria-label", t("Zoom out")); zoomIn.setAttribute("aria-label", t("Zoom in"));
     var showSelection = check(views, "Show selection", true, "viewer-texture-show-selection");
     var showUV = check(views, "Show UV", true, "viewer-texture-show-uv"), uvControl = global.ViewerUVColor ? global.ViewerUVColor.control(views, { id: "viewer-texture-uv-color", translate: t, onChange: function () { if (active && active.engine) active.engine.render(); } }) : null;
     var canvasHost = node("div", content, null, "viewer-texture-canvas-host"); canvasHost.id = "viewer-texture-canvas-host";
@@ -607,8 +669,9 @@
     var workspace = {}, toolButtons = [], workspacePreferences = {}, previewFrame = null;
     try { workspacePreferences = JSON.parse(global.localStorage.getItem("elichika.texture.workspace.v2") || "{}"); } catch (_) {}
     buildWorkspace();
+    var hideTooltip = installTooltips();
     function move(parent, items) { items.forEach(function (item) { if (item) parent.appendChild(item); }); }
-    function compact(button, symbol) { button.classList.add("viewer-texture-icon-button"); button.dataset.symbol = symbol; button.title = button.textContent; return button; }
+    function compact(button, symbol) { button.classList.add("viewer-texture-icon-button"); button.dataset.symbol = symbol; return button; }
     function buildWorkspace() {
       var header = node("div", content, null, "viewer-texture-header"), fileMenu = node("details", header, null, "viewer-texture-file-menu");
       node("summary", fileMenu, "File"); var fileMenuBody = node("div", fileMenu, null, "viewer-texture-menu-body"); move(fileMenuBody, [imageActions, resizeMenu, uvMoveMenu, projectActions]);
@@ -634,8 +697,10 @@
       var frame = node("div", stage, null, "viewer-texture-canvas-frame"), rail = node("div", frame, null, "viewer-texture-tool-rail"); rail.setAttribute("role", "toolbar"); rail.setAttribute("aria-label", t("Texture tools"));
       var icons = { "select-uv-island": "M3 4h7l2 4 7 1 2 8-6 4-5-4-7 1z M10 4v13 M3 10l16-1 M10 17l9-8", "select-uv-face": "M4 20 11 3l10 17z M4 20l11-9", "select-rectangle": "M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5", "select-lasso": "M7 18c-8-3-5-13 4-14 10-1 15 9 7 13-4 2-11 3-11 0 0-4 8-3 7 1-1 4-4 4-5 3", "select-wand": "m4 20 12-12 M12 4l1 3 M17 3l-1 3 M21 7l-3 1 M20 12l-3-1 M7 4v4 M5 6h4", "select-brush": "M5 9V5h4 M15 5h4v4 M19 15v4h-4 M9 19H5v-4 M9 12h6 M12 9v6", "brush": "m9 14 9-11 3 3-11 9 M10 15c2 6-4 7-7 6 3-1 0-6 4-6z", "eraser": "m3 15 10-11 8 7-10 10H8z M8 10l8 7 M11 21h10", "fill": "m4 12 8-8 8 8-8 8z M9 2l7 7 M3 22h18 M21 16c-3 4-3 5 0 5s3-1 0-5", "move": "M12 3v18 M3 12h18 M8 7l4-4 4 4 M8 17l4 4 4-4 M7 8l-4 4 4 4 M17 8l4 4-4 4", "picker": "m4 16 11-11 4 4L8 20H4z M13 3l8 8 M17 3l4 4", "pan": "M5 13V9c0-2 3-2 3 0V5c0-2 3-2 3 0v5-7c0-2 3-2 3 0v7-5c0-2 3-2 3 0v8l2-3c2-2 4 0 2 3l-4 7H9l-6-7c-1-2 1-3 2 0z", "line": "M4 20 20 4", "rectangle": "M4 4h16v16H4z", "ellipse": "M21 12a9 7 0 1 1-18 0 9 7 0 1 1 18 0" };
       var names = { "select-uv-island": "UV island", "select-uv-face": "UV face", "select-rectangle": "Rectangle selection", "select-lasso": "Lasso selection", "select-wand": "Magic wand", "select-brush": "Selection brush", "brush": "Brush", "eraser": "Eraser", "fill": "Fill", "move": "Move selected pixels", "picker": "Eyedropper", "pan": "Pan", "line": "Line", "rectangle": "Draw rectangle", "ellipse": "Ellipse" };
+      var hints = { "select-uv-island": "Select a UV island joined in the texture.", "select-uv-face": "Select a single UV face.", "select-wand": "Select neighboring pixels of a similar color.", "select-brush": "Paint the selection with a brush.", picker: "Pick a color from the texture.", pan: "Drag to move the canvas view." };
       ["pan", "brush", "eraser", "fill", "picker", "select-rectangle", "select-uv-island", "select-uv-face", "select-lasso", "select-wand", "select-brush", "move", "line", "rectangle", "ellipse"].forEach(function (tool) {
-        var b = button(rail, "", function () { setCanvasTool(tool); }); b.className = "viewer-texture-icon-button viewer-texture-svg-button"; b.title = t(names[tool]);
+        var b = button(rail, "", function () { setCanvasTool(tool); }); b.className = "viewer-texture-icon-button viewer-texture-svg-button";
+        if (hints[tool]) b.dataset.textureHint = hints[tool];
         var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); svg.classList.add("viewer-texture-tool-icon"); path.setAttribute("d", icons[tool]); svg.appendChild(path); b.appendChild(svg); node("span", b, names[tool], "viewer-texture-tool-label");
         b.dataset.textureTool = tool; b.setAttribute("aria-label", t(names[tool])); b.setAttribute("aria-pressed", "false"); toolButtons.push({ node: b, tool: tool, name: names[tool], paintOnly: ["brush", "eraser", "fill", "move", "line", "rectangle", "ellipse"].indexOf(tool) >= 0 });
         if (tool === "pan") { b.id = "viewer-texture-pan"; views.insertBefore(b, viewOptions); }
@@ -654,15 +719,15 @@
       var navigator = node("details", paintPanel, null, "viewer-texture-navigator");
       node("summary", navigator, "Texture navigator");
       paintPanel.insertBefore(navigator, layerPanel);
-      var navigatorButton = button(navigator, "", function (event) { if (!event.detail) positionCanvasView(.5, .5); }, "viewer-texture-navigator-preview");
+      var navigatorButton = button(navigator, "", function (event) { if (event.detail) panFromNavigator(event); else positionCanvasView(.5, .5); }, "viewer-texture-navigator-preview");
       navigatorButton.className = "viewer-texture-navigator-preview viewer-texture-checkerboard";
       navigatorButton.setAttribute("aria-label", t("Reposition the canvas view"));
       var navigatorCanvas = node("canvas", navigatorButton); navigatorCanvas.width = 216; navigatorCanvas.height = 108;
       var navigatorWindow = node("span", navigatorButton, null, "viewer-texture-navigator-window");
       navigatorCanvas.setAttribute("aria-hidden", "true"); navigatorWindow.setAttribute("aria-hidden", "true");
       var navigatorActions = node("div", navigator, null, "viewer-texture-actions");
-      button(navigatorActions, "Fit", function () { if (active && active.engine) active.engine.fit(); });
-      button(navigatorActions, "100%", function () { zoomAtCenter(1); }, "viewer-texture-zoom-actual-size");
+      button(navigatorActions, "Fit", function () { if (active && active.engine) active.engine.fit(); }).dataset.textureHint = "Fit the whole texture in the canvas.";
+      button(navigatorActions, "100%", function () { zoomAtCenter(1); }, "viewer-texture-zoom-actual-size").dataset.textureHint = "Show texture at actual size.";
       [["add", "+"], ["duplicate", "⧉"], ["remove", "−"], ["up", "↑"], ["down", "↓"], ["merge", "⇩"]].forEach(function (row) { compact(layerButtons[row[0]], row[1]); });
       var modelOptions = node("details", properties, null, "viewer-texture-model-options"); node("summary", modelOptions, "Model selection"); move(modelOptions, [sceneSelect.parentNode]);
       var help = node("details", properties, null, "viewer-texture-help"); node("summary", help, "Help");
@@ -690,9 +755,15 @@
       var navigatorPointer = null;
       listen(navigatorButton, "pointerdown", function (event) {
         if (event.button !== 0 || !workspace.navigatorBounds) return;
-        navigatorPointer = event.pointerId; navigatorButton.setPointerCapture(event.pointerId); panFromNavigator(event);
+        navigatorPointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
+        navigatorButton.setPointerCapture(event.pointerId);
       });
-      listen(navigatorButton, "pointermove", function (event) { if (event.pointerId === navigatorPointer) panFromNavigator(event); });
+      listen(navigatorButton, "pointermove", function (event) {
+        if (!navigatorPointer || event.pointerId !== navigatorPointer.id) return;
+        if (navigatorPointer.dragging || Math.hypot(event.clientX - navigatorPointer.x, event.clientY - navigatorPointer.y) > 8) {
+          navigatorPointer.dragging = true; panFromNavigator(event);
+        }
+      });
       listen(navigatorButton, "lostpointercapture", function () { navigatorPointer = null; });
       listen(navigatorButton, "keydown", function (event) {
         var dx = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
@@ -715,6 +786,87 @@
         var shortcuts = { b: "brush", e: "eraser", f: "fill", m: "select-rectangle", l: "select-lasso", w: "select-wand", u: event.shiftKey ? "select-uv-face" : "select-uv-island", v: "move", h: "pan", i: "picker" }, tool = shortcuts[String(event.key || "").toLowerCase()];
         if (tool && setCanvasTool(tool)) { event.preventDefault(); event.stopPropagation(); }
       });
+    }
+    function installTooltips() {
+      var tip = node("div", document.body, null, "viewer-texture-tooltip");
+      tip.id = "viewer-texture-tooltip"; tip.setAttribute("role", "tooltip"); tip.hidden = true;
+      var anchor = null, timer = null, touch = null, suppressedClick = null, mousePress = null;
+      function control(target) {
+        var item = target && target.closest && target.closest("button, summary, a[href]");
+        return item && section.contains(item) ? item : null;
+      }
+      function hide() {
+        global.clearTimeout(timer); timer = null; tip.hidden = true;
+        if (anchor) {
+          var descriptions = (anchor.getAttribute("aria-describedby") || "").split(/\s+/).filter(function (id) { return id && id !== tip.id; });
+          if (descriptions.length) anchor.setAttribute("aria-describedby", descriptions.join(" ")); else anchor.removeAttribute("aria-describedby");
+        }
+        anchor = null;
+      }
+      function show(item) {
+        if (!item.getClientRects().length) return false;
+        var name = item.getAttribute("aria-label") || item.textContent.trim();
+        var hint = item.dataset.textureHint ? t(item.dataset.textureHint) : item.dataset.textureDetail;
+        if (!name && !hint) return false;
+        var parent = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+        if (tip.parentNode !== parent) parent.appendChild(tip);
+        tip.textContent = hint ? name + (name ? " — " : "") + hint : name;
+        tip.style.left = tip.style.top = "0px"; tip.hidden = false;
+        var rect = item.getBoundingClientRect(), box = tip.getBoundingClientRect(), view = global.visualViewport;
+        var left = view ? view.offsetLeft : 0, top = view ? view.offsetTop : 0;
+        var right = left + (view ? view.width : global.innerWidth), bottom = top + (view ? view.height : global.innerHeight);
+        var x = clamp(rect.left + (rect.width - box.width) / 2, left + 6, Math.max(left + 6, right - box.width - 6));
+        var y = rect.bottom + 7 + box.height <= bottom - 6 ? rect.bottom + 7 : Math.max(top + 6, rect.top - box.height - 7);
+        var scale = box.width / tip.offsetWidth || 1;
+        tip.style.left = (x - box.left) / scale + "px"; tip.style.top = (y - box.top) / scale + "px";
+        var describedBy = item.getAttribute("aria-describedby");
+        if (hint) item.setAttribute("aria-describedby", describedBy ? describedBy + " " + tip.id : tip.id);
+        anchor = item; return true;
+      }
+      function delay(item) { hide(); timer = global.setTimeout(function () { show(item); }, 450); }
+      listen(section, "pointerover", function (event) {
+        if (event.pointerType === "touch" || event.buttons || mousePress) return;
+        var item = control(event.target); if (item && item !== control(event.relatedTarget)) delay(item);
+      });
+      listen(section, "pointerout", function (event) {
+        if (event.pointerType !== "touch" && control(event.target) !== control(event.relatedTarget)) hide();
+      });
+      listen(section, "focusin", function (event) { var item = control(event.target); if (item && item.matches(":focus-visible")) delay(item); });
+      listen(section, "focusout", function () { if (!touch && !suppressedClick) hide(); });
+      listen(document, "pointerdown", function (event) {
+        hide(); touch = null; suppressedClick = null;
+        mousePress = event.pointerType === "touch" ? null : { x: event.clientX, y: event.clientY };
+        var item = event.pointerType === "touch" && event.isPrimary !== false && control(event.target);
+        if (!item) return;
+        touch = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        timer = global.setTimeout(function () { if (show(item)) suppressedClick = item; }, 500);
+      }, true);
+      listen(document, "pointermove", function (event) {
+        if (touch && touch.id === event.pointerId && Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 10) { touch = null; hide(); }
+        // Opening a panel can put a different button under a stationary cursor.
+        if (mousePress && event.pointerType !== "touch" && !event.buttons && (event.clientX !== mousePress.x || event.clientY !== mousePress.y)) {
+          mousePress = null;
+          var item = control(event.target); if (item) delay(item);
+        }
+      }, true);
+      function endTouch(event) {
+        if (!touch || touch.id !== event.pointerId) return;
+        touch = null; global.clearTimeout(timer);
+        if (!tip.hidden) timer = global.setTimeout(function () { suppressedClick = null; hide(); }, 2200);
+      }
+      listen(document, "pointerup", endTouch, true);
+      listen(document, "pointercancel", endTouch, true);
+      listen(section, "contextmenu", function (event) { if ((touch || event.pointerType === "touch") && control(event.target)) event.preventDefault(); }, true);
+      listen(section, "click", function (event) {
+        if (event.detail && suppressedClick && control(event.target) === suppressedClick) { suppressedClick = null; event.preventDefault(); event.stopImmediatePropagation(); }
+      }, true);
+      listen(document, "keydown", function (event) {
+        if (event.key === "Escape" && !tip.hidden) { hide(); event.preventDefault(); }
+      }, true);
+      listen(document, "scroll", hide, true); listen(global, "resize", hide); listen(global, "blur", hide);
+      listen(section, "toggle", hide);
+      listeners.push(function () { hide(); tip.remove(); });
+      return hide;
     }
     function openBrushOptions() {
       workspace.inspector.open = workspace.brushOptions.open = true;
@@ -815,11 +967,12 @@
       var choices = activeTab === "paint" ? paintTool : selectTool;
       if (!Array.from(choices.options).some(function (option) { return option.value === tool; })) { if (activeTab !== "paint") setTab("paint"); choices = paintTool; }
       var option = Array.from(choices.options).filter(function (option) { return option.value === tool; })[0]; if (!option || option.disabled) return false;
-      choices.value = tool; cancelPreview(); selectCanvasTool(); syncBrush(); refreshToolstrip(); return true;
+      choices.value = tool; cancelPreview(); useSelectionTool(); syncBrush(); return true;
     }
     function refreshToolstrip() {
       if (!workspace.inspector) return;
-      var chosen = activeTab === "paint" ? paintTool.value : selectTool.value, uvAvailable = !!(active && !active.standalone && bindings(active).length), blocked = !active || !active.engine || !canEdit(active) || !!loading || !!pendingRestore;
+      var chosen = activeTab === "paint" ? paintTool.value : activeTab === "skin" && samplingSkin() ? null : activeTab === "blush" ? "pan" : selectTool.value;
+      var uvAvailable = !!(active && !active.standalone && bindings(active).length), blocked = !active || !active.engine || !canEdit(active) || !!loading || !!pendingRestore;
       selectTool.parentNode.hidden = activeTab === "paint" || activeTab === "blush"; selectionMode.parentNode.hidden = activeTab === "blush"; paintTool.parentNode.hidden = activeTab !== "paint"; colorLabel.hidden = activeTab !== "paint"; compare.parentNode.hidden = activeTab === "paint" || activeTab === "blush";
       workspace.brushOptionsButton.hidden = activeTab !== "paint";
       workspace.brushOptionsButton.disabled = blocked;
@@ -827,7 +980,6 @@
       softness.field.disabled = softness.range.disabled = blocked;
       var inspectorLabel = t(activeTab === "paint" ? "Layers" : "Color and layers");
       workspace.settingsButton.setAttribute("aria-label", inspectorLabel);
-      workspace.settingsButton.title = inspectorLabel;
       workspace.settingsButton.classList.toggle("viewer-texture-layers-toggle", activeTab === "paint");
       showSelection.parentNode.hidden = activeTab === "blush";  // the bake uses no selection
       workspace.floatingBar.hidden = !floating(active);
@@ -1186,7 +1338,7 @@
           item.setAttribute("role", "listitem"); item.dataset.layerId = row.id; item.classList.toggle("active", row.id === current);
           visible.type = "checkbox"; visible.checked = row.visible !== false; visible.disabled = blocked; visible.setAttribute("aria-label", t("Show layer") + ": " + row.name);
           visible.onchange = function () { layerOperation(function () { return engine.setLayerVisible(row.id, visible.checked); }); };
-          choose.type = "button"; choose.title = row.name; choose.setAttribute("aria-pressed", String(row.id === current)); choose.disabled = !!loading || !!floating(active);
+          choose.type = "button"; choose.setAttribute("aria-pressed", String(row.id === current)); choose.disabled = !!loading || !!floating(active);
           var thumbnail = node("canvas", choose, null, "viewer-texture-layer-thumbnail viewer-texture-checkerboard");
           thumbnail.width = thumbnail.height = 36; thumbnail.setAttribute("aria-hidden", "true");
           workspace.layerThumbnails.set(row.id, thumbnail);
@@ -1443,13 +1595,11 @@
       active.engine.setBrush({ size: brushSize.value(), opacity: opacity.value() / 100, softness: softness.value() / 100, color: rgb, tolerance: Math.round(tolerance.value() * 255), contiguous: connected.checked, fill: filled.checked });
       active.engine.setSelectionMode(selectionMode.value);
     }
-    function commitPaintHex() {
-      var value = paintHex.value.trim().replace(/^#/, "");
-      if (/^[0-9a-f]{6}$/i.test(value)) paintColor.value = "#" + value;
-      paintHex.value = paintColor.value.toUpperCase();
-      syncBrush();
+    function samplingSkin() { return sceneMode === "skin" || sceneMode === "exclude"; }
+    function useSelectionTool() {
+      if (activeTab === "skin" && samplingSkin()) setSceneMode("orbit"); else selectCanvasTool();
     }
-    function selectCanvasTool() { if (active && active.engine) active.engine.setTool(activeTab === "paint" ? paintTool.value : activeTab === "blush" ? "pan" : (sceneMode === "skin" || sceneMode === "exclude") && activeTab === "skin" ? "picker" : selectTool.value); refreshToolstrip(); }
+    function selectCanvasTool() { if (active && active.engine) active.engine.setTool(activeTab === "paint" ? paintTool.value : activeTab === "blush" ? "pan" : activeTab === "skin" && samplingSkin() ? "picker" : selectTool.value); refreshToolstrip(); }
     function setTab(tab) {
       if (["costume", "skin", "paint", "blush"].indexOf(tab) < 0) return;
       if (floating(active) && tab !== activeTab) { say("Apply or cancel moved pixels first."); return; }
@@ -1468,15 +1618,18 @@
       }
       if (tab === "blush") focusBlushTexture();
       if (active) upload(active); else syncBlushCanvas();
-      targetLabel.hidden = tab !== "costume" || colorMode.value !== "colorize";
+      if (tab !== "skin" && samplingSkin()) setSceneMode("orbit");
+      targetColorRow.hidden = colorMode.value !== "colorize";
       Object.keys(tabButtons).forEach(function (name) { tabButtons[name].setAttribute("aria-selected", String(name === tab)); tabButtons[name].classList.toggle("active", name === tab); });
       if (active && active.engine && !active.userSelected) { suppressed++; if (tab === "paint") active.engine.clearSelection(); else active.engine.selectNone(); suppressed--; updateOverlay(); }
-      selectCanvasTool(); syncBrush(); updateInformation(); refreshButtons();
+      selectCanvasTool(); syncBrush(); updateInformation(); updateTone(); refreshButtons();
     }
     function setSceneMode(mode) {
       if (["orbit", "brush", "face", "uv-island", "connected", "skin", "exclude"].indexOf(mode) < 0) return sceneMode;
       if (brushStroke) cancelModelBrush();
       sceneMode = mode; sceneSelect.value = mode; modelCursor.hidden = true;
+      skinSampleButton.setAttribute("aria-pressed", String(mode === "skin"));
+      excludeSampleButton.setAttribute("aria-pressed", String(mode === "exclude"));
       if (options.onSceneModeChange) options.onSceneModeChange(mode);
       selectCanvasTool(); requestRender(); return mode;
     }
@@ -1573,8 +1726,23 @@
       return promise.then(function (mask) { if (disposed || born !== epoch || serial !== sequence || entry !== active || stamp !== layerStamp(entry) || floating(entry)) return false; entry.engine.setMask(mask); return true; }).catch(function (err) { if (err.name !== "AbortError" && born === epoch) say("", err.message); return false; }).finally(function () { if (born === epoch) previewJobs = Math.max(0, previewJobs - 1); refreshButtons(); });
     }
     function updateTone() {
-      if (!active || !active.engine || !validSelection(active)) { toneEstimate.textContent = t("Skin changes require an explicit selection."); return; }
-      try { var image = colorImage(active), result = math.analyzeToneFromMask(image.data, image.width, image.height, active.engine.getMask()); toneEstimate.textContent = t("Estimated source") + ": " + result.tone + " · " + Math.round(result.confidence * 100) + "%"; } catch (err) { toneEstimate.textContent = t(err.message); }
+      if (activeTab !== "skin") return;
+      var reference = math.referenceSkinMean, source = reference[sourceTone.value], target = reference[targetTone.value];
+      toneEstimate.hidden = !!source || !validSelection(active);
+      if (!toneEstimate.hidden) {
+        try {
+          var stamp = layerStamp(active);
+          if (!active.toneEstimate || active.toneEstimate.stamp !== stamp) {
+            var image = colorImage(active);
+            active.toneEstimate = { stamp: stamp, result: math.analyzeToneFromMask(image.data, image.width, image.height, active.engine.getMask()) };
+          }
+          var result = active.toneEstimate.result, tone = tones.find(function (pair) { return pair[0] === result.tone; });
+          source = result.meanRGB;
+          toneEstimate.textContent = t("Estimated source") + " · " + t(tone[1]) + " · " + Math.round(result.confidence * 100) + "%";
+        } catch (err) { toneEstimate.textContent = t(err.message); }
+      }
+      sourceToneSwatch.style.backgroundColor = source ? hex(source) : "";
+      targetToneSwatch.style.backgroundColor = target ? hex(target) : "";
     }
     function updateInformation() {
       scheduleWorkspacePreview();
@@ -1639,9 +1807,14 @@
     }
     // The general status line in the blush tab: what to do next, or why the
     // bake is unavailable (never an instruction that cannot work).
+    function blushTextureHint() {
+      if (cataloguePromise && !catalogue.length && !blushInfo) return "Loading textures…";
+      if (blushRecords().length) return "Choose a face texture to bake a blush.";
+      return currentToken ? "This model has no head texture that can take a baked blush." : "Open a model with a compatible face texture to bake blush.";
+    }
     function sayBlushHint(entry) {
       var rule = blushRule(entry);
-      if (!rule) say("Choose a face texture to bake a blush.");
+      if (!rule) say(blushTextureHint());
       else if (blushInfo && !cheekAvailable()) say("", cheekReason());
       else say(rule.role === "attach" && !proxyHead(entry) ? "Pick a strength, check the 2D canvas, then apply." : "Pick a strength, check the 3D preview, then apply.");
     }
@@ -1734,15 +1907,15 @@
     }
     function refreshBlush() {
       if (!B || !tabButtons.blush) return;
-      var records = blushRecords(), entry = active, rule = blushRule(entry), editable = blushEditable(entry);
-      tabButtons.blush.hidden = !records.length;
+      var entry = active, rule = blushRule(entry), editable = blushEditable(entry);
       if (proxyState && attachProxyFor(proxyState.entry) !== proxyState.head) clearProxy();
       if (activeTab !== "blush") return;
       // Levels light up only for a shown blush; the type, the strength value
       // and the save mode show what the next change starts from.
       var shown = shownBlush(entry), base = baseBlush(entry), layerIndex = base.layer;
       // One line: a long name is cut with an ellipsis and shown whole on hover.
-      blushTarget.textContent = blushTarget.title = rule ? t(rule.role === "attach" ? "Recolour face texture" : "Face texture") + ": " + entry.record.name : t("Choose a face texture to bake a blush.");
+      blushTarget.hidden = !rule;
+      blushTarget.textContent = blushTarget.title = rule ? t(rule.role === "attach" ? "Recolour face texture" : "Face texture") + ": " + entry.record.name : "";
       blushTypeButtons.forEach(function (item) { var on = Number(item.dataset.blushLayer) === layerIndex; item.setAttribute("aria-checked", String(on)); item.disabled = !editable; });
       if (rule && cheek && entry.engine) {
         var stamp = layerStamp(entry) + ":" + layerIndex + ":" + base.k;
@@ -1753,7 +1926,7 @@
         var on = !!shown && shown.level === row.level.id, colour = colours && colours[index];
         row.node.setAttribute("aria-checked", String(on)); row.node.disabled = !editable;
         row.swatch.style.background = colour ? rgbText(colour) : ""; row.node.dataset.colour = colour ? hex(colour) : "";
-        row.node.title = t(row.level.label) + " · k " + row.level.k + (colour ? " · " + hex(colour) : "");
+        row.node.dataset.textureDetail = "k " + row.level.k + (colour ? " · " + hex(colour) : "");
       });
       blushBaseSwatch.style.background = blushSwatches ? rgbText(blushSwatches.value.base) : ""; blushBase.dataset.colour = blushSwatches ? hex(blushSwatches.value.base) : "";
       blushCustomSwatch.style.background = colours ? rgbText(colours[colours.length - 1]) : "";
@@ -1770,7 +1943,7 @@
       removeBlushButton.disabled = !(entry && entry.blush && entry.engine && canEdit(entry) && !loading && !floating(entry));
       blushBeforeButton.disabled = !(rule && cheek && (blushPending || entry.blush)); blushBeforeButton.setAttribute("aria-pressed", String(blushBefore));
       var text = "";
-      if (!rule) text = t("Choose a face texture to bake a blush.");
+      if (!rule) text = t(blushTextureHint());
       else if (!cheekAvailable()) text = t(cheekReason());
       else if (!cheek) text = cheekError ? t(cheekError) : t("Loading the blush pattern…");
       else if (blushBefore) text = t("Showing before");
@@ -1817,11 +1990,17 @@
       restoreTextureButton.disabled = restoreTextureConfirm.disabled = !canRestoreTexture();
       if (textureRestoreRequest && (textureRestoreRequest.entry !== active || textureRestoreRequest.epoch !== epoch || textureRestoreRequest.stamp !== layerStamp(textureRestoreRequest.entry))) closeTextureRestore();
       var state = active && active.engine && active.engine.getState(); undoButton.disabled = !state || !state.undoCount || !!loading || !canEdit(active); redoButton.disabled = !state || !state.redoCount || !!loading || !canEdit(active);
-      applyButton.disabled = !state || !canEdit(active) || !validSelection(active) || !!incompleteAdjustment() || !!loading || !!previewTimer || !!previewJobs || !!(active && active.encoding) || !!brushStroke || !!floating(active); cancelButton.disabled = !previewTimer && !(active && active.preview) && !previewJobs && !blushPreviewPending();
+      var hasSelection = !!(state && state.selectionActive && state.selectedPixels);
+      var adjustmentBlocked = !state || !canEdit(active) || !!loading || !!pendingRestore || !!brushStroke || !!floating(active);
+      var previewBlocked = adjustmentBlocked || !hasSelection || !!incompleteAdjustment() || !!previewTimer || !!previewJobs;
+      applyButton.disabled = previewBlocked || !!(active && active.encoding); cancelButton.disabled = !previewTimer && !(active && active.preview) && !previewJobs && !blushPreviewPending();
+      costumeControls.preview.disabled = skinControls.preview.disabled = previewBlocked;
+      costumeControls.reset.disabled = skinControls.reset.disabled = skinSampleButton.disabled = excludeSampleButton.disabled = adjustmentBlocked;
+      colorSelectionHint.hidden = skinSelectionHint.hidden = hasSelection;
       labels.forEach(function (pair) { if (pair[0] === applyButton) pair[0].textContent = t(activeTab === "skin" ? "Apply skin tone" : "Apply color"); });
       var blocked = !!active && !canEdit(active); lastEditable = !blocked; readonlyNote.hidden = !(active && !active.standalone && options.isReadOnly && options.isReadOnly());
       [colorL, colorC, colorH, colorStrength, skinL, skinC, skinH, skinStrength, tolerance, feather].forEach(function (control) { control.field.disabled = control.range.disabled = blocked; });
-      [colorMode, targetColor, sourceTone, targetTone].forEach(function (control) { control.disabled = blocked; });
+      [colorMode, targetColor, targetHex, sourceTone, targetTone].forEach(function (control) { control.disabled = blocked; });
       textureSelect.disabled = !catalogue.length || !!loading || !!floating(active); section.classList.toggle("viewer-texture-busy", !!loading || !!previewJobs); updateInformation(); refreshLayers();
       entries.forEach(function (entry) { if (entry.engine && entry.engine.setReadOnly) entry.engine.setReadOnly(!canEdit(entry)); if (entry.canvas) { entry.canvas.style.pointerEvents = loading || pendingRestore ? "none" : ""; entry.canvas.setAttribute("aria-disabled", String(!!loading || !!pendingRestore)); } });
       var pending = hasPending();
@@ -2061,7 +2240,7 @@
       positionExpandedEditor();
       if (!expanded && expandAnchor) { if (expandAnchor.parentNode) expandAnchor.parentNode.insertBefore(section, expandAnchor); expandAnchor.remove(); expandAnchor = null; }
       section.classList.toggle("viewer-texture-expanded", expanded); expandButton.setAttribute("aria-pressed", String(expanded)); expandButton.textContent = t(expanded ? "Collapse editor" : "Expand editor");
-      expandButton.dataset.symbol = expanded ? "↙︎" : "↗︎"; expandButton.title = expandButton.textContent;
+      expandButton.dataset.symbol = expanded ? "↙︎" : "↗︎";
       if (entering) workspace.inspector.open = !section.classList.contains("viewer-texture-compact");
       if (expanded) section.open = true;
       var fit = function () { if (active && active.engine) active.engine.fit(); };
@@ -2266,8 +2445,7 @@
         catalogue = data.textures || []; blushInfo = data.blush || null; waifuAvailable = data.waifu2xAvailable === true;
         var standalone = entries.get("-1:0:standalone"); if (standalone) catalogue.unshift(standalone.record); rebuildTextureSelect();
         say("Choose faces or a texture region before applying color.");
-        if (activeTab === "blush" && !blushRecords().length) setTab("costume");
-        else if (activeTab === "blush") focusBlushTexture();
+        if (activeTab === "blush") focusBlushTexture();
         loadCheek();
       }).catch(function (err) { if (err.name !== "AbortError" && born === epoch) say("", err.message); }).finally(function () { if (born === epoch) { loading = Math.max(0, loading - 1); cataloguePromise = null; } refreshButtons(); });
       return cataloguePromise;
@@ -2461,21 +2639,20 @@
     }
     listen(textureSelect, "change", function () { var record = catalogue.filter(function (r) { return key(r.texture) === textureSelect.value; })[0]; if (record) selectTexture(record.texture).catch(function () {}); });
     listen(sceneSelect, "change", function () { setSceneMode(sceneSelect.value); });
-    listen(selectTool, "change", function () { cancelPreview(); if (active && active.engine) active.engine.setTool(selectTool.value); refreshToolstrip(); });
+    listen(selectTool, "change", function () { cancelPreview(); useSelectionTool(); });
     listen(selectionMode, "change", syncBrush); listen(paintTool, "change", function () { cancelPreview(); selectCanvasTool(); });
     listen(layerName, "change", function () { var name = layerName.value; layerOperation(function () { var state = active.engine.getState(); return active.engine.renameLayer(state.activeLayerId || state.activeLayer, name); }); });
     listen(layerOpacity, "input", function () { layerOpacityValue.textContent = Math.round(+layerOpacity.value) + "%"; });
     listen(layerOpacity, "change", function () { var value = +layerOpacity.value / 100; layerOperation(function () { var state = active.engine.getState(); return active.engine.setLayerOpacity(state.activeLayerId || state.activeLayer, value); }); });
-    listen(colorMode, "change", function () { targetLabel.hidden = colorMode.value !== "colorize"; schedulePreview(); }); listen(targetColor, "input", schedulePreview);
+    listen(colorMode, "change", function () { targetColorRow.hidden = colorMode.value !== "colorize"; schedulePreview(); });
+    listen(targetColor, "input", function () { targetHex.value = targetColor.value.toUpperCase(); schedulePreview(); });
     listen(blushKField, "change", function () { if (!setBlushStrength(blushKField.value)) blushKField.value = String(blushChoice.k); });
     listen(blushKRange, "input", function () { setBlushStrength(Number(blushKRange.value)); });
     listen(blushKeep, "change", function () { setBlushEncoding(blushKeep.checked ? "astc-keep" : "exact"); });
     listen(blushKField, "input", function () { var value = Number(blushKField.value); if (blushKField.value.trim() && Number.isFinite(value) && value > 0 && value <= (B ? B.MAX_K : 4)) setBlushStrength(value); });
-    [sourceTone, targetTone].forEach(function (item) { listen(item, "change", schedulePreview); });
+    [sourceTone, targetTone].forEach(function (item) { listen(item, "change", function () { updateTone(); schedulePreview(); }); });
     [connected, sampleGate].forEach(function (item) { listen(item, "change", function () { syncBrush(); if (active && active.seeds.length) growSelection(active); }); });
     [paintColor, paintAlpha, filled].forEach(function (item) { listen(item, "input", syncBrush); });
-    listen(paintHex, "change", commitPaintHex);
-    listen(paintHex, "keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); commitPaintHex(); } });
     listen(compare, "change", function () { if (active) { if (active.engine) { if (active.engine.setDisplayOverride) active.engine.setDisplayOverride(compare.checked ? active.original : null); else active.engine.setPreviewImage(compare.checked ? active.original : active.preview); } upload(active); } });
     listen(showUV, "change", function () { if (active && active.engine) active.engine.render(); });
     listen(showSelection, "change", function () { selectionAutoHidden = false; syncSelectionDisplay(); });
@@ -2529,7 +2706,17 @@
       changeLayer: changeLayer, clipboardAction: clipboardAction,
       openBlush: function () { section.open = true; setTab("blush"); return true; }, chooseBlushLevel: chooseBlushLevel, chooseBlushType: chooseBlushType, setBlushStrength: setBlushStrength,
       setBlushBefore: setBlushBefore, setBlushEncoding: setBlushEncoding, applyBlush: applyBlush, removeBlush: removeBlush,
-      updateLanguage: function () { labels.forEach(function (pair) { pair[0].textContent = t(pair[1]); }); rebuildTextureSelect(); units.forEach(function (pair) { pair[0].textContent += pair[1]; }); expandButton.textContent = t(expanded ? "Collapse editor" : "Expand editor"); toolButtons.forEach(function (item) { item.node.title = t(item.name); item.node.setAttribute("aria-label", t(item.name)); }); section.querySelectorAll(".viewer-texture-icon-button:not(.viewer-texture-svg-button)").forEach(function (item) { item.title = item.textContent; }); workspace.navigatorButton.setAttribute("aria-label", t("Reposition the canvas view")); showSelection.parentNode.title = t("Color adjustments hide selection tint without clearing the selection."); workspace.resizer.setAttribute("aria-label", t("Resize texture canvas")); workspace.dockResizer.setAttribute("aria-label", t("Resize tool settings")); if (uvControl) uvControl.updateLanguage(); layerSignature = ""; updateInformation(); updateTone(); refreshButtons(); if (statusText || error) say(statusText, error); },
+      updateLanguage: function () {
+        hideTooltip(); labels.forEach(function (pair) { pair[0].textContent = t(pair[1]); }); rebuildTextureSelect();
+        units.forEach(function (pair) { pair[0].textContent += pair[1]; });
+        expandButton.textContent = t(expanded ? "Collapse editor" : "Expand editor");
+        toolButtons.forEach(function (item) { item.node.setAttribute("aria-label", t(item.name)); });
+        zoomOut.setAttribute("aria-label", t("Zoom out")); zoomIn.setAttribute("aria-label", t("Zoom in"));
+        workspace.navigatorButton.setAttribute("aria-label", t("Reposition the canvas view"));
+        showSelection.parentNode.title = t("Color adjustments hide selection tint without clearing the selection.");
+        workspace.resizer.setAttribute("aria-label", t("Resize texture canvas")); workspace.dockResizer.setAttribute("aria-label", t("Resize tool settings"));
+        if (uvControl) uvControl.updateLanguage(); layerSignature = ""; updateInformation(); updateTone(); refreshButtons(); if (statusText || error) say(statusText, error);
+      },
       dispose: function () { if (disposed) return; reset(false, true); disposed = true; if (previewFrame !== null) global.cancelAnimationFrame(previewFrame); listeners.forEach(function (remove) { remove(); }); finishPickerStack(); if (expanded) setExpanded(false); if (uvControl) uvControl.dispose(); if (processor) processor.dispose(); modelCursor.remove(); section.remove(); }
     };
   }

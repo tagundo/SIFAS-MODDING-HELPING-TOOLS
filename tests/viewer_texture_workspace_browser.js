@@ -76,6 +76,36 @@ async function pixel(page, x, y) { const p = await point(page, x, y); await page
 async function rectangle(page, r) { await mode(page, 'select-rectangle'); const a = await point(page, r[0], r[1]), b = await point(page, r[2], r[3]); await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 }); await page.mouse.up(); await idle(page); }
 async function shortcut(page, key) { await page.locator('#viewer-texture-canvas-host canvas:visible').evaluate(e => e.focus({ preventScroll: true })); await page.keyboard.press(key); await idle(page); }
 async function exportedPixels(page) { const edits = await page.evaluate(() => ModelViewer.getTextureTools().getEdits()); assert.equal(edits.length, 1); return py("import base64,io,json,sys;from PIL import Image;im=Image.open(io.BytesIO(base64.b64decode(sys.argv[1].split(',',1)[-1]))).convert('RGBA');print(json.dumps(list(im.tobytes())))", [edits[0].png]); }
+async function toolHelp(page, touch) {
+  const help = page.locator('#viewer-texture-tooltip');
+  const wand = page.locator('[data-texture-tool="select-wand"]');
+  if (touch) {
+    await wand.scrollIntoViewIfNeeded(); const box = await wand.boundingBox();
+    const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+    const cdp = await page.context().newCDPSession(page), initial = (await state(page)).selection.tool;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await help.waitFor({ state: 'visible' });
+    assert.match(await help.textContent(), /색이 비슷한 인접 픽셀/);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await frames(page);
+    assert.equal((await state(page)).selection.tool, initial, 'releasing a long press does not activate the tool');
+    assert(await help.isVisible(), 'the explanation stays readable after releasing the touch');
+    await page.touchscreen.tap(x, y); await frames(page);
+    assert.equal((await state(page)).selection.tool, 'select-wand', 'a subsequent quick tap activates the tool');
+    assert(!(await help.isVisible())); await cdp.detach();
+  } else {
+    await wand.hover(); await help.waitFor({ state: 'visible' });
+    assert.match(await help.textContent(), /색이 비슷한 인접 픽셀/);
+    assert.match(await wand.getAttribute('aria-describedby'), /viewer-texture-tooltip/);
+    const box = await help.boundingBox(); assert(box.x >= 0 && box.x + box.width <= 1440 && box.y >= 0 && box.y + box.height <= 900);
+    await page.mouse.move(2, 2); await help.waitFor({ state: 'hidden' });
+    assert.equal(await wand.getAttribute('aria-describedby'), null);
+    await page.locator('[data-texture-tool="brush"]').focus(); await page.keyboard.press('Tab');
+    await help.waitFor({ state: 'visible' }); assert.match(await help.textContent(), /지우개/);
+    await page.keyboard.press('Escape'); await help.waitFor({ state: 'hidden' });
+    assert((await state(page)).expanded, 'dismissing the tooltip leaves the workspace open');
+  }
+  report.cases.push({ name: touch ? 'touch hold reveals localized tool help without activating, quick tap activates' : 'hover and keyboard reveal localized tool help above editor content' });
+}
 async function startServer() {
   const socket = net.createServer(); await new Promise(r => socket.listen(0, '127.0.0.1', r)); const port = socket.address().port; await new Promise(r => socket.close(r));
   const stream = fs.createWriteStream(path.join(evidence, 'server.log')); const child = spawn(python, ['-B', '-m', 'webtools', '--no-browser', '--host', '127.0.0.1', '--port', String(port)], { cwd: repo, env: { ...process.env, PYTHONPATH: product + path.delimiter + repo, SUKUSTA_DIR: library }, stdio: ['ignore', 'pipe', 'pipe'] }); child.stdout.pipe(stream); child.stderr.pipe(stream); const url = 'http://127.0.0.1:' + port;
@@ -235,7 +265,7 @@ async function compactWorkspace(page) {
   assert((await state(page)).expanded && after.canvas.width > before.canvas.width, 'rotating leaves the expanded editor open');
   const fitted = (await state(page)).selection.view;
   assert(Math.abs(fitted.zoom * fixture.width - (Math.min(after.canvas.width, after.canvas.height) - 16)) < 2, 'Fit follows the rotated canvas');
-  await page.locator('.viewer-texture-view-bar').getByRole('button', { name: '+', exact: true }).click();
+  await page.locator('.viewer-texture-view-bar').getByRole('button', { name: '확대', exact: true }).click();
   await frames(page);
   const zoomed = (await state(page)).selection.view;
   assert(zoomed.zoom > fitted.zoom, 'manual zoom overrides Fit');
@@ -265,8 +295,16 @@ async function compactWorkspace(page) {
     await page.route('**/static/viewer-quality.js', async route => { const response = await route.fetch(), source = await response.text(); await route.fulfill({ response, body: source + '\n(()=>{const create=ViewerQuality.create;ViewerQuality.create=function(){const c=create.apply(this,arguments),render=c.render;c.render=function(scene,camera){window.__workspaceObserved={scene,camera};return render.apply(this,arguments);};return c;};})();' }); });
     await load(page); await page.locator('#viewer-texture-workbench').waitFor(); await page.evaluate(() => ModelViewer.getTextureTools().setExpanded(true)); await frames(page); const initial = await snapshot(page); canvasFirst(initial, profile.name); assert.equal(initial.inspectorOpen, !profile.touch, 'expanded inspector defaults suit the screen size'); await page.screenshot({ path: path.join(evidence, profile.name + '-workspace-initial.png') });
     report.profiles.push({ profile, initial }); report.cases.push({ name: profile.name + ': initial dominant canvas and adjacent visible interaction tools', visibleCanvasAreaFraction: initial.visibleCanvasAreaFraction, canvasWorkbenchAreaFraction: initial.canvasWorkbenchAreaFraction });
+    await toolHelp(page, !!profile.touch);
     if (!profile.touch) { await uvSelection(page); await editSmoke(page); await page.screenshot({ path: path.join(evidence, 'desktop-workspace-editing.png') }); await resizeInspector(page); await resizeCanvasPersistence(page); }
     else { await mode(page, 'pan'); const c = await page.locator('#viewer-texture-canvas-host canvas:visible').boundingBox(), before = (await state(page)).selection.view; await page.mouse.move(c.x + c.width / 2, c.y + c.height / 2); await page.mouse.down(); await page.mouse.move(c.x + c.width / 2 + 20, c.y + c.height / 2 + 15, { steps: 5 }); await page.mouse.up(); await frames(page); const after = (await state(page)).selection.view; assert(before.x !== after.x || before.y !== after.y, 'phone local pan mode moves the actual texture view'); report.cases.push({ name: 'phone canvas-local pan switches interaction without scrolling away' }); await compactWorkspace(page); }
+    if (profile.touch) {
+      const blush = page.locator('#viewer-texture-tab-blush'); await blush.tap(); await frames(page);
+      assert((await state(page)).blush.tabVisible && !(await state(page)).blush.eligible.length);
+      assert.match(await page.locator('#viewer-texture-blush-status').textContent(), /머리 텍스쳐가 없습니다/);
+      assert(await page.locator('#viewer-texture-blush-apply').isDisabled());
+      report.cases.push({ name: 'phone shows the blush tab and explains why a body-only model cannot use it' });
+    }
     await context.close(); currentPage = null;
   }
   assert.deepEqual(report.errors, []); assert.equal(hash(fs.readFileSync(source)), fixtureHash); report.sourceAfter = sourceHashes(); assert.deepEqual(report.sourceAfter, report.sourceBefore, 'relevant production source stayed fixed during proof'); report.status = 'PASS';
