@@ -290,6 +290,10 @@ _TABLES = {
         "Meshes under the head (such as Hair): the game draws every head mesh with the shared head material. The part's texture must fit in free head-texture space outside the face, eyes, mouth and blush; no atlas is made, and the face must be loaded. Body and head meshes draw in the same order with the same outline.":
             "머리 아래 메시(Hair 등): 게임은 머리 아래의 모든 메시를 공용 머리 머티리얼로 그립니다. 이식한 부분의 텍스처는 얼굴·눈·입·홍조 영역을 피해 머리 텍스처의 빈 곳에 들어가야 하며, 아틀라스는 만들지 않고 얼굴도 함께 불러와야 합니다. Body와 머리 메시는 같은 순서와 같은 외곽선으로 그려집니다.",
         "Reuse original UV positions": "원래 UV 위치 재사용",
+        "Reuse original UV positions (overwrite)": "원래 UV 위치 재사용 (겹침 덮어쓰기)",
+        "Reuse original UV positions (keep receiver colors)": "원래 UV 위치 재사용 (받는 의상 색 유지)",
+        "Keep the original UV positions. Donor pixels overwrite overlapping costume areas and may change their color. Full-resolution face protection still applies. No padding is added.": "원래 UV 위치를 유지합니다. 겹치는 의상 영역의 픽셀을 도너 픽셀로 덮어쓰므로 색이 바뀔 수 있습니다. 원본 해상도의 얼굴 보호 영역은 유지됩니다. 패딩은 추가하지 않습니다.",
+        "Keep the original UV positions and the receiving texture resolution. Retain the receiving pixels where occupied and copy donor pixels into unused areas only. No padding is added.": "원래 UV 위치와 받는 텍스처의 해상도를 유지합니다. 겹치는 곳은 받는 의상의 픽셀을 그대로 두고, 비어 있는 곳에만 도너 픽셀을 복사합니다. 패딩은 추가하지 않습니다.",
         "Match corresponding main, rimlight and other UV textures to the larger resolution and keep the original UV positions. If those positions are occupied, use a new atlas. Head meshes are never combined into an atlas. No padding is added.": "메인·림라이트 등 대응 이미지를 각각 큰 쪽 해상도로 맞추고 원래 UV 위치를 유지합니다. 원래 위치가 사용 중이면 새 아틀라스로 합칩니다. 머리 메시는 아틀라스로 합치지 않습니다. 패딩은 추가하지 않습니다.",
         "Move into empty UV areas": "빈 UV 영역으로 이동",
         "Move into empty UV areas (donor 50%)": "빈 UV 영역으로 이동 (도너 50%)",
@@ -846,6 +850,10 @@ _TABLES = {
         "Meshes under the head (such as Hair): the game draws every head mesh with the shared head material. The part's texture must fit in free head-texture space outside the face, eyes, mouth and blush; no atlas is made, and the face must be loaded. Body and head meshes draw in the same order with the same outline.":
             "頭の下のメッシュ（Hairなど）：ゲームは頭の下のすべてのメッシュを共通の頭マテリアルで描画します。パーツのテクスチャは顔・目・口・チークの領域を避けて頭テクスチャの空きに収める必要があり、アトラスは作らず、顔も一緒に読み込む必要があります。Bodyと頭のメッシュは同じ順序・同じアウトラインで描画されます。",
         "Reuse original UV positions": "元のUV位置を再利用",
+        "Reuse original UV positions (overwrite)": "元のUV位置を再利用（重なりを上書き）",
+        "Reuse original UV positions (keep receiver colors)": "元のUV位置を再利用（受け側の色を維持）",
+        "Keep the original UV positions. Donor pixels overwrite overlapping costume areas and may change their color. Full-resolution face protection still applies. No padding is added.": "元のUV位置を維持します。衣装の重なる領域を移植元のピクセルで上書きするため、色が変わることがあります。元の解像度での顔領域の保護は引き続き適用されます。パディングは追加しません。",
+        "Keep the original UV positions and the receiving texture resolution. Retain the receiving pixels where occupied and copy donor pixels into unused areas only. No padding is added.": "元のUV位置と受け側のテクスチャ解像度を維持します。使用中のピクセルはそのままにし、空き領域にだけ移植元のピクセルをコピーします。パディングは追加しません。",
         "Match corresponding main, rimlight and other UV textures to the larger resolution and keep the original UV positions. If those positions are occupied, use a new atlas. Head meshes are never combined into an atlas. No padding is added.": "メイン・リムライトなど対応する画像をそれぞれ大きい方の解像度に合わせ、元のUV位置を維持します。その位置が使用中なら新しいアトラスに結合します。頭のメッシュはアトラスに結合しません。パディングは追加しません。",
         "Move into empty UV areas": "空きUV領域へ移動",
         "Move into empty UV areas (donor 50%)": "空きUV領域へ移動（移植元50%）",

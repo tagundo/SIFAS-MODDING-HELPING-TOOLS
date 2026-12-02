@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 import costume_part_transplant as part
-from graft_uv_reuse import _triangle_texels, prepare_uv_reuse
+from graft_uv_reuse import UV_KEEP_RECEIVER, UV_OVERWRITE, _triangle_texels, prepare_uv_reuse
 from test_graft_texture_atlas import source, image, levels
 
 
@@ -67,6 +67,55 @@ class EmptyUVReuseTests(unittest.TestCase):
             result = prepare_uv_reuse([target, donor], mesh([DONOR, DONOR]), 1, diagnostics=reasons)
         self.assertIsNone(result)
         self.assertIn("already used", reasons[0])
+
+    def test_same_uv_overlap_policy_controls_each_map_and_mip_without_moving_geometry(self):
+        def chain(size, base, coarse):
+            return [image((size >> level,) * 2, coarse if level else base)
+                    for level in range(size.bit_length())]
+
+        target = source("receiver", chain(32, "red", "white"), rim=chain(16, "yellow", "red"))
+        donor = source("donor", chain(32, "blue", "cyan"), rim=chain(16, "lime", "blue"))
+        partial_overlap = ((.025, .025), (.7, .025), (.025, .7))
+        geometry = mesh([RECEIVER, partial_overlap])
+        before = copy.deepcopy(geometry)
+        for mode in (UV_OVERWRITE, UV_KEEP_RECEIVER):
+            with self.subTest(mode=mode):
+                baked = prepare_uv_reuse([target, donor], geometry, 1, uv_placement=mode)
+                self.assertEqual(geometry, before)
+                for transform in baked.transforms:
+                    np.testing.assert_array_equal(transform.remap_uv(partial_overlap), partial_overlap)
+                for slot, receiver_colors, donor_colors in (
+                    ("_MainTex", ("red", "white"), ("blue", "cyan")),
+                    ("_RimlightTex", ("yellow", "red"), ("lime", "blue")),
+                ):
+                    for pixels, original, imported in zip(levels(baked.textures[slot]), receiver_colors, donor_colors):
+                        side = len(pixels)
+                        y = side - 1 - side // 8
+                        overlap = imported if mode == UV_OVERWRITE else original
+                        np.testing.assert_array_equal(pixels[y, side // 8], image((1, 1), overlap).getpixel((0, 0)))
+                        np.testing.assert_array_equal(pixels[y, 3 * side // 8], image((1, 1), imported).getpixel((0, 0)))
+                        np.testing.assert_array_equal(pixels[side // 4, 3 * side // 4], image((1, 1), original).getpixel((0, 0)))
+
+    def test_keep_receiver_fits_larger_donor_and_preserves_a_fully_occupied_map(self):
+        target = source("receiver", [image((32, 32), "red")])
+        donor = source("donor", [image((64, 64), "blue")])
+        baked = prepare_uv_reuse([target, donor], mesh([RECEIVER, RECEIVER]), 1, uv_placement=UV_KEEP_RECEIVER)
+        self.assertTrue(baked.identity)
+        self.assertFalse(baked.textures)
+        self.assertTrue(any("reduced _MainTex" in reason for reason in baked.diagnostics))
+
+    def test_explicit_overlap_protects_reserved_face_texels(self):
+        target = source("receiver", [image((32, 32), "red")])
+        donor = source("donor", [image((32, 32), "blue")])
+        geometry = mesh([RECEIVER, DONOR])
+        reserved = {"rects": [(.55, .55, .69, .69)]}
+        reasons = []
+        self.assertIsNone(prepare_uv_reuse([target, donor], geometry, 1, reserved=reserved,
+                                          uv_placement=UV_OVERWRITE, diagnostics=reasons))
+        self.assertIn("protected face texture texels", reasons[0])
+        kept = prepare_uv_reuse([target, donor], geometry, 1, reserved=reserved, uv_placement=UV_KEEP_RECEIVER)
+        self.assertEqual(kept.reserved_changes["_MainTex"], (0,))
+        self.assertIn("_MainTex", kept.textures)
 
     def test_unused_opaque_black_pixels_are_vacant_by_geometry(self):
         target = source("receiver", [image((32, 32), (0, 0, 0, 255))])

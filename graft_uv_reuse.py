@@ -21,7 +21,10 @@ from graft_texture_atlas import (
 
 RELOCATION_BYTE_BUDGET = 1 << 30
 UV_RELOCATION_DIVISORS = {"move_to_empty": 1, "move_to_empty_half": 2, "move_to_empty_quarter": 4}
-UV_PLACEMENTS = ("same_position", *UV_RELOCATION_DIVISORS, "atlas")
+UV_OVERWRITE = "same_position_overwrite"
+UV_KEEP_RECEIVER = "same_position_keep_receiver"
+UV_OVERLAP_PLACEMENTS = (UV_OVERWRITE, UV_KEEP_RECEIVER)
+UV_PLACEMENTS = ("same_position", *UV_OVERLAP_PLACEMENTS, *UV_RELOCATION_DIVISORS, "atlas")
 
 
 class _CoverageLimit(ValueError):
@@ -250,25 +253,28 @@ def mip_level_range(levels):
 
 def _prepare_same_uv(sources, mesh_tree, original_group_count, *, image_decoder=None,
                      diagnostics=None, max_pixels=16777216, max_total_bytes=RELOCATION_BYTE_BUDGET,
-                     max_raster_tests=100000000, reserved=None, atlas_fallback=True):
+                     max_raster_tests=100000000, reserved=None, atlas_fallback=True, uv_placement=None):
     """Return a same-UV AtlasBake, or None with an optional fallback diagnostic.
 
     sources must align with the mesh's temporary material/submesh groups. The
     first implementation handles one original receiver material and any number
     of selected donor groups with equal native dimensions and mip layouts.
-    Vacancy is required at every slot's base level. Coarser authored levels are
-    copied under their own triangle footprints, with shared receiver/donor mip
-    texels counted in diagnostics. Every other receiver texel stays unchanged.
-    Texels in ``reserved`` count as used by the receiver.
+    Vacancy is required at every slot's base level unless receiver overlap was
+    selected. Reserved base texels remain protected. Every authored mip level
+    uses its own triangle footprint. In keep-receiver mode, both receiver and
+    reserved texels are excluded from donor copies at every level.
     """
     import numpy as np
     from PIL import Image
     import costume_part_transplant as part
 
     sources = list(sources)
+    overwrite_receiver = uv_placement == UV_OVERWRITE
+    keep_receiver = uv_placement == UV_KEEP_RECEIVER
     def decline(reason, kind="other", **details):
         if diagnostics is not None:
-            diagnostics.append(PlacementDecline("Empty UV reuse unavailable: " + str(reason) + _fallback_note(atlas_fallback),
+            prefix = "Original UV overlap unavailable: " if uv_placement in UV_OVERLAP_PLACEMENTS else "Empty UV reuse unavailable: "
+            diagnostics.append(PlacementDecline(prefix + str(reason) + _fallback_note(atlas_fallback),
                                                 kind, **details))
         return None
     if original_group_count != 1:
@@ -356,32 +362,42 @@ def _prepare_same_uv(sources, mesh_tree, original_group_count, *, image_decoder=
             return masks[key]
         # Check every active texture's native sampling footprint before decode.
         for slot, (_, width, height, _, sampler) in slot_objects.items():
-            receiver = coverage(0, width, height, sampler)
+            if keep_receiver or (overwrite_receiver and not reserved):
+                continue
+            receiver = reserved_mask(width, height, sampler) if overwrite_receiver else coverage(0, width, height, sampler)
             for group_index in range(1, len(groups)):
                 if np.any(receiver & coverage(group_index, width, height, sampler)):
+                    if overwrite_receiver:
+                        return decline(slot + " donor UVs touch protected face texture texels", "occupied", slot=slot)
                     return decline(slot + " donor UVs touch texture texels already used by retained receiver triangles"
                                    + (" or by other surfaces of this texture" if reserved else ""), "occupied", slot=slot)
         textures, reserved_changes = {}, {}
         decoder = image_decoder or _decode_default
         coarse_receiver = coarse_donors = 0
         for slot, (objects, width, height, mip_count, sampler) in slot_objects.items():
-            chains = [_mip_images(obj, decoder) for obj in objects]
             base_masks = [coverage(index, width, height, sampler) for index in range(len(groups))]
+            chains = [_mip_images(obj, decoder) for obj in objects]
             for first in range(1, len(groups)):
                 for second in range(1, first):
                     overlap = base_masks[first] & base_masks[second]
+                    if keep_receiver:
+                        overlap &= ~base_masks[0]
                     if np.any(overlap) and np.any(np.asarray(chains[first][0])[overlap] != np.asarray(chains[second][0])[overlap]):
                         return decline(slot + " selected donor groups overlap with different source pixels")
             payload = bytearray()
             changes = []
+            copied = False
             for level in range(mip_count):
                 w, h = max(1, width >> level), max(1, height >> level)
-                receiver = coverage(0, w, h, sampler)
+                receiver = coverage(0, w, h, sampler) if level or keep_receiver else None
                 original = np.asarray(chains[0][level])
                 result = original.copy()
                 prior_donors = np.zeros((h, w), dtype=bool)
                 for group_index in range(1, len(groups)):
                     mask = coverage(group_index, w, h, sampler)
+                    if keep_receiver:
+                        mask = mask & ~receiver
+                        copied = copied or bool(np.any(mask))
                     if level:
                         coarse_receiver += int(np.count_nonzero(receiver & mask))
                         coarse_donors += int(np.count_nonzero(prior_donors & mask))
@@ -393,6 +409,8 @@ def _prepare_same_uv(sources, mesh_tree, original_group_count, *, image_decoder=
                 payload.extend(Image.fromarray(result, "RGBA").transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes())
             if reserved:
                 reserved_changes[slot] = tuple(changes)
+            if keep_receiver and not copied:
+                continue
             template = objects[0]
             tree = copy.deepcopy(template.read_typetree())
             tree.update(m_TextureFormat=4, m_CompleteImageSize=len(payload), m_MipCount=mip_count)
@@ -403,12 +421,17 @@ def _prepare_same_uv(sources, mesh_tree, original_group_count, *, image_decoder=
             if "m_StreamingMipmaps" in tree:
                 tree["m_StreamingMipmaps"] = False
             textures[slot] = AtlasTexture(tree, template, width, height, mip_count)
-        local_diagnostics.append("Reused empty receiver UV areas at the original texture resolution; donor UVs unchanged, selected source pixels copied directly with no padding.")
+        if keep_receiver:
+            local_diagnostics.append("Kept the original UV positions and receiver texels where occupied. Copied donor texels into unused areas only. No padding is added.")
+        elif overwrite_receiver:
+            local_diagnostics.append("Kept the original UV positions and copied selected donor texels into the receiving textures, including occupied areas. No padding is added.")
+        else:
+            local_diagnostics.append("Reused empty receiver UV areas at the original texture resolution; donor UVs unchanged, selected source pixels copied directly with no padding.")
         if coarse_receiver or coarse_donors:
             local_diagnostics.append(f"Authored coarse mip footprints share {coarse_receiver} receiver and {coarse_donors} donor texels; selected donor mip pixels are applied in material order.")
         if reserved:
             local_diagnostics.append(reserved_changes_note(reserved_changes))
-        return AtlasBake(tuple(UVTransform() for _ in sources), textures, tuple(local_diagnostics), False, len(sources),
+        return AtlasBake(tuple(UVTransform() for _ in sources), textures, tuple(local_diagnostics), not textures, len(sources),
                          reserved_changes if reserved else None)
     except (AtlasCompatibilityError, _CoverageLimit, NotImplementedError) as error:
         return decline(error)
@@ -928,6 +951,8 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
     """Use the selected UV placement strategy, or compatible legacy flags.
 
     ``same_position`` matches map sizes and keeps UV coordinates unchanged.
+    ``same_position_overwrite`` also allows replacing occupied receiver texels.
+    ``same_position_keep_receiver`` keeps occupied receiver texels unchanged.
     ``move_to_empty`` retains Main resolution, adapts auxiliary map ratios and
     directly searches a free destination for each donor group. ``atlas``
     requests the caller's atlas path. None retains the older independent
@@ -952,7 +977,7 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
         if diagnostics is not None:
             diagnostics.append("A new texture atlas was explicitly selected.")
         return None
-    if uv_placement == "same_position":
+    if uv_placement in ("same_position", *UV_OVERLAP_PLACEMENTS):
         relocate_empty_uv, upscale_textures_for_uv_reuse = False, True
     elif uv_placement in UV_RELOCATION_DIVISORS:
         from graft_uv_upscale import ReceiverMapsLocked, prepare_upscaled_sources, finish_upscaled_reuse
@@ -988,7 +1013,8 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
         if diagnostics is not None:
             diagnostics.extend(reasons)
         return None
-    result = _prepare_same_uv(sources, mesh_tree, original_group_count, diagnostics=reasons, **options)
+    result = _prepare_same_uv(sources, mesh_tree, original_group_count, diagnostics=reasons,
+                              uv_placement=uv_placement, **options)
     if result is not None:
         return result
     enlarged = locked = None
@@ -998,7 +1024,8 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
         try:
             enlarged = prepare_upscaled_sources(sources, image_decoder=image_decoder,
                                                max_pixels=max_pixels, max_total_bytes=max_total_bytes,
-                                               fixed_receiver=keep_receiver_textures)
+                                               fixed_receiver=keep_receiver_textures,
+                                               fit_receiver=uv_placement == UV_KEEP_RECEIVER)
         except ReceiverMapsLocked as error:
             if not relocate_empty_uv:
                 raise
@@ -1010,7 +1037,7 @@ def prepare_uv_reuse(sources, mesh_tree, original_group_count, *, image_decoder=
         enlarged_options = dict(options, max_total_bytes=max_total_bytes - reserved_bytes)
         enlarged_reasons = []
         result = _prepare_same_uv(enlarged_sources, mesh_tree, original_group_count,
-                                  diagnostics=enlarged_reasons, **enlarged_options)
+                                  diagnostics=enlarged_reasons, uv_placement=uv_placement, **enlarged_options)
         if result is None and relocate_empty_uv:
             result = _prepare_relocated_uv(enlarged_sources, mesh_tree, original_group_count,
                                           diagnostics=enlarged_reasons, **enlarged_options)

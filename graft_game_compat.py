@@ -533,23 +533,23 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
     permits native-resolution placement elsewhere, then falls back to an atlas.
     ``upscale_textures_for_uv_reuse`` first enlarges smaller corresponding
     UV textures to the larger resolution before trying either UV path.
-    An explicit ``uv_placement`` selects same-position reuse, relocation with
-    original main dimensions, or an ordinary atlas; it overrides legacy flags.
+    An explicit ``uv_placement`` selects same-position reuse with optional
+    receiver overlap, relocation with original main dimensions, or an atlas.
     Relocation places every connected UV island of the selection separately.
 
     A head renderer that the client rebinds to BodyPartManager.headMaterial
-    (see the module notes) never gets an atlas or a copied material: donor
-    texels go into the head material's own texture at free texels, avoiding
-    every head surface, the ``face_surfaces`` of the separate facial bundle
+    (see the module notes) never gets an atlas or a copied material. Donor
+    texels use the head material's own textures. The other head surfaces,
+    the ``face_surfaces`` of the separate facial bundle
     (UV0 footprints, or a function returning them, required) and the cheek
-    window. Face bundles are only read for such a head renderer. Every head
-    texture keeps its size and mip count: only smaller donor maps are enlarged
-    to match, and a donor map with finer pixels is refused.
+    window are reserved. Face bundles are only read for such a head renderer.
+    Each head texture retains its size and mip count. Keeping receiver colors
+    fits larger donor maps to that size. The other modes reject larger maps.
     """
     from graft_texture_atlas import AtlasCompatibilityError, MaterialSource, bake_game_atlas
     from graft_atlas_geometry import flatten_material_groups
     from costume_part_transplant import _make_object, _rand_pids
-    from graft_uv_reuse import UV_PLACEMENTS, UV_RELOCATION_DIVISORS, split_uv_islands
+    from graft_uv_reuse import UV_OVERLAP_PLACEMENTS, UV_PLACEMENTS, UV_RELOCATION_DIVISORS, split_uv_islands
 
     if any(type(value) is not bool for value in
            (reuse_empty_uv, relocate_empty_uv, upscale_textures_for_uv_reuse)):
@@ -637,7 +637,7 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
         reuse_options = {"diagnostics": fallback_diagnostics,
                          "upscale_textures_for_uv_reuse": upscale_textures_for_uv_reuse,
                          "uv_placement": uv_placement, "reserved": reserved,
-                         "atlas_fallback": head is None,
+                         "atlas_fallback": head is None and uv_placement not in UV_OVERLAP_PLACEMENTS,
                          # The face, eyes and mouth sample the head textures:
                          # their sizes and texels stay as they are.
                          "keep_receiver_textures": head is not None}
@@ -659,6 +659,10 @@ def bake_renderer_for_game(environment, smr_object, mesh_object=None, *, mesh_tr
         for reason in dict.fromkeys(str(reason) for reason in fallback_diagnostics):
             log(reason)
         raise ValueError(head_placement_refusal(fallback_diagnostics))
+    if baked is None and uv_placement in UV_OVERLAP_PLACEMENTS:
+        for reason in dict.fromkeys(str(reason) for reason in fallback_diagnostics):
+            log(reason)
+        raise ValueError(str(fallback_diagnostics[-1]))
     if baked is None:
         reported_reasons = tuple(dict.fromkeys(str(reason) for reason in fallback_diagnostics))
         for reason in reported_reasons:

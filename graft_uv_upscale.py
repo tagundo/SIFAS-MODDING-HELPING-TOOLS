@@ -97,7 +97,7 @@ class _ResizedTexture:
 
 
 def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_bytes,
-                             preserve_main=False, fixed_receiver=False, donor_divisor=1):
+                             preserve_main=False, fixed_receiver=False, donor_divisor=1, fit_receiver=False):
     """Return enlarged source views, diagnostics and their reserved byte budget.
 
     With ``preserve_main``, Main images stay native and auxiliary maps are
@@ -106,11 +106,14 @@ def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_by
     With ``fixed_receiver`` the receiver (source 0) keeps every map at its own
     size; only smaller donor maps are enlarged to match it, and a donor map
     that needs more texels raises ReceiverMapsLocked (nothing is downscaled).
+    ``fit_receiver`` also keeps the receiver size and allows larger donor maps
+    to be reduced to match it.
     Returns None when no enlargement is necessary. Unsupported combinations
     raise AtlasCompatibilityError before decoding or changing any Unity object.
     Full authored mip chains require an isotropic power-of-two enlargement so
     their authored mip selection can be shifted exactly, rather than regenerated.
     """
+    fixed_receiver = fixed_receiver or fit_receiver
     slots, _ = _check_profiles(sources, [])
     main_sizes = resized_main = None
     if preserve_main:
@@ -147,7 +150,7 @@ def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_by
             if any(value.denominator != 1 for size in exact_sizes for value in size):
                 raise AtlasCompatibilityError(slot + " cannot share the Main pixel ratio at integer texture dimensions")
             sizes = [tuple(int(value) for value in size) for size in exact_sizes]
-        if fixed_receiver and donor_divisor == 1:
+        if fixed_receiver and donor_divisor == 1 and not fit_receiver:
             for index, (key, size) in enumerate(zip(keys, sizes)):
                 if key[0] > size[0] or key[1] > size[1]:
                     density = preserve_main and slot != "_MainTex"
@@ -204,7 +207,8 @@ def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_by
             view_ids[identity] = (lowest, _ResizedTexture(obj, size, count, shift, decoder))
             old = obj.read()
             if size[0] < old.m_Width or size[1] < old.m_Height:
-                messages.append(f"{source.name}: reduced {slot} from {old.m_Width}x{old.m_Height} to {size[0]}x{size[1]} before UV relocation.")
+                use = "to match receiving texels" if fit_receiver else "before UV relocation"
+                messages.append(f"{source.name}: reduced {slot} from {old.m_Width}x{old.m_Height} to {size[0]}x{size[1]} {use}.")
             else:
                 messages.append(f"{source.name}: enlarged {slot} from {old.m_Width}x{old.m_Height} to {size[0]}x{size[1]} for UV reuse with nearest pixels and no padding.")
         path_id, view = view_ids[identity]

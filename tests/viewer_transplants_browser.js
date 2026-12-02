@@ -62,12 +62,12 @@ async function start() {
     page.setDefaultTimeout(45000); await page.goto(server.url);
     await page.waitForFunction(() => window.ModelViewer && typeof openModelViewer === 'function');
     report.uvOptionsForm = { defaultPlacement: 'same_position', locales: [] };
-    const placementChoices = ['same_position', 'move_to_empty', 'move_to_empty_half', 'move_to_empty_quarter', 'atlas'];
+    const placementChoices = ['same_position', 'same_position_overwrite', 'same_position_keep_receiver', 'move_to_empty', 'move_to_empty_half', 'move_to_empty_quarter', 'atlas'];
     const oldUVFields = ['reuse_empty_uv', 'relocate_empty_uv', 'upscale_textures_for_uv_reuse'];
     for (const [language, fieldLabel, labels, noPadding, keepReceiver] of [
-      ['ko', '텍스처·UV 배치 방식', ['원래 UV 위치 재사용', '빈 UV 영역으로 이동', '빈 UV 영역으로 이동 (도너 50%)', '빈 UV 영역으로 이동 (도너 25%)', '새 아틀라스로 합치기'], '패딩은 추가하지 않습니다.', '크기는 유지합니다'],
-      ['ja', 'テクスチャ・UVの配置方法', ['元のUV位置を再利用', '空きUV領域へ移動', '空きUV領域へ移動（移植元50%）', '空きUV領域へ移動（移植元25%）', '新しいテクスチャアトラスを作成'], 'パディングは追加しません。', 'サイズは維持します'],
-      ['en', 'Texture and UV placement', ['Reuse original UV positions', 'Move into empty UV areas', 'Move into empty UV areas (donor 50%)', 'Move into empty UV areas (donor 25%)', 'Build a new texture atlas'], 'No padding is added.', 'keep their original sizes']
+      ['ko', '텍스처·UV 배치 방식', ['원래 UV 위치 재사용', '원래 UV 위치 재사용 (겹침 덮어쓰기)', '원래 UV 위치 재사용 (받는 의상 색 유지)', '빈 UV 영역으로 이동', '빈 UV 영역으로 이동 (도너 50%)', '빈 UV 영역으로 이동 (도너 25%)', '새 아틀라스로 합치기'], '패딩은 추가하지 않습니다.', '크기는 유지합니다'],
+      ['ja', 'テクスチャ・UVの配置方法', ['元のUV位置を再利用', '元のUV位置を再利用（重なりを上書き）', '元のUV位置を再利用（受け側の色を維持）', '空きUV領域へ移動', '空きUV領域へ移動（移植元50%）', '空きUV領域へ移動（移植元25%）', '新しいテクスチャアトラスを作成'], 'パディングは追加しません。', 'サイズは維持します'],
+      ['en', 'Texture and UV placement', ['Reuse original UV positions', 'Reuse original UV positions (overwrite)', 'Reuse original UV positions (keep receiver colors)', 'Move into empty UV areas', 'Move into empty UV areas (donor 50%)', 'Move into empty UV areas (donor 25%)', 'Build a new texture atlas'], 'No padding is added.', 'keep their original sizes']
     ]) {
       await page.evaluate(async language => { await changeLang(language); selectTool('costume_part_transplant'); }, language);
       const form = page.locator('#tool-form'), placement = form.locator('#f_uv_placement');
@@ -85,7 +85,7 @@ async function start() {
         hints[choice] = await placement.locator('xpath=..').locator('.help').innerText();
         assert(hints[choice].includes(choice.endsWith('_half') || choice.endsWith('_quarter') ? keepReceiver : noPadding));
       }
-      assert.equal(new Set(Object.values(hints)).size, 4, 'The two donor sizes share help and the other methods describe their distinct behavior');
+      assert.equal(new Set(Object.values(hints)).size, placementChoices.length - 1, 'The two donor sizes share help and the other methods describe their distinct behavior');
       await placement.selectOption('same_position');
       report.uvOptionsForm.locales.push({ language, fieldLabel, choices: labels, hints, defaultPlacement: 'same_position', legacyCheckboxesAbsent: true, valuesCollected: true });
       await page.evaluate(() => selectTool('lower_body_swap'));
@@ -171,6 +171,11 @@ async function start() {
         const sameHint = await hint.innerText();
         assert(sameHint.includes('keep the original UV positions.'));
         assert(sameHint.includes('If those positions are occupied, use a new atlas.'));
+        await placement.selectOption('same_position_overwrite');
+        assert((await hint.innerText()).includes('overwrite overlapping costume areas'));
+        await placement.selectOption('same_position_keep_receiver');
+        assert((await hint.innerText()).includes('Retain the receiving pixels where occupied'));
+        assert.equal(await page.evaluate(() => ModelViewer.getState().transplants.donors.find(entry => entry.operation === 'part').uvPlacement), 'same_position_keep_receiver');
         await placement.selectOption('atlas');
         assert.equal(await page.evaluate(() => ModelViewer.getState().transplants.donors.find(entry => entry.operation === 'part').uvPlacement), 'atlas');
         const atlasHint = await hint.innerText();

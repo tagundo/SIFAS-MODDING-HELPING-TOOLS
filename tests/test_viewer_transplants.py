@@ -133,10 +133,11 @@ class ViewerTransplantTests(unittest.TestCase):
 
     def test_explicit_uv_placement_is_strict_and_overrides_old_flag_combinations(self):
         import costume_part_transplant as part
+        from graft_uv_reuse import UV_PLACEMENTS
         for invalid in ('', 'unknown', None, False, 0, 1, [], {}):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'UV placement'):
                 viewer_transplants.validate_request(self.request(operation='part', uvPlacement=invalid))
-        for placement in ('same_position', 'move_to_empty', 'move_to_empty_half', 'move_to_empty_quarter', 'atlas'):
+        for placement in UV_PLACEMENTS:
             with self.subTest(placement=placement), patch.object(part, 'transplant_part', wraps=part.transplant_part) as transplant:
                 request = self.request(operation='part', partRoot='BreastSize', uvPlacement=placement,
                                        reuseEmptyUV=False, relocateEmptyUV=True)
@@ -147,8 +148,9 @@ class ViewerTransplantTests(unittest.TestCase):
 
     def test_real_lower_body_swap_replaces_only_the_selected_vertical_band(self):
         import costume_part_transplant as part
+        from graft_uv_reuse import UV_PLACEMENTS
         default_bundle = None
-        for placement in (None, "atlas", "same_position", "move_to_empty", "move_to_empty_half", "move_to_empty_quarter"):
+        for placement in (None, *UV_PLACEMENTS):
             with self.subTest(placement=placement), patch.object(part, "transplant_part", wraps=part.transplant_part) as transplant:
                 options = {"uvPlacement": placement} if placement is not None else {}
                 output = self.run_graft(self.request(operation="lower", cutLow=.5, cutHigh=.96, **options))

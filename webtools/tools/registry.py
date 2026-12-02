@@ -99,6 +99,12 @@ def _uv_placement_field(default):
              "help": "Match corresponding main, rimlight and other UV textures to the larger resolution "
                      "and keep the original UV positions. If those positions are occupied, use a new atlas. "
                      "Head meshes are never combined into an atlas. No padding is added."},
+            {"value": "same_position_overwrite", "label": "Reuse original UV positions (overwrite)",
+             "help": "Keep the original UV positions. Donor pixels overwrite overlapping costume areas and "
+                     "may change their color. Full-resolution face protection still applies. No padding is added."},
+            {"value": "same_position_keep_receiver", "label": "Reuse original UV positions (keep receiver colors)",
+             "help": "Keep the original UV positions and the receiving texture resolution. Retain the receiving "
+                     "pixels where occupied and copy donor pixels into unused areas only. No padding is added."},
             {"value": "move_to_empty", "label": "Move into empty UV areas",
              "help": "Keep main-texture resolution, match auxiliary-map ratios, and move each selected UV island "
                      "with its textures into unused space. If no space fits, use a new atlas. Head meshes are "
