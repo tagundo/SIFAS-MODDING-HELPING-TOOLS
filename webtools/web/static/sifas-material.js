@@ -613,7 +613,8 @@
       outline.defaultAttributeValues._sifas_outline_width = [-1];
       ownedMaterials.add(main); ownedMaterials.add(outline);
       var pair = { main: main, outline: outline, uniforms: uniforms, features: features, usable: true,
-        sourceName: original.name, cheek: null, cheekLayers: [], cheekDepth: 0, outlineStencilComp: outlineStencilComp,
+        sourceName: original.name, cheek: null, cheekLayers: [], cheekDepth: 0,
+        outlineStencilComp: outlineStencilComp, originalOutlineStencilComp: outlineStencilComp,
         ambient: uniforms.uAmbientColor.value.clone(), tint: uniforms.uTintColor.value.clone(),
         rim: { color: uniforms.uRimlightColor.value.clone(), direction: uniforms.uRimlightDirection.value.clone(),
           intensity: uniforms.uRimglightIntensity.value, power: uniforms.uRimglightPower.value } };
@@ -902,6 +903,16 @@
           if (rimlightEnabled) pair.main.defines.SIFAS_RIMLIGHT = 1;
           else delete pair.main.defines.SIFAS_RIMLIGHT;
           pair.main.needsUpdate = true;
+        });
+        if (options.onChange) options.onChange();
+      },
+      setOutlineVisibility: function (value) {
+        if (disposed || liveMember || memberProp) return;
+        var comparison = null;
+        if (value === "character") comparison = 3;
+        if (value === "silhouette") comparison = 8;
+        materialCache.forEach(function (pair) {
+          setOutlineStencil(pair, comparison ?? pair.originalOutlineStencilComp);
         });
         if (options.onChange) options.onChange();
       },

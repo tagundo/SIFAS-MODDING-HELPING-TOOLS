@@ -42,13 +42,13 @@ const root = path.resolve(__dirname, '..');
       const camera = new T.PerspectiveCamera(35, 1, .01, 10); camera.position.set(0, 0, 3); camera.lookAt(0, 0, 0);
       // GLB textures: 0 main, 1 rim mask, 2/3 cheek array slices 0/1.
       const textures = [image([200, 180, 160, 255]), image([255, 0, 0, 255]), image([128, 64, 255, 255]), image([255, 128, 64, 255])];
-      async function build({ live, rimlight = true, backFacing = false, keywords = [], cheek = 'layers', authoredRim = 1, shared }) {
+      async function build({ live, rimlight = true, backFacing = false, keywords = [], cheek = 'layers', authoredRim = 1, authoredStencil = 8, shared }) {
         const scene = new T.Scene(); scene.background = new T.Color(0x202020);
         const geometry = new T.PlaneBufferGeometry(1, 1);
         geometry.setAttribute('_sifas_color', new T.Float32BufferAttribute(Array(4).fill([1, 1, 1, 1]).flat(), 4));
         const original = new T.MeshBasicMaterial({ map: textures[0] });
         original.name = 'head';
-        const floats = { _RimglightIntensity: authoredRim, _RimglightPower: 1, _CullMode: 2, _OutlineStencilComp: 8,
+        const floats = { _RimglightIntensity: authoredRim, _RimglightPower: 1, _CullMode: 2, _OutlineStencilComp: authoredStencil,
           _CheekIntensity: 0, _CheekTexArrayIndex: 0 };
         const cheekSlot = cheek === 'layers' ? { _CheekTex: { index: 2, arrayLayer: 0, name: 'cheek_array', depth: 2,
           layers: [{ index: 2, arrayLayer: 0, name: 'cheek_array' }, { index: 3, arrayLayer: 1, name: 'cheek_array' }],
@@ -68,7 +68,7 @@ const root = path.resolve(__dirname, '..');
           const pixel = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
           return Array.from(pixel.slice(0, 3));
         }
-        return { controller, mesh, draw, uniforms: mesh.material.uniforms,
+        return { controller, scene, mesh, draw, uniforms: mesh.material.uniforms,
           stencil: () => [outline.material.stencilFunc, mesh.material.userData.sifasRuntime.outlineStencilComp],
           defined: (name) => !!mesh.material.defines[name] };
       }
@@ -119,6 +119,22 @@ const root = path.resolve(__dirname, '..');
       out.shellAlways = shell.draw();
       shell.controller.setLiveLighting({ rim });
       out.shellEqual = shell.draw();
+      const preview = await build({ live: false, backFacing: true, authoredStencil: 3 });
+      out.preview = { original: preview.draw() };
+      preview.controller.setOutlineVisibility('silhouette');
+      out.preview.silhouette = preview.draw();
+      preview.controller.setOutlineVisibility('character');
+      out.preview.characterOnBackground = preview.draw();
+      const body = new T.Mesh(new T.PlaneBufferGeometry(1, 1), new T.MeshBasicMaterial({
+        color: 0x445566, stencilWrite: true, stencilRef: 1, stencilZPass: T.ReplaceStencilOp
+      }));
+      body.renderOrder = -1; body.position.z = -.2; preview.scene.add(body);
+      out.preview.characterOnBody = preview.draw();
+      body.position.z = .2;
+      out.preview.characterOccluded = preview.draw();
+      preview.scene.remove(body);
+      preview.controller.setOutlineVisibility('original');
+      out.preview.restored = [preview.stencil(), preview.draw()];
       // 4. Cheek slices: a stock head (no _CHEEK_ON) starts without the term.
       out.cheekInitial = live.defined('SIFAS_CHEEK');
       live.controller.setLiveLighting({ rim: { ...rim, intensity: 0 } });
@@ -189,6 +205,12 @@ const root = path.resolve(__dirname, '..');
     // 3: outline color is the main texel * .35 (70, 63, 56) over a 32-grey background.
     near(result.shellAlways, [70, 63, 56], 'Always draws the outline-only pixel', 3);
     near(result.shellEqual, [32, 32, 32], 'Equal drops the outline outside stencil-1 pixels', 1);
+    assert.deepEqual(result.preview.original, result.shellEqual, 'original mode uses the file stencil');
+    assert.deepEqual(result.preview.silhouette, result.shellAlways, 'silhouette preview draws against the background');
+    assert.deepEqual(result.preview.characterOnBackground, result.shellEqual, 'character preview clips against the background');
+    assert.deepEqual(result.preview.characterOnBody, result.shellAlways, 'character preview draws over a body pixel');
+    assert.notDeepEqual(result.preview.characterOccluded, result.shellAlways, 'foreground geometry still occludes an outline');
+    assert.deepEqual(result.preview.restored, [[result.Equal, 3], result.shellEqual], 'original mode restores the file stencil');
     // 4
     assert.equal(result.cheekInitial, false, 'no authored _CHEEK_ON: the static variant has no cheek term');
     assert.deepEqual(result.cheek.zero.pixel, result.cheek.plain, 'cheek intensity 0 draws the untinted surface');

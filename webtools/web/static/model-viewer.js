@@ -50,6 +50,8 @@
   var rimlightPreference = false;
   var MATCAP_KEY = "elichika.viewer.matcap.v1";
   var matcapPreference = true;
+  var OUTLINE_VISIBILITY_KEY = "elichika.viewer.outline-visibility.v1";
+  var outlineVisibility = "original";
   var NEAR_CLIP_KEY = "elichika.viewer.near-clip.v1";
   var nearClipPreference = { enabled: false, distance: 0.03 };
   var frame = 0;
@@ -1975,6 +1977,7 @@
       node("tab-viewer").classList.add("viewer-has-model");
       scene.add(model);
       materialController = pendingMaterials;
+      if (materialController && outlineVisibility !== "original") materialController.setOutlineVisibility(outlineVisibility);
       pendingMaterials = null;
       pendingModel = null;
       if (window.ViewerRig) {
@@ -2339,6 +2342,10 @@
     try { matcapPreference = window.localStorage.getItem(MATCAP_KEY) !== "false"; } catch (_) {}
     node("viewer-matcap").checked = matcapPreference;
     try {
+      var savedOutlineVisibility = window.localStorage.getItem(OUTLINE_VISIBILITY_KEY);
+      if (savedOutlineVisibility === "character" || savedOutlineVisibility === "silhouette") outlineVisibility = savedOutlineVisibility;
+    } catch (_) {}
+    try {
       var savedClip = JSON.parse(window.localStorage.getItem(NEAR_CLIP_KEY) || "null");
       if (savedClip && typeof savedClip.enabled === "boolean" && Number.isFinite(savedClip.distance) && savedClip.distance >= 0.001 && savedClip.distance <= 10)
         nearClipPreference = { enabled: savedClip.enabled, distance: savedClip.distance };
@@ -2346,6 +2353,12 @@
     refreshNearClipControls(false);
     if (window.ViewerOutlines) outlineController = window.ViewerOutlines.create({
       translate: t,
+      getVisibility: function () { return outlineVisibility; },
+      setVisibility: function (value) {
+        outlineVisibility = value;
+        try { window.localStorage.setItem(OUTLINE_VISIBILITY_KEY, value); } catch (_) {}
+        if (materialController) materialController.setOutlineVisibility(value);
+      },
       onChange: function () {
         if (outlineController && outlineController.isSceneEditing && outlineController.isSceneEditing() && textureToolsController) textureToolsController.setSceneMode("orbit");
         if (interactionController) interactionController.refresh();

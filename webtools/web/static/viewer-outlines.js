@@ -3,6 +3,11 @@
   "use strict";
   var words = {
     "Character outline": ["캐릭터 외곽선", "キャラクターの輪郭線"],
+    "Outline visibility (preview)": ["외곽선 표시 범위 (미리보기)", "輪郭線の表示範囲（プレビュー）"],
+    "Use model settings": ["모델 원본 설정", "モデルの設定を使う"],
+    "On body and clothing only": ["신체와 의상 위에만 표시", "体と衣装の上にのみ表示"],
+    "Include silhouette against the background": ["배경 앞 실루엣에도 표시", "背景に接するシルエットにも表示"],
+    "Applies to supported outlines in High-quality 3D.": ["고품질 3D의 지원 외곽선에 적용됩니다.", "高品質3Dで対応する輪郭線に適用されます。"],
     "All editable meshes": ["편집 가능한 메시 전체", "編集可能なメッシュすべて"],
     "Not editable": ["편집 불가", "編集不可"],
     "Meshes: {total} · Editable: {editable}": ["전체 메시 {total}개 · 편집 가능 {editable}개", "メッシュ数：{total} · 編集可能：{editable}"],
@@ -88,6 +93,13 @@
     function field(text, input) { var label = make("label"); label.append(make("span", text), input); return label; }
     function button(text, id, fn) { var node = make("button", text); node.type = "button"; node.id = id; node.addEventListener("click", fn); return node; }
     var summary = make("summary", "Character outline"), body = make("div"), select = make("select"); select.id = "viewer-outline-mesh";
+    var visibility = make("select"); visibility.id = "viewer-outline-visibility";
+    [["original", "Use model settings"], ["character", "On body and clothing only"], ["silhouette", "Include silhouette against the background"]].forEach(function (row) {
+      var option = make("option", row[1]); option.value = row[0]; visibility.append(option);
+    });
+    visibility.value = options.getVisibility();
+    var visibilityHelp = make("p", "Applies to supported outlines in High-quality 3D."); visibilityHelp.className = "viewer-render-note";
+    visibilityHelp.id = "viewer-outline-visibility-help"; visibility.setAttribute("aria-describedby", visibilityHelp.id);
     var strength = make("label"), range = make("input"), number = make("input"), output = make("output");
     range.type = "range"; range.min = "0"; range.max = "200"; range.step = "1"; range.id = "viewer-outline-range";
     number.type = "number"; number.min = "0"; number.max = "200"; number.step = "any"; number.id = "viewer-outline-number";
@@ -119,7 +131,7 @@
     var scope = make("p", "Verified companion face meshes include the jaw. Saving writes new model and face copies."); scope.className = "viewer-render-note";
     var sourceWidth = make("p"); sourceWidth.id = "viewer-outline-source-width"; sourceWidth.className = "viewer-render-note";
     var inventoryCount = make("p"); inventoryCount.id = "viewer-outline-inventory-count"; inventoryCount.className = "viewer-render-note";
-    body.append(field("Outline mesh", select), inventoryCount, strength, reset, sourceWidth, field("All vertex width to apply (0–255)", absolute), absoluteApply, absoluteHelp, detail, historyButtons, status, copyDiagnostics, diagnosticsStatus, diagnosticsText, bounds, scope); panel.append(summary, body);
+    body.append(field("Outline visibility (preview)", visibility), visibilityHelp, field("Outline mesh", select), inventoryCount, strength, reset, sourceWidth, field("All vertex width to apply (0–255)", absolute), absoluteApply, absoluteHelp, detail, historyButtons, status, copyDiagnostics, diagnosticsStatus, diagnosticsText, bounds, scope); panel.append(summary, body);
     host.insertBefore(panel, document.getElementById("viewer-body-adjustments"));
     var disposed = false, refreshing = false, updating = false, currentRig = null, cacheKey = "", applied = "", controlBefore = null, cachedCatalogue = null, languageKey = "";
     var editRig = null, editRevision = null, editValues = [], editJSON = "[]", pickCache = null, paintFrame = 0, pendingPaint = [], pointPoseKey = "";
@@ -313,6 +325,7 @@
       input.addEventListener("change", finishControl); input.addEventListener("blur", finishControl);
     });
     select.addEventListener("change", function () { number.setCustomValidity(""); refresh(); notify(); });
+    visibility.addEventListener("change", function () { options.setVisibility(visibility.value); });
     sceneMode.addEventListener("change", function () { if (sceneMode.value === "paint") { panel.open = true; detail.open = true; } if (options.onSceneModeChange) options.onSceneModeChange(sceneMode.value); notify(); });
     showVertices.addEventListener("change", function () { pointKey = ""; notify(); });
     width.addEventListener("input", function () { widthValue(); notify(); }); absolute.addEventListener("input", function () { absoluteValue(); notify(); }); radius.addEventListener("input", function () { if (cursor) cursor.style.width = cursor.style.height = Number(radius.value) * 2 + "px"; });

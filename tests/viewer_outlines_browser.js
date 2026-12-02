@@ -107,6 +107,26 @@ async function run() {
     const order = await page.evaluate(() => Array.from(document.getElementById('viewer-control-panel').children).map(node => node.id));
     assert(order.indexOf('viewer-outline-card') > order.indexOf('viewer-expression-adjustments') && order.indexOf('viewer-outline-card') < order.indexOf('viewer-body-adjustments'), 'Outline follows expressions and precedes body controls');
     await page.locator('#viewer-outline-card').evaluate(node => node.open = true);
+    const outlineStencil = () => page.evaluate(() => {
+      const values = [];
+      window.__outlineRoot.traverse(node => {
+        if (node.material?.userData?.sifasRuntime) values.push(node.material.userData.sifasRuntime.outlineStencilComp);
+      });
+      return values;
+    });
+    const originalStencil = await outlineStencil();
+    assert(originalStencil.length > 0);
+    await choose(page, '#viewer-outline-visibility', 'character');
+    assert.deepEqual(await outlineStencil(), originalStencil.map(() => 3));
+    await choose(page, '#viewer-outline-visibility', 'silhouette');
+    assert.deepEqual(await outlineStencil(), originalStencil.map(() => 8));
+    await page.reload();
+    await page.waitForFunction(() => window.ModelViewer && document.getElementById('viewer-outline-visibility'));
+    await open(page, sources);
+    assert.equal(await page.locator('#viewer-outline-visibility').inputValue(), 'silhouette');
+    assert.deepEqual(await outlineStencil(), originalStencil.map(() => 8));
+    await choose(page, '#viewer-outline-visibility', 'original');
+    assert.deepEqual(await outlineStencil(), originalStencil);
     await choose(page, '#viewer-outline-mesh', catalogue.meshes[0].id); await field(page, '#viewer-outline-number', 50);
     assert.deepStrictEqual(await page.evaluate(() => ModelViewer.getAuthoringState().outlines), [{ id: catalogue.meshes[0].id, factor: .5 }]);
     assert.equal(await page.locator('#viewer-save').isDisabled(), false, 'An outline-only edit enables normal Save');
