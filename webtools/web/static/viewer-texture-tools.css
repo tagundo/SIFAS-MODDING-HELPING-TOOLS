@@ -60,7 +60,7 @@
 .viewer-texture-quick-options .viewer-texture-field { flex: 0 0 auto; }
 .viewer-texture-quick-options .viewer-texture-field > span { display: none; }
 .viewer-texture-canvas-frame { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 4px; min-width: 0; height: var(--texture-canvas-height); min-height: 220px; }
-.viewer-texture-tool-rail { display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); scrollbar-width: thin; }
+.viewer-texture-tool-rail { display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 0; overflow-y: auto; overscroll-behavior-x: contain; padding: 1px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); scrollbar-width: thin; }
 .viewer-texture-tool-rail > button { flex: 0 0 32px; }
 .viewer-texture-canvas-host { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 .viewer-texture-canvas-pane { width: 100%; height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 7px; box-sizing: border-box; background: var(--panel2); }
@@ -70,11 +70,11 @@
 .viewer-texture-inspector-resizer { display: none; min-width: 8px; cursor: ew-resize; touch-action: none; }
 .viewer-texture-inspector { min-width: 0; margin: 0; border-top: 1px solid var(--line); }
 .viewer-texture-inspector > summary { cursor: pointer; min-height: 32px; padding: 7px 3px; box-sizing: border-box; font-size: 12px; }
-.viewer-texture-properties { display: grid; gap: 9px; padding: 4px; min-width: 0; max-height: 440px; overflow: auto; overscroll-behavior: contain; }
+.viewer-texture-properties { display: grid; gap: 9px; padding: 4px; min-width: 0; }
 .viewer-texture-properties > details > summary { cursor: pointer; padding: 6px 0; font-size: 11px; }
 .viewer-texture-hint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 .viewer-texture-status-bar { display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; }
-.viewer-texture-info, .viewer-texture-status { display: block; min-width: 0; font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; max-height: 3em; overflow: auto; }
+.viewer-texture-info, .viewer-texture-status { display: block; min-width: 0; font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .viewer-texture-error { color: var(--err); }
 .viewer-texture-color-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .viewer-texture-color-actions > .viewer-texture-selection-toggle { flex: 0 0 auto; min-height: 32px; }
@@ -109,14 +109,15 @@
 .viewer-texture-expanded .viewer-texture-workbench { flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, 1fr) 0 0; }
 .viewer-texture-expanded.viewer-texture-inspector-open .viewer-texture-workbench { grid-template-columns: minmax(0, 1fr) 8px minmax(190px, var(--texture-inspector-width)); }
 .viewer-texture-expanded .viewer-texture-canvas-frame { flex: 1 1 0; height: auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.viewer-texture-expanded .viewer-texture-tool-rail { overscroll-behavior: contain; }
 .viewer-texture-expanded .viewer-texture-inspector-resizer { display: block; }
 .viewer-texture-expanded:not(.viewer-texture-inspector-open) .viewer-texture-inspector-resizer, .viewer-texture-expanded:not(.viewer-texture-inspector-open) .viewer-texture-inspector { display: none; }
 .viewer-texture-expanded .viewer-texture-inspector { min-height: 0; border: 1px solid var(--line); border-radius: 7px; display: flex; flex-direction: column; overflow: hidden; }
-.viewer-texture-expanded .viewer-texture-properties { flex: 1 1 auto; min-height: 0; max-height: none; align-content: start; }
+.viewer-texture-expanded .viewer-texture-properties { flex: 1 1 auto; min-height: 0; align-content: start; overflow: auto; overscroll-behavior: contain; }
 .viewer-texture-model-brush-cursor { position: fixed; z-index: 1300; transform: translate(-50%, -50%); border: 1.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #202020, inset 0 0 0 1px #20202088; background: #ffc3301a; pointer-events: none; box-sizing: border-box; }
 .viewer-texture-model-brush-cursor.subtract { border-color: #ff7985; background: #ff30401a; }
 .viewer-texture-layers { display: grid; gap: 5px; min-width: 0; padding-top: 6px; border-top: 1px solid var(--line); }
-.viewer-texture-layer-list { display: grid; gap: 2px; max-height: 180px; overflow: auto; min-width: 0; }
+.viewer-texture-layer-list { display: grid; gap: 2px; min-width: 0; }
 .viewer-texture-layer-row { display: flex; align-items: center; gap: 4px; padding: 2px 3px; border: 1px solid transparent; border-radius: 5px; min-width: 0; }
 .viewer-texture-layer-row.active { border-color: var(--accent); background: var(--panel2); }
 .viewer-texture-layer-row input[type="checkbox"] { flex: 0 0 auto; width: auto; min-height: 0; }
@@ -145,6 +146,8 @@
   .viewer-texture-tool-rail { flex: 0 0 calc(var(--texture-control-size) + 2px); flex-direction: row; overflow-x: auto; overflow-y: hidden; justify-content: flex-start; }
   .viewer-texture-tool-rail > button { flex: 0 0 var(--texture-control-size); }
   .viewer-texture-canvas-host { flex: 1 1 auto; }
+  /* Let a finger reach the panel's scroll surface alongside the drawing area. */
+  .viewer-texture-tools:not(.viewer-texture-expanded) .viewer-texture-canvas-host { width: auto; margin-inline-end: 24px; }
   .viewer-texture-canvas-resizer { flex-basis: 16px; height: 16px; }
   .viewer-texture-canvas-resizer::after { top: 6px; }
   .viewer-texture-view-bar, .viewer-texture-color-actions > .viewer-texture-selection-toggle { min-height: var(--texture-control-size); }
@@ -194,8 +197,11 @@
 .viewer-texture-short .viewer-texture-inspector[open] { inset: 0 0 0 auto; width: min(42%, 300px); height: 100%; }
 
 .viewer-texture-selection-menu[open] > .viewer-texture-menu-body { display: flex; flex-direction: column; gap: 6px; position: absolute; top: calc(100% + 3px); right: 0; z-index: 12; width: min(248px, 100%); max-height: min(420px, 54dvh); overflow-y: auto; overscroll-behavior: contain; padding: 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 5px 15px #0002; }
-.viewer-texture-uv-move > summary { cursor: pointer; padding: 5px 0; align-content: center; }
-.viewer-texture-uv-move > :not(summary) { margin-block: 5px; }
+.viewer-uv-move-controls { display: grid; gap: 8px; min-width: 0; }
+.viewer-uv-move-controls > :empty { display: none; }
+.viewer-uv-move-controls .viewer-texture-row { align-items: end; }
+.viewer-uv-move-controls .viewer-texture-field > select { max-width: none; }
+.viewer-uv-move-controls .viewer-texture-check { margin-block: 3px; }
 .viewer-texture-selection-menu .viewer-texture-actions + .viewer-texture-actions { border-top: 1px solid var(--line); padding-top: 6px; }
 .viewer-texture-floating-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 4px; background: var(--panel2); border: 1px solid var(--accent); border-radius: 6px; }
 

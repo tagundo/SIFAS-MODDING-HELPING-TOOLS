@@ -1,7 +1,7 @@
 /* Pixel editing and masks for the model texture tools. No source files are changed.
  *
  * TexturePaintEngine.create({canvas?, onChange?, onSelectionChange?, onPick?,
- *   onViewChange?, onError?, drawOverlay?, maxHistoryBytes?, maxHistoryEntries?})
+ *   onViewChange?, onError?, drawOverlay?, zoomOnWheel?, maxHistoryBytes?, maxHistoryEntries?})
  * accepts top-left, straight-alpha RGBA image coordinates. setImage/getImage and
  * applyImageData use {width,height,data:Uint8ClampedArray}. getImage() copies;
  * getImage(false) is a read-only live view. getMask() copies coverage bytes, or
@@ -789,7 +789,12 @@
       listen("pointercancel", function (event) { pointers.delete(event.pointerId); cancelStroke(); if (!pointers.size) pinch = null; });
       listen("lostpointercapture", function (event) { if (pointers.has(event.pointerId)) { pointers.delete(event.pointerId); cancelStroke(); if (!pointers.size) pinch = null; } });
       listen("pointerleave", function () { hover = null; redraw(); }); listen("contextmenu", function (event) { event.preventDefault(); });
-      listen("wheel", function (event) { if (!doc) return; event.preventDefault(); var p = local(event), q = viewToImage(p), zoom = clamp(view.zoom * Math.exp(-event.deltaY * .0015), .025, 128); setView({ zoom: zoom, x: p.x - q.x * zoom, y: p.y - q.y * zoom }); }, null, { passive: false });
+      listen("wheel", function (event) {
+        if (!doc || options.zoomOnWheel && !options.zoomOnWheel(event)) return;
+        event.preventDefault();
+        var p = local(event), q = viewToImage(p), zoom = clamp(view.zoom * Math.exp(-event.deltaY * .0015), .025, 128);
+        setView({ zoom: zoom, x: p.x - q.x * zoom, y: p.y - q.y * zoom });
+      }, null, { passive: false });
       listen("keydown", function (event) { if (event.code === "Space") { event.preventDefault(); event.stopPropagation(); space = true; redraw(); } else if (handleShortcut(event)) event.stopPropagation(); });
       listen("keyup", function (event) { if (event.code === "Space") { space = false; redraw(); } });
       listen("blur", function () { space = false; });

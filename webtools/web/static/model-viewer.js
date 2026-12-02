@@ -148,8 +148,11 @@
   }
   function t(key) { return config && config.translate ? config.translate(key) : key; }
   function interactionSources() {
+    var uvMoveTitle = node("viewer-texture-uv-move-toggle");
     return [
       { id: "texture", label: t("Texture"), control: "viewer-texture-scene-mode", panel: "viewer-texture-tools" },
+      { id: "uv-move", label: uvMoveTitle && uvMoveTitle.textContent,
+        control: "viewer-uv-move-scene-mode", panel: "viewer-uv-move-panel" },
       { id: "modify", label: t("Mesh modify"), control: "viewer-mesh-modify-scene-mode", panel: "viewer-mesh-modify" },
       { id: "delete", label: t("Mesh deleter"), control: "viewer-mesh-deleter-scene-mode", panel: "viewer-mesh-deleter" },
       { id: "outline", label: t("Character outline"), control: "viewer-outline-scene-mode", panel: "viewer-outline-card" }
@@ -163,9 +166,9 @@
       var control = node(source.control), panel = node(source.panel); if (!control || !panel) return;
       Array.prototype.forEach.call(control.options, function (option) {
         if (option.value === "orbit") return;
-        var activeMode = panel.open && control.value === option.value;
+        var activeMode = panel.open && !panel.classList.contains("panel-setting-hidden") && control.value === option.value;
         if (source.id === "outline") activeMode = !!outlineActive && control.value === option.value;
-        else if (source.id !== "texture" && (textureMode && textureMode !== "orbit" || outlineActive)) activeMode = false;
+        else if (source.id !== "texture" && source.id !== "uv-move" && (textureMode && textureMode !== "orbit" || outlineActive)) activeMode = false;
         result.push({ key: source.id + ":" + option.value, group: source.label, label: option.textContent,
           control: source.control, panel: source.panel, active: !!activeMode,
           disabled: !model || loading || lost || readOnly || control.disabled || option.disabled });
@@ -185,7 +188,7 @@
     leaveInteractionEditing();
     var source = interactionSources().find(function (value) { return value.id === key.split(":")[0]; }), panel = node(source.panel), control = node(source.control);
     panel.open = true;
-    if (source.id === "texture") textureToolsController.setSceneMode(key.slice(key.indexOf(":") + 1));
+    if (source.id === "texture" || source.id === "uv-move") textureToolsController.setSceneMode(key.slice(key.indexOf(":") + 1), source.id === "uv-move");
     else if (source.id === "outline") outlineController.setSceneEditing(true);
     else { control.value = key.slice(key.indexOf(":") + 1); control.dispatchEvent(new Event("change", { bubbles: true })); }
     requestRender(); return true;
@@ -204,7 +207,7 @@
     var editing = interactionActions().find(function (action) { return action.active; });
     var last = interactionController && interactionController.getState().edit;
     var source = (editing ? editing.key : last || "").split(":")[0];
-    return source === "texture" ? textureToolsController : source === "modify" || source === "delete" ? meshToolsController : null;
+    return source === "texture" || source === "uv-move" ? textureToolsController : source === "modify" || source === "delete" ? meshToolsController : null;
   }
   function basename(path) { return String(path).replace(/\/+$/, "").split("/").pop(); }
   // Readable member/costume names of chosen files (POST /api/viewer/model-labels).

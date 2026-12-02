@@ -251,6 +251,7 @@
     "Reposition the canvas view": ["캔버스 보기 위치 이동", "キャンバスの表示位置を移動"],
     "Enlarge and move UVs": ["UV 확대 이동", "UVを拡大して移動"],
     "Pick UV faces or islands on the model or texture.": ["모델이나 텍스처에서 UV 면 또는 섬을 선택하세요.", "モデルまたはテクスチャでUV面やアイランドを選択してください。"],
+    "Select on texture": ["텍스처에서 선택", "テクスチャで選択"],
     "UV scale": ["UV 확대 배율", "UVの拡大率"],
     "Upscaling": ["업스케일링", "アップスケーリング"],
     "Original sampling": ["원본 샘플링", "元のサンプリング"],
@@ -524,22 +525,37 @@
     var resizeHeight = number(resizeFields, "Height (px)", 1, 1, 4096, 1, "viewer-texture-resize-height");
     var resizeApply = button(resizeFields, "Apply size", function () { if (resizeActive(Number(resizeWidth.value), Number(resizeHeight.value))) resizeMenu.open = false; }, "viewer-texture-resize-apply");
     listen(resizeMenu, "toggle", function () { if (resizeMenu.open && active && active.engine) { var state = active.engine.getState(); resizeWidth.value = state.width; resizeHeight.value = state.height; } });
-    var uvMoveMenu = node("details", paintPanel, null, "viewer-texture-uv-move"), waifuAvailable = false;
-    node("summary", uvMoveMenu, "Enlarge and move UVs");
-    node("p", uvMoveMenu, "Pick UV faces or islands on the model or texture.", "viewer-texture-hint");
-    var uvMoveCount = node("output", uvMoveMenu, null, "viewer-texture-hint");
-    uvMoveCount.id = "viewer-texture-uv-move-count";
-    var uvMoveScale = select(uvMoveMenu, "UV scale", [["2", "2×"], ["3", "3×"], ["4", "4×"]], "viewer-texture-uv-move-scale");
+    var uvMoveMenu = node("details", null, null, "viewer-adjustments viewer-uv-move-panel"), waifuAvailable = false, uvMovePicking = false;
+    uvMoveMenu.id = "viewer-uv-move-panel"; holder.after(uvMoveMenu);
+    node("summary", uvMoveMenu, "Enlarge and move UVs").id = "viewer-texture-uv-move-toggle";
+    var uvMoveBody = node("div", uvMoveMenu, null, "viewer-uv-move-controls");
+    node("p", uvMoveBody, "Pick UV faces or islands on the model or texture.", "viewer-texture-hint");
+    var uvSelectionRow = node("div", uvMoveBody, null, "viewer-texture-row");
+    var uvMoveScene = select(uvSelectionRow, "Model selection", [["orbit", "Orbit"], ["face", "UV face"], ["uv-island", "UV island"]], "viewer-uv-move-scene-mode");
+    var uvMoveSelectionMode = select(uvSelectionRow, "Mode", [["replace", "Replace"], ["add", "Add"], ["subtract", "Subtract"], ["intersect", "Intersect"]], "viewer-uv-move-selection-mode");
+    var uvSelectionActions = node("div", uvMoveBody, null, "viewer-texture-actions");
+    var uvMoveOnTexture = button(uvSelectionActions, "Select on texture", pickUVOnTexture, "viewer-uv-move-pick-texture");
+    var uvMoveClear = button(uvSelectionActions, "Clear selection", clearSelection, "viewer-uv-move-clear");
+    var uvMoveCount = node("output", uvMoveBody, null, "viewer-texture-hint"); uvMoveCount.id = "viewer-texture-uv-move-count";
+    var uvMoveOptions = node("div", uvMoveBody, null, "viewer-texture-row");
+    var uvMoveScale = select(uvMoveOptions, "UV scale", [["2", "2×"], ["3", "3×"], ["4", "4×"]], "viewer-texture-uv-move-scale");
     uvMoveScale.value = "3";
-    var uvMoveUpscale = select(uvMoveMenu, "Upscaling", [["original", "Original sampling"], ["waifu2x", "Local Waifu2x"]], "viewer-texture-uv-move-upscale");
-    var uvMoveEdgeOptions = node("div", uvMoveMenu); uvMoveEdgeOptions.hidden = true;
+    var uvMoveUpscale = select(uvMoveOptions, "Upscaling", [["original", "Original sampling"], ["waifu2x", "Local Waifu2x"]], "viewer-texture-uv-move-upscale");
+    var uvMoveEdgeOptions = node("div", uvMoveBody); uvMoveEdgeOptions.hidden = true;
     var uvMovePreserveEdges = check(uvMoveEdgeOptions, "Preserve original edge samples", true, "viewer-texture-uv-move-preserve-edges");
     var uvMoveSmoothOptions = node("div", uvMoveEdgeOptions); uvMoveSmoothOptions.hidden = true;
     var uvMoveSmoothEdges = check(uvMoveSmoothOptions, "Smooth edge transition", false, "viewer-texture-uv-move-smooth-edges");
     listen(uvMoveUpscale, "change", refreshButtons);
     listen(uvMovePreserveEdges, "change", refreshButtons);
-    var waifuStatus = node("p", uvMoveMenu, "Local Waifu2x is unavailable.", "viewer-texture-hint");
-    var uvMoveApply = button(uvMoveMenu, "Save and open UV copy", moveUVSelection, "viewer-texture-uv-move-apply");
+    listen(uvMoveScene, "change", function () { setSceneMode(uvMoveScene.value, true); });
+    listen(uvMoveMenu, "toggle", function () {
+      if (!uvMoveMenu.open && uvMovePicking) setSceneMode("orbit");
+      updateOverlay(); requestRender();
+    });
+    var waifuStatus = node("p", uvMoveBody, "Local Waifu2x is unavailable.", "viewer-texture-hint");
+    var uvMoveApply = button(node("div", uvMoveBody, null, "viewer-texture-actions"), "Save and open UV copy", moveUVSelection, "viewer-texture-uv-move-apply");
+    var uvMoveStatus = node("p", uvMoveBody, null, "viewer-texture-hint"); uvMoveStatus.setAttribute("role", "status");
+    var uvMoveMessage = "", uvMoveError = "";
     var clipboardActions = node("div", paintPanel, null, "viewer-texture-actions"), clipboardButtons = {};
     [["copy", "Copy", "copySelection"], ["cut", "Cut", "cutSelection"], ["paste", "Paste", "pasteClipboard"], ["move", "Move selected pixels", "startMoveSelection"], ["commit", "Apply moved pixels", "commitFloating"], ["cancel", "Cancel move", "cancelFloating"]].forEach(function (row) {
       clipboardButtons[row[0]] = button(clipboardActions, row[1], function () { clipboardAction(row[2]); }, "viewer-texture-" + (row[0] === "cancel" ? "cancel-move" : row[0]));
@@ -689,7 +705,7 @@
       var bars = node("div", stage, null, "viewer-texture-stage-bars");
       var tools = node("div", bars, null, "viewer-texture-context-bar"); tools.id = "viewer-texture-toolstrip";
       move(tools, [selectTool.parentNode, paintTool.parentNode, selectionMode.parentNode]);
-      var more = node("details", tools, null, "viewer-texture-selection-menu"); node("summary", more, "Selection"); var selectionBody = node("div", more, null, "viewer-texture-menu-body"); move(selectionBody, [uvMoveMenu, selectionActions, clipboardActions]);
+      var more = node("details", tools, null, "viewer-texture-selection-menu"); node("summary", more, "Selection"); var selectionBody = node("div", more, null, "viewer-texture-menu-body"); move(selectionBody, [selectionActions, clipboardActions]);
       var viewBar = node("div", bars, null, "viewer-texture-view-bar"); move(viewBar, [views]);
       var viewOptions = node("details", views, null, "viewer-texture-view-options"); node("summary", viewOptions, "View");
       var viewMenuBody = node("div", viewOptions, null, "viewer-texture-menu-body");
@@ -1168,8 +1184,10 @@
       selectionAutoHidden = false; showSelection.checked = true; syncSelectionDisplay(); return true;
     }
     function updateOverlay(maskOverride, dirty) {
-      if (!active || !active.engine || !T || active.standalone || !section.open || !showSelection.checked) { removeOverlays(); return; }
+      if (!active || !active.engine || !T || active.standalone) { removeOverlays(); return; }
       var exactFaces = !maskOverride && !active.modelBrushMask && exactUVFaces(active);
+      if (exactFaces && exactFaces.size && uvMoveMenu.open && !uvMoveMenu.classList.contains("panel-setting-hidden")) { showExactOverlay(exactFaces); return; }
+      if (!section.open || !showSelection.checked) { removeOverlays(); return; }
       if (exactFaces && exactFaces.size) { showExactOverlay(exactFaces); return; }
       var mask = maskOverride || active.modelBrushMask || active.engine.getMask(), image = active.engine.getImage(false);
       if (!mask || !image || !maskOverride && !active.modelBrushMask && !active.engine.getState().selectedPixels) { removeOverlays(); return; }
@@ -1403,12 +1421,32 @@
         return true;
       });
     }
+    function updateUVMoveStatus() {
+      uvMoveStatus.textContent = [uvMoveMessage, uvMoveError].filter(Boolean).map(t).join(" ");
+      uvMoveStatus.classList.toggle("viewer-texture-error", !!uvMoveError);
+    }
+    function sayUVMove(text, detail) {
+      uvMoveMessage = text || ""; uvMoveError = detail || "";
+      updateUVMoveStatus();
+      say(text, detail);
+    }
+    function pickUVOnTexture() {
+      var tool = uvMoveScene.value === "face" ? "select-uv-face" : "select-uv-island";
+      setSceneMode("orbit");
+      if (activeTab === "blush") setTab("costume");
+      selectionMode.value = uvMoveSelectionMode.value;
+      (activeTab === "paint" ? paintTool : selectTool).value = tool;
+      section.open = true;
+      selectCanvasTool(); syncBrush();
+      var target = active && !active.standalone && active.canvas ? active.canvas : textureSelect;
+      target.focus();
+    }
     async function moveUVSelection() {
       if (uvMoveApply.disabled || !active || !canEdit(active)) return;
       var rows = Array.from(exactUVFaces(active).values()), mesh = rows[0].mesh;
       var mapping = mesh.geometry.userData.viewerMesh || mesh.userData.viewerMesh;
       if (!mapping || !mapping.writable || rows.some(function (row) { return row.mesh !== mesh || row.face < 0 || row.face >= mapping.faceCount; })) {
-        say("", "Select faces from one original mesh. Use the 3D view to separate overlapping UVs."); return;
+        sayUVMove("", "Select faces from one original mesh. Use the 3D view to separate overlapping UVs."); return;
       }
       var move = { texture: Object.assign({}, active.record.texture), scale: Number(uvMoveScale.value), upscale: uvMoveUpscale.value,
         faces: rows.map(function (row) { return row.face + mapping.firstFace; }).sort(function (a, b) { return a - b; }) };
@@ -1419,13 +1457,13 @@
       var born = epoch, pending, opened;
       try {
         pending = options.saveUVMove(mapping.mesh, move);
-        loading++; say("Placing the enlarged UVs…"); refreshButtons();
+        loading++; sayUVMove("Placing the enlarged UVs…"); refreshButtons();
         var reopen;
         try { reopen = await pending; } finally { if (born === epoch) loading--; refreshButtons(); }
         if (born !== epoch) return;
         opened = await reopen();
         if (!opened) return;
-        if (!opened.loaded) { say("UV copy saved; reopen it from the saved model path.", [opened.path, opened.warning].filter(Boolean).join("\n")); return; }
+        if (!opened.loaded) { sayUVMove("UV copy saved; reopen it from the saved model path.", [opened.path, opened.warning].filter(Boolean).join("\n")); return; }
         await selectTexture(move.texture);
         section.open = true; setTab("paint"); setSceneMode("orbit");
         var target = bindings(active).find(function (row) {
@@ -1433,9 +1471,9 @@
           return saved && same(saved.mesh, mapping.mesh) && saved.submesh === mapping.submesh;
         });
         if (target) selectFaces(target.mesh, rows.map(function (row) { return row.face; }), "replace", target.texture);
-        say("UV copy opened. Paint on the enlarged area.", opened.warning || "");
+        sayUVMove("UV copy opened. Paint on the enlarged area.", opened.warning || "");
       } catch (error) {
-        if (born === epoch || opened && opened.loaded) say("", error.message);
+        if (born === epoch || opened && opened.loaded) sayUVMove("", error.message);
       }
     }
     function changeLayer(action) {
@@ -1524,6 +1562,7 @@
       var pane = node("div", canvasHost, null, "viewer-texture-canvas-pane"), canvas = node("canvas", pane); canvas.tabIndex = 0; canvas.setAttribute("aria-label", t("Texture"));
       entry.pane = pane; entry.canvas = canvas;
       entry.engine = global.TexturePaintEngine.create({ canvas: canvas, maxHistoryBytes: 64 * 1024 * 1024, maxHistoryEntries: 40,
+        zoomOnWheel: function (event) { return expanded || event.ctrlKey || event.metaKey; },
         onChange: function () { touchEntry(entry); }, onSelectionChange: function (event) { entry.hasSelection = !!(event.state.selectionActive && event.state.selectedPixels); selectionChanged(entry); }, onHistoryChange: refreshButtons,
         onLayerChange: function (event) { layerChanged(entry, event.state); }, onFloatingChange: function (event) { entry.hasFloatingSelection = !!event.state.floatingSelection; floatingChanged(entry); },
         onSelectUV: function (point, tool, mode) { return selectUVAt(entry, point, tool, mode); },
@@ -1652,11 +1691,15 @@
       syncDefaultSelection(active); updateOverlay();
       selectCanvasTool(); syncBrush(); updateInformation(); updateTone(); refreshButtons();
     }
-    function setSceneMode(mode) {
+    function setSceneMode(mode, fromUVMove) {
       if (["orbit", "brush", "face", "uv-island", "connected", "skin", "exclude"].indexOf(mode) < 0) return sceneMode;
-      if (mode !== sceneMode) releaseModelPointer();
+      var pickingUV = fromUVMove === true && (mode === "face" || mode === "uv-island");
+      if (mode !== sceneMode || pickingUV !== uvMovePicking) releaseModelPointer();
       if (brushStroke) cancelModelBrush();
-      sceneMode = mode; sceneSelect.value = mode; modelCursor.hidden = true;
+      uvMovePicking = pickingUV; sceneMode = mode;
+      sceneSelect.value = pickingUV ? "orbit" : mode;
+      uvMoveScene.value = pickingUV ? mode : "orbit";
+      modelCursor.hidden = true;
       skinSampleButton.setAttribute("aria-pressed", String(mode === "skin"));
       excludeSampleButton.setAttribute("aria-pressed", String(mode === "exclude"));
       if (options.onSceneModeChange) options.onSceneModeChange(mode);
@@ -2036,6 +2079,10 @@
       resizeApply.disabled = resizeWidth.disabled = resizeHeight.disabled = !state || blocked || pending;
       var uvFaces = exactUVFaces(active);
       uvMoveCount.textContent = uvFaces && uvFaces.size ? t("Faces") + " " + uvFaces.size : "";
+      uvMoveScene.disabled = uvMoveOnTexture.disabled = uvMoveSelectionMode.disabled =
+        !catalogue.some(function (row) { return row.available !== false && row.texture.id !== "standalone"; }) || pending ||
+        options.isReadOnly && options.isReadOnly() || options.isInteractive && !options.isInteractive();
+      uvMoveClear.disabled = !uvFaces || !uvFaces.size || !canClearSelection();
       uvMoveApply.disabled = !options.saveUVMove || !uvFaces || !uvFaces.size || blocked || pending;
       uvMoveUpscale.options[1].disabled = !waifuAvailable;
       if (!waifuAvailable) uvMoveUpscale.value = "original";
@@ -2320,12 +2367,15 @@
     }
     function scenePick(event) {
       var picked = sceneHit(event); if (!picked) return;
-      if (picked.invalid) { say("", "This face has no editable original main texture."); return; }
+      var pickingUV = uvMovePicking, report = pickingUV ? sayUVMove : say;
+      if (picked.invalid) { report("", "This face has no editable original main texture."); return; }
       var hit = picked.hit, binding = picked.binding, identity = picked.identity;
-      var born = epoch, operation = sceneMode, mode = event.altKey ? "subtract" : event.shiftKey ? "add" : selectionMode.value;
+      var born = epoch, operation = sceneMode, mode = event.altKey ? "subtract" : event.shiftKey ? "add" :
+        (pickingUV ? uvMoveSelectionMode : selectionMode).value;
       var ready = active && same(active.record.texture, identity) && active.engine ? Promise.resolve(active) : selectTexture(identity);
       ready.then(function (entry) {
-        if (born !== epoch || entry !== active || !canEdit(entry)) return;
+        if (born !== epoch || entry !== active || !canEdit(entry) || pickingUV &&
+            (!uvMovePicking || !uvMoveMenu.open || sceneMode !== operation)) return;
         if (operation === "skin" || operation === "exclude") {
           setTab("skin"); var uv = sampledUv(binding.texture, [hit.uv.x, hit.uv.y]), image = entry.engine.getImage(false); return seed(entry, { x: uv[0] * image.width, y: uv[1] * image.height }, operation === "exclude");
         }
@@ -2339,8 +2389,10 @@
           if (global.ViewerMeshTools && global.ViewerMeshTools.connectedFaces) faces = global.ViewerMeshTools.connectedFaces(graph, faces, accept);
           else { var seen = new Set(faces); for (var i = 0; i < faces.length; i++) graph[faces[i]].forEach(function (face) { if (!seen.has(face) && accept(face)) { seen.add(face); faces.push(face); } }); }
         }
-        return selectFaces(hit.object, faces, mode, binding.texture);
-      }).catch(function (err) { if (err.name !== "AbortError") say("", err.message); });
+        var result = selectFaces(hit.object, faces, mode, binding.texture);
+        if (result && pickingUV) report("");
+        return result;
+      }).catch(function (err) { if (err.name !== "AbortError") report("", err.message); });
     }
     function showModelCursor(event, picked) {
       if (sceneMode !== "brush" || !section.open || !picked || picked.invalid || space) { modelCursor.hidden = true; return; }
@@ -2413,7 +2465,9 @@
       var r = runtime(), element = r.domElement; if (!element || element === sceneElement) return;
       sceneElement = element;
       function down(event) {
-        if (pointer || sceneMode === "orbit" || space || event.button !== 0 || !section.open || loading || pendingRestore) return;
+        var selectionPanel = uvMovePicking ? uvMoveMenu : section;
+        if (pointer || sceneMode === "orbit" || space || event.button !== 0 || !selectionPanel.open ||
+            selectionPanel.classList.contains("panel-setting-hidden") || loading || pendingRestore) return;
         if (options.isInteractive && !options.isInteractive() || options.isSceneInteractive && !options.isSceneInteractive() || options.isReadOnly && options.isReadOnly()) return;
         pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, controls: r.controls, enabled: r.controls && r.controls.enabled };
         if (r.controls) r.controls.enabled = false; event.preventDefault(); event.stopImmediatePropagation();
@@ -2449,6 +2503,8 @@
       genericMaps.forEach(function (map, material) { material.map = map; material.needsUpdate = true; }); genericMaps.clear();
       entries.clear(); catalogue = []; active = standalone || null; if (standalone) { entries.set("-1:0:standalone", standalone); catalogue.push(standalone.record); if (standalone.pane) standalone.pane.hidden = false; }
       pendingRestore = null; cataloguePromise = null; restoringDocuments = 0; loading = 0; previewJobs = 0; currentToken = null; lastModel = null; geometryCache = new WeakMap();
+      uvMoveMessage = ""; uvMoveError = ""; updateUVMoveStatus();
+      if (uvMovePicking) setSceneMode("orbit");
       blushInfo = null; cheek = null; cheekPromise = null; cheekError = ""; blushPending = false; blushBefore = false; blushSwatches = null;
       rebuildTextureSelect(); information.textContent = ""; toneEstimate.textContent = ""; say(standalone ? "Image changes ready. Use Export PNG to save." : "Open a model to edit textures."); revision++; if (!silent && options.onChange) options.onChange(); refreshButtons();
     }
@@ -2712,7 +2768,10 @@
       event.preventDefault(); event.stopPropagation();
       if (name === "y" || event.shiftKey) redo(); else undo();
     });
-    listen(section, "toggle", function () { if (section.open) { refresh(); if (active && active.engine) { active.engine.fit(); updateOverlay(); } } else { setSceneMode("orbit"); removeOverlays(); setExpanded(false); } });
+    listen(section, "toggle", function () {
+      if (section.open) { refresh(); if (active && active.engine) { active.engine.fit(); updateOverlay(); } }
+      else { if (!uvMovePicking) setSceneMode("orbit"); updateOverlay(); setExpanded(false); }
+    });
     listen(document, "keydown", function (event) {
       if (event.defaultPrevented) return;
       if (floating(active) && (event.key === "Escape" || event.key === "Enter") && section.contains(event.target)) { clipboardAction(event.key === "Escape" ? "cancelFloating" : "commitFloating"); event.preventDefault(); event.stopPropagation(); return; }
@@ -2755,9 +2814,9 @@
         workspace.navigatorButton.setAttribute("aria-label", t("Reposition the canvas view"));
         showSelection.parentNode.title = t("Color adjustments hide selection tint without clearing the selection.");
         workspace.resizer.setAttribute("aria-label", t("Resize texture canvas")); workspace.dockResizer.setAttribute("aria-label", t("Resize tool settings"));
-        if (uvControl) uvControl.updateLanguage(); layerSignature = ""; updateInformation(); updateTone(); refreshButtons(); if (statusText || error) say(statusText, error);
+        if (uvControl) uvControl.updateLanguage(); layerSignature = ""; updateInformation(); updateTone(); refreshButtons(); updateUVMoveStatus(); if (statusText || error) say(statusText, error);
       },
-      dispose: function () { if (disposed) return; reset(false, true); disposed = true; if (previewFrame !== null) global.cancelAnimationFrame(previewFrame); listeners.forEach(function (remove) { remove(); }); finishPickerStack(); if (expanded) setExpanded(false); if (uvControl) uvControl.dispose(); if (processor) processor.dispose(); modelCursor.remove(); section.remove(); }
+      dispose: function () { if (disposed) return; reset(false, true); disposed = true; if (previewFrame !== null) global.cancelAnimationFrame(previewFrame); listeners.forEach(function (remove) { remove(); }); finishPickerStack(); if (expanded) setExpanded(false); if (uvControl) uvControl.dispose(); if (processor) processor.dispose(); modelCursor.remove(); section.remove(); uvMoveMenu.remove(); }
     };
   }
   var exported = { create: create, key: key, sameIdentity: same, equalPixels: equalPixels, sampledUv: sampledUv, triangleCopies: triangleCopies, rasterTriangle: rasterTriangle, rasterFaces: rasterFaces, growMask: growMask, stampMaskCircle: stampMaskCircle, brushMask: brushMask,

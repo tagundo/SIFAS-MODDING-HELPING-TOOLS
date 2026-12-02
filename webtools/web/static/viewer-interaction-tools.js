@@ -244,7 +244,7 @@
     listen(document, "pointerup", endPointer, true);
     listen(document, "pointercancel", endPointer, true);
     listen(document, "change", function (event) {
-      var target = event.target; if (!target || !target.id || !/^(viewer-texture-scene-mode|viewer-mesh-(modify|deleter)-scene-mode|viewer-outline-scene-mode)$/.test(target.id)) return;
+      var target = event.target; if (!target || !target.id || !/^(viewer-(texture|uv-move)-scene-mode|viewer-mesh-(modify|deleter)-scene-mode|viewer-outline-scene-mode)$/.test(target.id)) return;
       var list = actions(), source = list.find(function (item) { return item.control === target.id && item.active; }); if (source) lastEdit = source.key; refresh();
     });
     listen(document, "focusin", function (event) {

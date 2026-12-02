@@ -113,6 +113,12 @@ async function startServer() {
   const stream = fs.createWriteStream(path.join(evidence, 'server.log')); const child = spawn(python, ['-B', '-m', 'webtools', '--no-browser', '--host', '127.0.0.1', '--port', String(port)], { cwd: repo, env: { ...process.env, PYTHONPATH: product + path.delimiter + repo, SUKUSTA_DIR: library }, stdio: ['ignore', 'pipe', 'pipe'] }); child.stdout.pipe(stream); child.stderr.pipe(stream); const url = 'http://127.0.0.1:' + port;
   for (let i = 0; i < 150; i++) { if (child.exitCode !== null) throw Error('Product server exited'); try { if ((await fetch(url + '/api/tools')).ok) return { child, stream, url }; } catch (_) {} await wait(100); } throw Error('Product server not ready');
 }
+async function observeScene(page) {
+  await page.route('**/static/viewer-quality.js', async route => {
+    const response = await route.fetch(), source = await response.text();
+    await route.fulfill({ response, body: source + '\n(()=>{const create=ViewerQuality.create;ViewerQuality.create=function(){const c=create.apply(this,arguments),render=c.render;c.render=function(scene,camera){window.__workspaceObserved={scene,camera};return render.apply(this,arguments);};return c;};})();' });
+  });
+}
 async function load(page, paintFirst) {
   await page.goto(server.url); await page.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools && ModelViewer.getTextureTools());
   await page.evaluate(source => { document.getElementById('viewer-auto-face').checked = false; openModelViewer([source]); }, source);
@@ -184,18 +190,141 @@ async function embeddedInspectorLayout() {
       await button.tap(); assert.equal(await button.getAttribute('aria-selected'), 'true');
     }
     assert.equal(await page.locator('#viewer-texture-brush-size').inputValue(), '15');
-    await page.locator('.viewer-texture-selection-menu > summary').tap();
-    const move = page.locator('.viewer-texture-selection-menu .viewer-texture-uv-move');
+    const move = page.locator('#viewer-control-panel > #viewer-uv-move-panel');
     await move.locator('summary').tap();
     assert(await move.evaluate(e => {
-      const menu = e.parentElement.getBoundingClientRect(), bar = e.closest('.viewer-texture-context-bar').getBoundingClientRect();
-      return e.open && menu.left >= bar.left && menu.right <= bar.right + 1;
-    }), 'UV move is reachable without horizontal scrolling inside the narrow Selection menu');
+      const panel = e.parentElement.getBoundingClientRect();
+      return e.open && [...e.querySelectorAll('button, select')].every(control => {
+        const box = control.getBoundingClientRect();
+        return box.left >= panel.left && box.right <= panel.right + 1;
+      });
+    }), 'the independently opened UV move panel fits the narrow right sidebar');
     assert(await move.getByRole('button', { name: 'Save and open UV copy' }).isDisabled());
     await page.locator('#viewer-texture-expand').tap(); await frames(page);
     const expandedGap = await page.locator('#viewer-texture-tools').evaluate(e => innerHeight - e.getBoundingClientRect().bottom);
     assert(expandedGap >= 0 && expandedGap <= 14, 'expanded texture tools fill the corrected viewport');
     report.cases.push({ name: 'scaled Android viewport and narrow texture inspector layout', layout, header, expandedGap });
+  } finally { await context.close(); }
+}
+async function embeddedInspectorScroll() {
+  const context = await browser.newContext({ viewport: { width: 940, height: 850 }, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await observeScene(page);
+    await page.goto(server.url + '/?embedded=1&lang=en#viewer');
+    await page.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools());
+    await page.evaluate(source => {
+      document.getElementById('viewer-auto-face').checked = false;
+      openModelViewer([source]);
+    }, source);
+    await page.waitForFunction(() => ModelViewer.getState().loaded && !ModelViewer.getState().loading && window.__workspaceObserved);
+    const cdp = await context.newCDPSession(page);
+    try {
+      const panel = page.locator('#viewer-control-panel');
+      const uv = panel.locator(':scope > #viewer-uv-move-panel');
+      const texture = panel.locator('#viewer-texture-tools');
+      await uv.locator('summary').tap();
+      assert.equal(await texture.evaluate(element => element.open), false);
+      await page.locator('#viewer-uv-move-scene-mode').selectOption('face');
+      const point = await page.locator('#viewer-canvas').evaluate(canvas => {
+        const { scene, camera } = __workspaceObserved;
+        const mesh = scene.getObjectByProperty('isSkinnedMesh', true);
+        const index = mesh.geometry.index;
+        const centre = [0, 1, 2].reduce((p, slot) => p.add(ViewerMeshRuntime.vertexWorld(mesh, index.getX(slot))), new THREE.Vector3());
+        const position = centre.divideScalar(3).project(camera);
+        const rect = canvas.getBoundingClientRect();
+        return { x: rect.left + (position.x + 1) * rect.width / 2, y: rect.top + (1 - position.y) * rect.height / 2 };
+      });
+      await page.touchscreen.tap(point.x, point.y);
+      await page.waitForFunction(() => ModelViewer.getTextureTools().getState().lastModelSelection?.faceCount === 1);
+      assert.equal(await texture.evaluate(element => element.open), false, 'Selecting a 3D face never opens the texture editing panel');
+      assert(await uv.locator('#viewer-texture-uv-move-apply').isEnabled(), 'A 3D face is ready to move in the separate panel');
+      await page.locator('#viewer-uv-move-pick-texture').tap();
+      assert.equal(await texture.evaluate(element => element.open), true);
+      assert.equal((await state(page)).selection.tool, 'select-uv-face');
+      await idle(page);
+
+      const scrollTop = () => panel.evaluate(element => element.scrollTop);
+      async function align(selector) {
+        const target = page.locator(selector);
+        await target.evaluate(element => {
+          const panel = element.closest('#viewer-control-panel');
+          panel.scrollTop += element.getBoundingClientRect().top - panel.getBoundingClientRect().top - 210;
+        });
+        await frames(page);
+        return target.boundingBox();
+      }
+      async function swipe(x, y, dx, dy) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        for (let step = 1; step <= 6; step++) {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * step / 6, y: y + dy * step / 6 }] });
+          await wait(18);
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await wait(250);
+      }
+      const railSelector = '.viewer-texture-tool-rail';
+      const rail = await align(railSelector);
+      const railLeft = () => page.locator(railSelector).evaluate(element => element.scrollLeft);
+      await page.locator(railSelector).evaluate(element => { element.scrollLeft = 0; });
+      const railScroll = await scrollTop();
+      await swipe(rail.x + rail.width * .6, rail.y + rail.height / 2, 0, -95);
+      const afterRail = await scrollTop();
+      assert(afterRail - railScroll > 40, 'A vertical swipe across the texture tool buttons scrolls the side panel: ' + JSON.stringify({ railScroll, afterRail }));
+      const horizontalRail = await align(railSelector);
+      const beforeHorizontal = await scrollTop();
+      await swipe(horizontalRail.x + horizontalRail.width * .8, horizontalRail.y + horizontalRail.height / 2, -100, 0);
+      assert(await railLeft() > 30, 'A horizontal swipe still reveals the remaining texture tools');
+      assert.equal(await scrollTop(), beforeHorizontal);
+
+      const canvas = await align('#viewer-texture-canvas-host canvas:visible');
+      await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + 70);
+      const wheelScroll = await scrollTop();
+      const view = (await state(page)).selection.view;
+      await page.mouse.wheel(0, 105);
+      await wait(250);
+      assert(await scrollTop() - wheelScroll > 70, 'Wheel events over the inline canvas scroll the panel');
+      assert.deepEqual((await state(page)).selection.view, view, 'Scrolling does not zoom the texture');
+      const wheelCanvas = await align('#viewer-texture-canvas-host canvas:visible');
+      await page.mouse.move(wheelCanvas.x + wheelCanvas.width / 2, wheelCanvas.y + 70);
+      const beforeZoom = await scrollTop();
+      await page.keyboard.down('Control');
+      try { await page.mouse.wheel(0, -105); } finally { await page.keyboard.up('Control'); }
+      await frames(page);
+      assert((await state(page)).selection.view.zoom > view.zoom, 'Ctrl+wheel still zooms the inline texture');
+      assert.equal(await scrollTop(), beforeZoom);
+
+      const laneCanvas = await align('#viewer-texture-canvas-host canvas:visible');
+      const panelBox = await panel.boundingBox(), beforeLane = await scrollTop();
+      await swipe(panelBox.x + panelBox.width - 17, laneCanvas.y + 80, 0, -95);
+      assert(await scrollTop() - beforeLane > 40, 'A vertical swipe beside the inline canvas scrolls the panel');
+      assert.equal(await page.evaluate(() => scrollY), 0, 'The outer page stays in place during panel scrolling');
+
+      await page.locator('#viewer-texture-tab-paint').tap();
+      await page.locator('.viewer-texture-navigator, .viewer-texture-brush-options').evaluateAll(details => details.forEach(element => { element.open = true; }));
+      const addLayer = page.locator('#viewer-texture-layer-add');
+      for (let i = 0; i < 7; i++) await addLayer.click();
+      const layerBox = await align('.viewer-texture-layer-list');
+      await frames(page);
+      const layerScroll = await scrollTop();
+      await swipe(layerBox.x + layerBox.width / 2, layerBox.y + 55, 0, -90);
+      assert(await scrollTop() - layerScroll > 40, 'A vertical swipe over texture layers scrolls the outer panel without an inner stop');
+      assert(await page.locator('.viewer-texture-properties, .viewer-texture-layer-list').evaluateAll(elements => elements.every(element => element.scrollHeight <= element.clientHeight + 1)));
+      // Provide outer scroll range, as on a host with a shorter visual viewport.
+      // Reaching the bottom of the editor must never spend that outer range.
+      await page.evaluate(() => { document.body.style.minHeight = innerHeight + 160 + 'px'; window.scrollTo(0, 0); });
+      await panel.evaluate(element => { element.scrollTop = element.scrollHeight - element.clientHeight - 30; });
+      await frames(page);
+      const lower = await panel.boundingBox();
+      const stage = await page.locator('#viewer-stage').boundingBox();
+      const fileBar = await page.locator('#viewer-files-panel').boundingBox();
+      for (let swipeNumber = 0; swipeNumber < 2; swipeNumber++) await swipe(lower.x + lower.width / 2, lower.y + lower.height - 30, 0, -125);
+      const end = await panel.evaluate(element => ({ remaining: element.scrollHeight - element.clientHeight - element.scrollTop, pageScroll: scrollY }));
+      assert(end.remaining <= 1 && end.pageScroll === 0, 'The last panel item stops the gesture without shifting the whole viewer: ' + JSON.stringify(end));
+      assert.deepEqual(await page.locator('#viewer-stage').boundingBox(), stage);
+      assert.deepEqual(await page.locator('#viewer-files-panel').boundingBox(), fileBar);
+      report.cases.push({ name: 'independent UV move panel and inline texture scrolling, including a gesture past the last item' });
+    } finally { await cdp.detach(); }
   } finally { await context.close(); }
 }
 async function sampleUVs(page) {
@@ -233,11 +362,10 @@ async function uvSelection(page) {
   const triangles = await sampleUVs(page), a = centroid(triangles[0]), b = centroid(triangles[2]);
   await page.locator('#viewer-texture-selection-mode').selectOption('replace'); await mode(page, 'select-uv-face'); await pixel(page, ...a); const face = await state(page); assert(face.selection.selectionActive && face.selection.selectedPixels > 0); assert.equal(face.lastUVSelection.faceCount, 1, 'actual face tool selected exactly one source triangle');
   await mode(page, 'select-uv-island'); await pixel(page, ...a); const island = await state(page); assert(island.selection.selectedPixels > face.selection.selectedPixels, 'UV island adds the connected neighboring triangle'); assert.equal(island.lastUVSelection.faceCount, 2, 'island follows the shared UV edge and excludes the separate triangle');
-  await page.locator('.viewer-texture-selection-menu > summary').click();
-  await page.locator('.viewer-texture-selection-menu .viewer-texture-uv-move > summary').click();
+  await page.evaluate(() => { document.getElementById('viewer-uv-move-panel').open = true; });
   assert.match(await page.locator('#viewer-texture-uv-move-count').textContent(), /\b2$/);
   assert(await page.locator('#viewer-texture-uv-move-apply').isEnabled());
-  await page.keyboard.press('Escape');
+  await page.evaluate(() => { document.getElementById('viewer-uv-move-panel').open = false; });
   const exact=islandPixelCoverage(triangles.slice(0,2)),exactPixels=exact.reduce((sum,value)=>sum+value,0),coverage=growCoverage(exact),coveredPixels=coverage.reduce((sum,value)=>sum+value,0);
   assert.equal(island.lastUVSelection.grow,1,'UV island selection grows one texel'); assert.equal(face.lastUVSelection.grow,0,'UV face selection keeps the exact covered texels');
   assert(coveredPixels>exactPixels); assert.equal(island.selection.selectedPixels,coveredPixels,'UV island selects its partially covered texels plus a one-texel ring');
@@ -376,9 +504,10 @@ async function compactWorkspace(page) {
 (async () => { try {
   server = await startServer(); browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium', args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   await embeddedInspectorLayout();
+  await embeddedInspectorScroll();
   for (const profile of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone', width: 390, height: 844, touch: true }]) {
     const context = await browser.newContext({ viewport: { width: profile.width, height: profile.height }, hasTouch: !!profile.touch }); const page = await context.newPage(); currentPage = page; page.setDefaultTimeout(25000); page.on('pageerror', e => report.errors.push(String(e.stack || e))); await page.addInitScript(() => localStorage.setItem('sifas_lang', 'ko'));
-    await page.route('**/static/viewer-quality.js', async route => { const response = await route.fetch(), source = await response.text(); await route.fulfill({ response, body: source + '\n(()=>{const create=ViewerQuality.create;ViewerQuality.create=function(){const c=create.apply(this,arguments),render=c.render;c.render=function(scene,camera){window.__workspaceObserved={scene,camera};return render.apply(this,arguments);};return c;};})();' }); });
+    await observeScene(page);
     await load(page, profile.touch); await page.locator('#viewer-texture-workbench').waitFor(); await page.evaluate(() => ModelViewer.getTextureTools().setExpanded(true)); await frames(page); const initial = await snapshot(page); canvasFirst(initial, profile.name); assert.equal(initial.inspectorOpen, !profile.touch, 'expanded inspector defaults suit the screen size'); await page.screenshot({ path: path.join(evidence, profile.name + '-workspace-initial.png') });
     report.profiles.push({ profile, initial }); report.cases.push({ name: profile.name + ': initial dominant canvas and adjacent visible interaction tools', visibleCanvasAreaFraction: initial.visibleCanvasAreaFraction, canvasWorkbenchAreaFraction: initial.canvasWorkbenchAreaFraction });
     await toolHelp(page, !!profile.touch);

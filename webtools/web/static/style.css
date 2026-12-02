@@ -586,7 +586,7 @@ main { padding: 14px; }
 @media (min-width: 720px) {
   .viewer-inspect-layout { display: grid; grid-template-columns: minmax(360px, 1fr) 280px; gap: 12px; align-items: start; }
   .viewer-model-panel { position: sticky; top: calc(var(--viewer-sticky-top, 0px) + 8px); }
-  .viewer-control-panel { position: sticky; top: calc(var(--viewer-sticky-top, 0px) + 8px); width: 280px; max-width: 360px; height: var(--viewer-stage-height, calc(100vh - 140px)); margin: 0; padding: 0 2px 2px; overflow-y: auto; scrollbar-gutter: stable; }
+  .viewer-control-panel { position: sticky; top: calc(var(--viewer-sticky-top, 0px) + 8px); width: 280px; max-width: 360px; height: var(--viewer-stage-height, calc(100vh - 140px)); margin: 0; padding: 0 2px 2px; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; }
   .viewer-control-panel .viewer-adjustments { margin-top: 0; }
   .viewer-node-vector { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .viewer-node-vector > span { grid-column: 1 / -1; }
