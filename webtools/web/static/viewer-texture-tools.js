@@ -224,6 +224,21 @@
     "Choose power-of-two texture dimensions up to 4096 pixels per side.": ["가로와 세로를 각각 4096 이하의 2의 거듭제곱으로 지정하세요.", "幅と高さをそれぞれ4096以下の2の累乗に指定してください。"],
     "Resize texture": ["텍스쳐 크기 변경", "テクスチャのサイズを変更"], "Width (px)": ["가로 (px)", "幅 (px)"], "Height (px)": ["세로 (px)", "高さ (px)"],
     "Apply size": ["크기 적용", "サイズを適用"],
+    "Enlarge and move UVs": ["UV 확대 이동", "UVを拡大して移動"],
+    "Pick UV faces or islands on the model or texture.": ["모델이나 텍스처에서 UV 면 또는 섬을 선택하세요.", "モデルまたはテクスチャでUV面やアイランドを選択してください。"],
+    "UV scale": ["UV 확대 배율", "UVの拡大率"],
+    "Upscaling": ["업스케일링", "アップスケーリング"],
+    "Original sampling": ["원본 샘플링", "元のサンプリング"],
+    "Local Waifu2x": ["로컬 Waifu2x", "ローカルWaifu2x"],
+    "Local Waifu2x is unavailable.": ["로컬 Waifu2x를 사용할 수 없습니다.", "ローカルWaifu2xを利用できません。"],
+    "Waifu2x uses the executable on the device running Elichika.": ["Waifu2x는 Elichika가 실행 중인 기기의 로컬 실행 파일을 사용합니다.", "Waifu2xはElichikaを実行している端末のローカル実行ファイルを使います。"],
+    "Save and open UV copy": ["UV 편집본 저장 후 열기", "UV編集コピーを保存して開く"],
+    "Select faces from one original mesh. Use the 3D view to separate overlapping UVs.": ["원본 메시 하나에서 면을 선택하세요. UV가 겹치면 3D 뷰에서 분리해 선택할 수 있습니다.", "元のメッシュを1つ選択してください。重なるUVは3Dビューで分けて選択できます。"],
+    "Placing the enlarged UVs…": ["확대한 UV를 빈 공간에 배치하는 중…", "拡大したUVを空き領域に配置しています…"],
+    "UV copy opened. Paint on the enlarged area.": ["UV 편집본을 열었습니다. 확대된 영역에 그릴 수 있습니다.", "UV編集コピーを開きました。拡大した領域に描画できます。"],
+    "UV copy saved; reopen it from the saved model path.": ["UV 편집본을 저장했습니다. 저장된 모델 경로에서 열 수 있습니다.", "UV編集コピーを保存しました。保存先から開けます。"],
+    "No common empty area fits these UV maps. Choose a smaller selection or scale.": ["모든 UV 맵에 공통으로 맞는 빈 공간이 없습니다. 선택 범위나 확대 배율을 줄이세요.", "すべてのUVマップに共通する空き領域がありません。選択範囲か拡大率を小さくしてください。"],
+    "The enlarged selection is too large. Choose a smaller selection or scale.": ["확대한 선택 영역이 텍스처보다 큽니다. 선택 범위나 확대 배율을 줄이세요.", "拡大した選択範囲がテクスチャより大きくなります。選択範囲か拡大率を小さくしてください。"],
     "Lossless pixels; saved texture data can use more memory.": ["픽셀을 손실 없이 저장하므로 텍스쳐 데이터 용량이 늘어날 수 있습니다.", "ピクセルを可逆保存するためテクスチャ容量が増える場合があります。"],
     "Selected pixels": ["선택 픽셀", "選択ピクセル"], "Estimated source": ["추정 원본", "推定元"], "Saved changes": ["편집 텍스쳐", "編集テクスチャ"],
     "Expand editor": ["편집창 확대", "編集画面を拡大"], "Collapse editor": ["편집창 축소", "編集画面を縮小"],
@@ -394,7 +409,7 @@
       listen(field, "change", function () { if (incomplete()) { field.value = range.value; if (callback) callback(); } });
       return { field: field, range: range, value: function () { return Number(incomplete() ? range.value : field.value); }, set: function (v) { field.value = range.value = String(v); } };
     }
-    var sceneSelect = select(sceneRow, "Model selection", [["orbit", "Orbit"], ["brush", "3D selection brush"], ["face", "Face"], ["connected", "Connected faces"], ["skin", "Skin sample"], ["exclude", "Exclude sample"]], "viewer-texture-scene-mode");
+    var sceneSelect = select(sceneRow, "Model selection", [["orbit", "Orbit"], ["brush", "3D selection brush"], ["face", "UV face"], ["uv-island", "UV island"], ["connected", "Connected faces"], ["skin", "Skin sample"], ["exclude", "Exclude sample"]], "viewer-texture-scene-mode");
     var selectTool = select(sceneRow, "Selection tool", [["select-uv-island", "UV island"], ["select-uv-face", "UV face"], ["select-brush", "Selection brush"], ["select-rectangle", "Rectangle selection"], ["select-lasso", "Lasso selection"], ["select-wand", "Magic wand"], ["pan", "Pan"]], "viewer-texture-selection-tool");
     selectTool.value = "select-brush";
     var selectionMode = select(sceneRow, "Mode", [["replace", "Replace"], ["add", "Add"], ["subtract", "Subtract"], ["intersect", "Intersect"]], "viewer-texture-selection-mode");
@@ -434,6 +449,16 @@
     var resizeHeight = number(resizeFields, "Height (px)", 1, 1, 4096, 1, "viewer-texture-resize-height");
     var resizeApply = button(resizeFields, "Apply size", function () { if (resizeActive(Number(resizeWidth.value), Number(resizeHeight.value))) resizeMenu.open = false; }, "viewer-texture-resize-apply");
     listen(resizeMenu, "toggle", function () { if (resizeMenu.open && active && active.engine) { var state = active.engine.getState(); resizeWidth.value = state.width; resizeHeight.value = state.height; } });
+    var uvMoveMenu = node("details", paintPanel), waifuAvailable = false;
+    node("summary", uvMoveMenu, "Enlarge and move UVs");
+    node("p", uvMoveMenu, "Pick UV faces or islands on the model or texture.", "viewer-texture-hint");
+    var uvMoveCount = node("output", uvMoveMenu, null, "viewer-texture-hint");
+    uvMoveCount.id = "viewer-texture-uv-move-count";
+    var uvMoveScale = select(uvMoveMenu, "UV scale", [["2", "2×"], ["3", "3×"], ["4", "4×"]], "viewer-texture-uv-move-scale");
+    uvMoveScale.value = "3";
+    var uvMoveUpscale = select(uvMoveMenu, "Upscaling", [["original", "Original sampling"], ["waifu2x", "Local Waifu2x"]], "viewer-texture-uv-move-upscale");
+    var waifuStatus = node("p", uvMoveMenu, "Waifu2x uses the executable on the device running Elichika.", "viewer-texture-hint");
+    var uvMoveApply = button(uvMoveMenu, "Save and open UV copy", moveUVSelection, "viewer-texture-uv-move-apply");
     var clipboardActions = node("div", paintPanel, null, "viewer-texture-actions"), clipboardButtons = {};
     [["copy", "Copy", "copySelection"], ["cut", "Cut", "cutSelection"], ["paste", "Paste", "pasteClipboard"], ["move", "Move selected pixels", "startMoveSelection"], ["commit", "Apply moved pixels", "commitFloating"], ["cancel", "Cancel move", "cancelFloating"]].forEach(function (row) {
       clipboardButtons[row[0]] = button(clipboardActions, row[1], function () { clipboardAction(row[2]); }, "viewer-texture-" + (row[0] === "cancel" ? "cancel-move" : row[0]));
@@ -571,7 +596,7 @@
     function compact(button, symbol) { button.classList.add("viewer-texture-icon-button"); button.dataset.symbol = symbol; button.title = button.textContent; return button; }
     function buildWorkspace() {
       var header = node("div", content, null, "viewer-texture-header"), fileMenu = node("details", header, null, "viewer-texture-file-menu");
-      node("summary", fileMenu, "File"); var fileMenuBody = node("div", fileMenu, null, "viewer-texture-menu-body"); move(fileMenuBody, [imageActions, resizeMenu, projectActions]);
+      node("summary", fileMenu, "File"); var fileMenuBody = node("div", fileMenu, null, "viewer-texture-menu-body"); move(fileMenuBody, [imageActions, resizeMenu, uvMoveMenu, projectActions]);
       move(header, [textureLabel, tabs, expandButton]); compact(expandButton, "↗︎");
       var settingsButton = button(header, "Color and layers", function () { workspace.inspector.open = !workspace.inspector.open; }, "viewer-texture-toggle-inspector"); compact(settingsButton, ""); settingsButton.setAttribute("aria-expanded", "true"); settingsButton.setAttribute("aria-label", t("Color and layers"));
       var workbench = node("div", content, null, "viewer-texture-workbench"); workbench.id = "viewer-texture-workbench";
@@ -814,7 +839,7 @@
       else liveImage(entry, displayed(entry));
     }
     function removeOverlays() {
-      overlays.forEach(function (row) { if (row.mesh.parent) row.mesh.parent.remove(row.mesh); row.materials.forEach(function (material) { material.dispose(); }); row.textures.forEach(function (texture) { texture.dispose(); }); });
+      overlays.forEach(function (row) { if (row.mesh.parent) row.mesh.parent.remove(row.mesh); if (row.previewGeometry) row.previewGeometry.dispose(); row.materials.forEach(function (material) { material.dispose(); }); row.textures.forEach(function (texture) { texture.dispose(); }); });
       overlays = []; overlayState = null;
     }
     function syncSelectionDisplay() {
@@ -831,6 +856,8 @@
     }
     function updateOverlay(maskOverride, dirty) {
       if (!active || !active.engine || !T || active.standalone || !section.open || !showSelection.checked) { removeOverlays(); return; }
+      var exactFaces = !maskOverride && !active.modelBrushMask && exactUVFaces(active);
+      if (exactFaces && exactFaces.size) { showExactOverlay(exactFaces); return; }
       var mask = maskOverride || active.modelBrushMask || active.engine.getMask(), image = active.engine.getImage(false);
       if (!mask || !image || !maskOverride && !active.modelBrushMask && !active.engine.getState().selectedPixels) { removeOverlays(); return; }
       var matches = bindings(active), signature = key(active.record.texture) + ":" + image.width + ":" + image.height + ":" + matches.map(function (b) { return b.mesh.uuid + ":" + b.mesh.geometry.uuid + ":" + b.materialIndex + ":" + b.texture.uuid; }).join(";");
@@ -864,6 +891,44 @@
       for (var y = top; y <= bottom; y++) for (var x = left; x <= right; x++) { var index = y * image.width + x; overlayState.pixels[index * 4 + 3] = Math.round(mask[index] * .55); }
       overlayState.textures.forEach(function (texture) { texture.needsUpdate = true; }); performance.maskOverlays++; requestRender();
     }
+    function showExactOverlay(faces) {
+      if (overlayState && overlayState.exact === faces) return;
+      removeOverlays(); overlayState = { exact: faces };
+      var selection = new Map();
+      faces.forEach(function (row) {
+        if (!selection.has(row.mesh)) selection.set(row.mesh, []);
+        var data = geometryData(row.mesh);
+        if (data && data.triangles[row.face]) selection.get(row.mesh).push.apply(selection.get(row.mesh), data.triangles[row.face]);
+      });
+      selection.forEach(function (indices, source) {
+        if (!indices.length) return;
+        var geometry = source.geometry.clone(); geometry.clearGroups(); geometry.setIndex(indices); geometry.setDrawRange(0, indices.length);
+        var material = new T.MeshBasicMaterial({ color: 0xffbe20, skinning: !!source.isSkinnedMesh, morphTargets: !!source.morphTargetInfluences,
+          transparent: true, opacity: .55, depthWrite: false, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+        var mesh = source.isSkinnedMesh ? new T.SkinnedMesh(geometry, material) : new T.Mesh(geometry, material);
+        mesh.userData.viewerHelper = mesh.userData.viewerTextureSelection = true;
+        mesh.name = "Texture selection"; mesh.frustumCulled = false; mesh.renderOrder = 980;
+        if (source.isSkinnedMesh) { mesh.bindMode = source.bindMode; mesh.bind(source.skeleton, source.bindMatrix); }
+        mesh.morphTargetInfluences = source.morphTargetInfluences; mesh.morphTargetDictionary = source.morphTargetDictionary;
+        source.add(mesh); overlays.push({ mesh: mesh, original: source, previewGeometry: geometry, materials: [material], textures: [] });
+      });
+      performance.maskOverlays++; requestRender();
+    }
+    function exactUVFaces(entry) {
+      return entry && entry.engine && entry.uvFaces && entry.uvSelectionRevision === entry.engine.getState().selectionRevision ? entry.uvFaces : null;
+    }
+    function rememberUVFaces(entry, rows, mode, mask) {
+      var old = exactUVFaces(entry) || new Map(), picked = new Map();
+      rows.forEach(function (row) { picked.set(row.mesh.uuid + ":" + row.face, row); });
+      var result = mode === "replace" ? picked : new Map(old);
+      if (mode === "add") picked.forEach(function (row, id) { result.set(id, row); });
+      if (mode === "subtract") picked.forEach(function (_, id) { result.delete(id); });
+      if (mode === "intersect") old.forEach(function (_, id) { if (!picked.has(id)) result.delete(id); });
+      entry.engine.selectRegion(mask, mode);
+      entry.uvFaces = result;
+      entry.uvSelectionRevision = entry.engine.getState().selectionRevision;
+      updateOverlay(); refreshButtons();
+    }
     function geometryData(mesh) {
       var geometry = mesh.geometry, cached = geometryCache.get(geometry), position = geometry.attributes.position, uv = geometry.attributes.uv, index = geometry.index;
       if (!position || !uv) return null;
@@ -896,7 +961,7 @@
         var data = geometryData(binding.mesh); if (!data) return;
         data.triangles.forEach(function (triangle, face) {
           if (!faceAllowed(binding.mesh.geometry, face, binding.materialIndex)) return;
-          triangleCopies(binding.texture, triangle.map(function (vertex) { return data.uvs[vertex]; })).forEach(function (points) { polygons.push({ points: points, meshId: binding.mesh.uuid, group: binding.materialIndex, face: face }); });
+          triangleCopies(binding.texture, triangle.map(function (vertex) { return data.uvs[vertex]; })).forEach(function (points) { polygons.push({ points: points, mesh: binding.mesh, meshId: binding.mesh.uuid, group: binding.materialIndex, face: face }); });
         });
       });
       entry.uvSelectionData = { polygons: polygons, index: global.TextureUVSelection.build(polygons) }; entry.uvSelectionSignature = signature;
@@ -908,7 +973,8 @@
       var image = entry.engine.getImage(false), data = uvSelectionData(entry), hits = data.index.hit(point.x / image.width, point.y / image.height, tool), mask = new Uint8Array(image.width * image.height), faces = new Set();
       hits.forEach(function (index) { var polygon = data.polygons[index]; rasterTriangle(mask, image.width, image.height, polygon.points); faces.add(polygon.meshId + ":" + polygon.face); });
       var grow = tool === "select-uv-island" && hits.length ? 1 : 0; if (grow) mask = growMask(mask, image.width, image.height);
-      cancelPreview(); entry.lastUVSelection = { mode: tool, polygonCount: hits.length, faceCount: faces.size, grow: grow }; entry.engine.selectRegion(mask, mode); return true;
+      cancelPreview(); entry.lastUVSelection = { mode: tool, polygonCount: hits.length, faceCount: faces.size, grow: grow };
+      rememberUVFaces(entry, hits.map(function (index) { return data.polygons[index]; }), mode, mask); return true;
     }
     function drawUV(entry, context, view) {
       if (!showUV.checked || entry !== active || !entry.engine) return;
@@ -1011,6 +1077,37 @@
         try { active.engine.resize(width, height); } finally { active.nextKind = null; }
         return true;
       });
+    }
+    async function moveUVSelection() {
+      if (uvMoveApply.disabled || !active || !canEdit(active)) return;
+      var rows = Array.from(exactUVFaces(active).values()), mesh = rows[0].mesh;
+      var mapping = mesh.geometry.userData.viewerMesh || mesh.userData.viewerMesh;
+      if (!mapping || !mapping.writable || rows.some(function (row) { return row.mesh !== mesh || row.face < 0 || row.face >= mapping.faceCount; })) {
+        say("", "Select faces from one original mesh. Use the 3D view to separate overlapping UVs."); return;
+      }
+      var move = { texture: Object.assign({}, active.record.texture), scale: Number(uvMoveScale.value), upscale: uvMoveUpscale.value,
+        faces: rows.map(function (row) { return row.face + mapping.firstFace; }).sort(function (a, b) { return a - b; }) };
+      var born = epoch, pending, opened;
+      try {
+        pending = options.saveUVMove(mapping.mesh, move);
+        loading++; say("Placing the enlarged UVs…"); refreshButtons();
+        var reopen;
+        try { reopen = await pending; } finally { if (born === epoch) loading--; refreshButtons(); }
+        if (born !== epoch) return;
+        opened = await reopen();
+        if (!opened) return;
+        if (!opened.loaded) { say("UV copy saved; reopen it from the saved model path.", [opened.path, opened.warning].filter(Boolean).join("\n")); return; }
+        await selectTexture(move.texture);
+        section.open = true; setTab("paint"); setSceneMode("orbit");
+        var target = bindings(active).find(function (row) {
+          var saved = row.mesh.geometry.userData.viewerMesh || row.mesh.userData.viewerMesh;
+          return saved && same(saved.mesh, mapping.mesh) && saved.submesh === mapping.submesh;
+        });
+        if (target) selectFaces(target.mesh, rows.map(function (row) { return row.face; }), "replace", target.texture);
+        say("UV copy opened. Paint on the enlarged area.", opened.warning || "");
+      } catch (error) {
+        if (born === epoch || opened && opened.loaded) say("", error.message);
+      }
     }
     function changeLayer(action) {
       return layerOperation(function () {
@@ -1210,7 +1307,7 @@
       selectCanvasTool(); syncBrush(); updateInformation(); refreshButtons();
     }
     function setSceneMode(mode) {
-      if (["orbit", "brush", "face", "connected", "skin", "exclude"].indexOf(mode) < 0) return sceneMode;
+      if (["orbit", "brush", "face", "uv-island", "connected", "skin", "exclude"].indexOf(mode) < 0) return sceneMode;
       if (brushStroke) cancelModelBrush();
       sceneMode = mode; sceneSelect.value = mode; modelCursor.hidden = true;
       if (options.onSceneModeChange) options.onSceneModeChange(mode);
@@ -1561,6 +1658,12 @@
       entries.forEach(function (entry) { if (entry.engine && entry.engine.setReadOnly) entry.engine.setReadOnly(!canEdit(entry)); if (entry.canvas) { entry.canvas.style.pointerEvents = loading || pendingRestore ? "none" : ""; entry.canvas.setAttribute("aria-disabled", String(!!loading || !!pendingRestore)); } });
       var pending = hasPending();
       resizeApply.disabled = resizeWidth.disabled = resizeHeight.disabled = !state || blocked || pending;
+      var uvFaces = exactUVFaces(active);
+      uvMoveCount.textContent = uvFaces && uvFaces.size ? t("Faces") + " " + uvFaces.size : "";
+      uvMoveApply.disabled = !options.saveUVMove || !uvFaces || !uvFaces.size || blocked || pending;
+      uvMoveUpscale.options[1].disabled = !waifuAvailable;
+      if (!waifuAvailable) uvMoveUpscale.value = "original";
+      waifuStatus.hidden = waifuAvailable;
       refreshToolstrip();
       if (pending !== notifiedPending) { notifiedPending = pending; if (options.onPendingChange) options.onPendingChange(pending); else if (options.onChange) options.onChange(); }
       if (options.onSelectionChange) options.onSelectionChange(canClearSelection());
@@ -1820,7 +1923,7 @@
       var binding = bindings(active).filter(function (b) { return b.mesh === mesh; })[0]; texture = texture || binding && binding.texture; if (!texture) return false;
       cancelPreview(); var image = active.engine.getImage(false), mask = rasterFaces(image.width, image.height, data.triangles, data.uvs, faces, texture);
       active.lastModelSelection = { mesh: mesh.name || "Mesh", faceCount: faces.length, faces: faces.slice(0, 32) };
-      active.engine.selectRegion(mask, mode || selectionMode.value); return true;
+      rememberUVFaces(active, faces.map(function (face) { return { mesh: mesh, face: face }; }), mode || selectionMode.value, mask); return true;
     }
     function faceMaterial(mesh, hit) {
       var original = getOriginalMaterials(mesh), index = hit.face && hit.face.materialIndex || 0, material = Array.isArray(original) ? original[index] : original;
@@ -1848,11 +1951,14 @@
           setTab("skin"); var uv = sampledUv(binding.texture, [hit.uv.x, hit.uv.y]), image = entry.engine.getImage(false); return seed(entry, { x: uv[0] * image.width, y: uv[1] * image.height }, operation === "exclude");
         }
         var data = geometryData(hit.object), faces = [hit.faceIndex];
-        if (operation === "connected") {
-          if (!data.graph) data.graph = global.ViewerMeshTools && global.ViewerMeshTools.buildFaceConnectivity ? global.ViewerMeshTools.buildFaceConnectivity({ positions: data.positions, triangles: data.triangles, skin: data.skin }, true) : edgeGraph(data.triangles);
+        if (!data) return false;
+        if (operation === "connected" || operation === "uv-island") {
+          if (operation === "uv-island" && !data.uvGraph) data.uvGraph = edgeGraph(data.triangles);
+          if (operation === "connected" && !data.graph) data.graph = global.ViewerMeshTools && global.ViewerMeshTools.buildFaceConnectivity ? global.ViewerMeshTools.buildFaceConnectivity({ positions: data.positions, triangles: data.triangles, skin: data.skin }, true) : edgeGraph(data.triangles);
+          var graph = operation === "uv-island" ? data.uvGraph : data.graph;
           var accept = function (face) { return faceAllowed(hit.object.geometry, face, binding.index); };
-          if (global.ViewerMeshTools && global.ViewerMeshTools.connectedFaces) faces = global.ViewerMeshTools.connectedFaces(data.graph, faces, accept);
-          else { var seen = new Set(faces); for (var i = 0; i < faces.length; i++) data.graph[faces[i]].forEach(function (face) { if (!seen.has(face) && accept(face)) { seen.add(face); faces.push(face); } }); }
+          if (global.ViewerMeshTools && global.ViewerMeshTools.connectedFaces) faces = global.ViewerMeshTools.connectedFaces(graph, faces, accept);
+          else { var seen = new Set(faces); for (var i = 0; i < faces.length; i++) graph[faces[i]].forEach(function (face) { if (!seen.has(face) && accept(face)) { seen.add(face); faces.push(face); } }); }
         }
         return selectFaces(hit.object, faces, mode, binding.texture);
       }).catch(function (err) { if (err.name !== "AbortError") say("", err.message); });
@@ -1919,7 +2025,7 @@
       var r = runtime(), element = r.domElement; if (!element || element === sceneElement) return;
       sceneElement = element;
       function down(event) {
-        if (sceneMode === "orbit" || space || event.button !== 0 || !section.open) return;
+        if (sceneMode === "orbit" || space || event.button !== 0 || !section.open || loading || pendingRestore) return;
         if (options.isInteractive && !options.isInteractive() || options.isSceneInteractive && !options.isSceneInteractive() || options.isReadOnly && options.isReadOnly()) return;
         pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, controls: r.controls, enabled: r.controls && r.controls.enabled };
         if (r.controls) r.controls.enabled = false; event.preventDefault(); event.stopImmediatePropagation();
@@ -1985,7 +2091,8 @@
       var prepared = r.metadata && r.metadata.editing && r.metadata.editing.textures;
       cataloguePromise = (prepared && Array.isArray(prepared.textures) ? Promise.resolve(prepared) : api("/api/viewer/texture/inspect", { token: token })).then(function (data) {
         if (disposed || born !== epoch) return;
-        catalogue = data.textures || []; blushInfo = data.blush || null; var standalone = entries.get("-1:0:standalone"); if (standalone) catalogue.unshift(standalone.record); rebuildTextureSelect();
+        catalogue = data.textures || []; blushInfo = data.blush || null; waifuAvailable = data.waifu2xAvailable === true;
+        var standalone = entries.get("-1:0:standalone"); if (standalone) catalogue.unshift(standalone.record); rebuildTextureSelect();
         say("Choose faces or a texture region before applying color.");
         if (activeTab === "blush" && !blushRecords().length) setTab("costume");
         else if (activeTab === "blush") focusBlushTexture();
@@ -2029,7 +2136,7 @@
       var r = runtime(), token = options.getToken && options.getToken();
       if (!rebindingModel || !plan || plan.owner !== modelRebindOwner || plan.used || plan.epoch !== epoch || r.model !== plan.model || token !== plan.token) throw new Error("The texture documents could not be bound to the new model.");
       var retained = new Map(); entries.forEach(function (entry, identity) { if (entry.standalone) retained.set(identity, entry); });
-      plan.plans.forEach(function (row) { row.entry.record = row.record; row.entry.uvSelectionData = row.entry.uvSelectionSignature = null; retained.set(key(row.record.texture), row.entry); });
+      plan.plans.forEach(function (row) { row.entry.record = row.record; row.entry.uvFaces = row.entry.uvSelectionData = row.entry.uvSelectionSignature = null; retained.set(key(row.record.texture), row.entry); });
       entries = retained; catalogue = plan.catalogue.slice(); blushInfo = plan.blush;
       var standalone = entries.get("-1:0:standalone"); if (standalone) catalogue.unshift(standalone.record);
       currentToken = plan.token; lastModel = plan.model; plan.used = true; rebindingModel = false; epoch++;
@@ -2241,7 +2348,7 @@
     setTab("costume"); say("Open a model to edit textures.");
     return {
       getEdits: getEdits, getAppliedOperations: getAppliedOperations, restoreEdits: restoreEdits, captureDocuments: captureDocuments, restoreDocuments: restoreDocuments, prepareModelRebind: prepareModelRebind, commitModelRebind: commitModelRebind, hasPending: hasPending, getRevision: function () { return revision; }, refresh: refresh, reset: reset,
-      beforeModelDispose: function (rebind) { if (rebind) detachModelForRebind(rebind); else reset(true, true); }, beforeRender: function () { attachScene(); if (lastEditable !== (!active || canEdit(active))) refreshButtons(); flushLiveUpdate(); overlays.forEach(function (row) { row.mesh.geometry = row.original.geometry; row.mesh.morphTargetInfluences = row.original.morphTargetInfluences; row.mesh.morphTargetDictionary = row.original.morphTargetDictionary; }); },
+      beforeModelDispose: function (rebind) { if (rebind) detachModelForRebind(rebind); else reset(true, true); }, beforeRender: function () { attachScene(); if (lastEditable !== (!active || canEdit(active))) refreshButtons(); flushLiveUpdate(); overlays.forEach(function (row) { row.mesh.geometry = row.previewGeometry || row.original.geometry; row.mesh.morphTargetInfluences = row.original.morphTargetInfluences; row.mesh.morphTargetDictionary = row.original.morphTargetDictionary; }); },
       getState: function () { return { available: !!currentToken || !!(active && active.standalone), token: currentToken, activeTexture: active ? Object.assign({}, active.record.texture) : null, activeTab: activeTab, sceneMode: sceneMode, standalone: !!(active && active.standalone), expanded: expanded, pending: hasPending(), loading: loading, preview: !!(active && active.preview), revision: revision, editedTextures: getEdits().map(function (row) { return { texture: row.texture, kind: row.kind }; }), appliedOperations: getAppliedOperations(), textureCount: catalogue.length, sourceSha256: active && active.sourceSha256 || "", selection: active && active.engine ? active.engine.getState() : null, lastModelSelection: active && active.lastModelSelection || null, lastUVSelection: active && active.lastUVSelection || null, workspace: { inspectorOpen: workspace.inspector.open, preferences: Object.assign({}, workspacePreferences) }, blush: blushState(), status: statusText, error: error, performance: Object.assign({ loadedTextureBytes: Array.from(entries.values()).reduce(function (total, entry) { return total + entryBytes(entry); }, 0), loadedEngines: Array.from(entries.values()).filter(function (entry) { return !!entry.engine; }).length }, performance) }; },
       getSceneMode: function () { return sceneMode; }, canClearSelection: canClearSelection, clearSelection: clearSelection, setCanvasTool: setCanvasTool, undo: undo, redo: redo, handleShortcut: handleShortcut, selectTexture: selectTexture, setTab: setTab, setSceneMode: setSceneMode, selectFaces: selectFaces, preparePreview: preparePreview, applyPreview: applyPreview, cancelPreview: cancelPreview, importPNG: importPNG, importPNGPath: importPNGPath, exportPNG: exportPNG, openPaint: openPaint, openImage: openImage, setExpanded: setExpanded,
       openProject: openProject, openProjectPath: openProjectPath, importProject: importProject, saveProject: saveProject, getProject: function (copy) { return active && active.engine && active.engine.getProject ? active.engine.getProject(copy !== false) : null; },

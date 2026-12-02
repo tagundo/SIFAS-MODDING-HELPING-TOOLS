@@ -2465,6 +2465,24 @@
       },
       getToken: function () { return metadata && metadata.editing && metadata.editing.available ? metadata.editing.token : null; },
       getBodyState: authoringState,
+      saveUVMove: function (mesh, move) {
+        if (meshDraftPending()) throw new Error(t("Save mesh edits before changing UVs."));
+        var before = captureViewerCheckpoint();
+        return window.fetch("/api/viewer/mesh/uv-move", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: metadata.editing.token, mesh: mesh, move: move, bodyState: before.authoring })
+        }).then(async function (response) {
+          var result = await response.json();
+          if (!response.ok || result.error) throw new Error(result.error || response.statusText);
+          return async function () {
+            var path = result.preview_paths[mesh.source] || result.preview_paths[0];
+            try {
+              return { loaded: await openTransplantFiles(result.preview_paths, result.preview_variants, before), path: path };
+            } catch (error) {
+              return { loaded: false, path: path, warning: error.message };
+            }
+          };
+        });
+      },
       getRuntime: function () { return { model: model, scene: scene, renderer: renderer, camera: camera,
         controls: controls, rig: rigController, materialController: materialController, metadata: metadata,
         domElement: renderer && renderer.domElement, requestRender: requestRender }; },

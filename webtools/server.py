@@ -216,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_mv_registration(_MV_REGISTRATION_ROUTES[path])
             if path.startswith("/api/mv-studio/"):
                 return self._api_mv_studio(path.rsplit("/", 1)[1])
-            if path in ("/api/viewer/mesh/inspect", "/api/viewer/mesh/data", "/api/viewer/mesh/export"):
+            if path in ("/api/viewer/mesh/inspect", "/api/viewer/mesh/data", "/api/viewer/mesh/export", "/api/viewer/mesh/uv-move"):
                 return self._api_viewer_mesh(path.rsplit("/", 1)[1])
             if path in ("/api/viewer/texture/inspect", "/api/viewer/texture/data", "/api/viewer/texture/decode", "/api/viewer/texture/cheek"):
                 return self._api_viewer_texture(path.rsplit("/", 1)[1])
@@ -1116,12 +1116,16 @@ class Handler(BaseHTTPRequestHandler):
         from webtools.core import viewer_mesh_tools
         try:
             fields = {"inspect": {"token"}, "data": {"token", "mesh"},
-                      "export": {"token", "state", "bodyState"}}[operation]
-            params = self._viewer_feature_request(fields, max_bytes=(32 * 1024 * 1024 if operation == "export" else 64 * 1024))
+                      "export": {"token", "state", "bodyState"}, "uv-move": {"token", "mesh", "move", "bodyState"}}[operation]
+            params = self._viewer_feature_request(fields, max_bytes=(32 * 1024 * 1024 if operation in ("export", "uv-move") else 64 * 1024))
             if operation == "inspect":
                 result = viewer_mesh_tools.inspect(params["token"])
             elif operation == "data":
                 result = viewer_mesh_tools.data(params["token"], params["mesh"])
+            elif operation == "uv-move":
+                state = {"version": 1, "meshes": [{"mesh": params["mesh"], "uvMove": params["move"]}]}
+                result = viewer_mesh_tools.export(params["token"], state, self._viewer_feature_output("modded/viewer"),
+                                                  body_state=params["bodyState"])
             else:
                 from webtools.core import viewer_mod_flow
                 runtime_root = Path(getattr(MANAGER, "_runtime_root", Path.cwd())).resolve()

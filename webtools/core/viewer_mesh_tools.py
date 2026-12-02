@@ -493,14 +493,26 @@ def export(token, state, output_dir, *, body_state=None):
     _check_archive_scope(session)
     operations, seen = {}, set()
     for operation in state['meshes']:
-        if not isinstance(operation, dict) or set(operation) - {'mesh', 'deleteFaces', 'positions', 'weights'}:
+        if not isinstance(operation, dict) or set(operation) - {'mesh', 'deleteFaces', 'positions', 'weights', 'uvMove'}:
             _fail('Unsupported mesh edit property.')
         source = _identity(operation.get('mesh'), session)
         key = (source, operation['mesh']['file'], operation['mesh']['id'])
         if key in seen:
             _fail('The same mesh occurs twice in this edit.')
         seen.add(key)
-        if not any(operation.get(name) for name in ('deleteFaces', 'positions', 'weights')):
+        if 'uvMove' in operation:
+            from .viewer_uv_move import SCALES, UV_MODES, waifu_binary
+            move = operation['uvMove']
+            if (len(state['meshes']) != 1 or set(operation) != {'mesh', 'uvMove'} or
+                    not isinstance(move, dict) or set(move) != {'texture', 'faces', 'scale', 'upscale'} or
+                    not isinstance(move['faces'], list) or not 1 <= len(move['faces']) <= MAX_TRIANGLES or
+                    any(type(face) is not int or not 0 <= face < MAX_TRIANGLES for face in move['faces']) or
+                    move['faces'] != sorted(set(move['faces'])) or type(move['scale']) is not int or
+                    move['scale'] not in SCALES or move['upscale'] not in UV_MODES):
+                _fail('Invalid UV enlargement selection.')
+            if move['upscale'] == 'waifu2x' and not waifu_binary():
+                _fail('Local Waifu2x is unavailable.')
+        elif not any(operation.get(name) for name in ('deleteFaces', 'positions', 'weights')):
             _fail('Paint or change at least one vertex before saving.')
         operations.setdefault(source, []).append(operation)
     validated_body = None
@@ -524,6 +536,9 @@ def export(token, state, output_dir, *, body_state=None):
                 if raw != source['raw']:
                     replacements[(source['container'], source['member'])] = raw
                 continue
+            moving_uv = 'uvMove' in operations[index][0]
+            if moving_uv and validated_body:
+                raw, _ = model_edits.edit_source_state(session, index, validated_body)
             env, records = _mesh_records(raw, index)
             by_key = {(r[0]['file'], r[0]['id']): r for r in records}
             for operation in operations[index]:
@@ -531,7 +546,11 @@ def export(token, state, output_dir, *, body_state=None):
                 record = by_key.get((identity['file'], identity['id']))
                 if record is None or not record[6]:
                     _fail('A selected mesh is unavailable in its source model.')
-                result = _write_mesh(record[1], record[2], record[3], operation)
+                if moving_uv:
+                    from . import viewer_uv_move
+                    result = viewer_uv_move.apply(record, operation['uvMove'])
+                else:
+                    result = _write_mesh(record[1], record[2], record[3], operation)
                 if operation.get('positions'):
                     box = record[2].get('m_LocalAABB')
                     if box:
@@ -547,7 +566,9 @@ def export(token, state, output_dir, *, body_state=None):
                                 renderer.save_typetree(render_tree)
                 summary.append({'mesh': identity, **result})
             changed = env.file.save(packer='original')
-            if validated_body:
+            if moving_uv and len(changed) > model_edits.MAX_SOURCE_BYTES:
+                _fail('The UV copy exceeds the supported model size.')
+            if validated_body and not moving_uv:
                 # Vertex positions and weights are source-local inputs to the
                 # body bake. Apply them before evaluating the body transforms,
                 # matching the live skinning preview and avoiding overwriting
