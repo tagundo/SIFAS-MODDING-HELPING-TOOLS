@@ -110,6 +110,11 @@ def _normalize_recipe(recipe, original, name):
     state = copy.deepcopy(recipe["state"])
     state["edits"] = [row for row in state["edits"] if row["node"] in nodes]
     state["compensationReference"] = [row for row in state.get("compensationReference", []) if row["node"] in nodes]
+    accessory = state.get("accessoryUnclip")
+    if isinstance(accessory, dict):
+        overrides = [row for row in accessory.pop("overrides", ()) if row["node"] in nodes]
+        if overrides:
+            accessory["overrides"] = overrides
     if "physics" in state:
         state["physics"] = [{**row, "id": "0:" + row["id"].split(":", 1)[1]}
                             for row in state["physics"] if row["id"].split(":", 1)[0] == str(index)]
@@ -557,7 +562,7 @@ def register_reopened(token, scene):
 
 
 def hold_counterpart(session, recipes):
-    """Keep the other variant's own outline, physics and texture rows for pair editing.
+    """Keep the other variant's own authored rows for pair editing.
 
     A reopened scene shows one variant. Rows that only the other variant's
     parts have (the board's Mask meshes in the Normal face view, the Normal
@@ -570,6 +575,20 @@ def hold_counterpart(session, recipes):
     for recipe in recipes:
         state = recipe.get("state", {})
         rows = {field: copy.deepcopy(state[field]) for field in ("outlines", "physics", "textures") if state.get(field)}
+        identities = {row["node"]: row for row in recipe.get("nodeIdentities", ())}
+        from .model_accessory_unclip import options
+        accessory = options(state["accessoryUnclip"]) if "accessoryUnclip" in state else {}
+        for override in accessory.get("overrides", ()):
+            identity = identities.get(override["node"])
+            _require(identity is not None, "The recipe contains an unbound body node.")
+            # Preserve the other variant's effective settings for anchors that
+            # have no counterpart in the displayed variant.
+            settings = {**{key: value for key, value in accessory.items() if key != "overrides"},
+                        **{key: value for key, value in override.items() if key != "node"}}
+            rows.setdefault("accessories", []).append({
+                "transformId": identity["transformId"], "serializedFile": identity["serializedFile"],
+                "settings": settings,
+            })
         if rows and len(recipe.get("sources", [])) == 1:
             held.append({"sha256": recipe["sources"][0]["sha256"], **rows})
     session["heldCounterpart"] = held
@@ -651,7 +670,7 @@ def _binding_metadata(metadata, platforms):
 def _held_rows(held):
     """Held counterpart rows as hold_counterpart writes them; pair editing
     validates every row again against the counterpart itself."""
-    fields = {"outlines", "physics", "textures"}
+    fields = {"outlines", "physics", "textures", "accessories"}
     if type(held) is not list or len(held) > 8:
         return None
     for entry in held:
@@ -660,6 +679,16 @@ def _held_rows(held):
                 or any(type(entry[field]) is not list or any(type(row) is not dict for row in entry[field])
                        for field in set(entry) - {"sha256"})):
             return None
+        from .model_accessory_unclip import options, AccessoryUnclipError
+        for row in entry.get("accessories", []):
+            if (set(row) != {"transformId", "serializedFile", "settings"}
+                    or not isinstance(row["transformId"], str) or type(row["serializedFile"]) is not int
+                    or not isinstance(row["settings"], dict) or "node" in row["settings"]):
+                return None
+            try:
+                options({"overrides": [{"node": 0, **row["settings"]}]})
+            except AccessoryUnclipError:
+                return None
     return held
 
 

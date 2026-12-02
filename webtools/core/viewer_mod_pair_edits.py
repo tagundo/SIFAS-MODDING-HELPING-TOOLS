@@ -418,7 +418,22 @@ def _map_state(context, state, source_index, source_info, target_context, target
     if physics:
         translated["physics"] = physics
     if "accessoryUnclip" in state:
-        translated["accessoryUnclip"] = copy.deepcopy(state["accessoryUnclip"])
+        config = copy.deepcopy(state["accessoryUnclip"])
+        overrides = []
+        for row in config.pop("overrides", ()):
+            if row["node"] not in source_nodes:
+                continue
+            source, key = bound(row["node"])
+            path = source_paths[key]
+            if (kept is not None and len(source_inverse[path]) == 1 and not target_inverse.get(path)
+                    and source["name"] not in target_names):
+                kept.setdefault("accessories", [])
+                keep("accessories", row["node"], source["name"])
+                continue
+            overrides.append({**row, "node": mapped(row["node"])[1]["node"]})
+        if overrides:
+            config["overrides"] = overrides
+        translated["accessoryUnclip"] = config
     if outline_changes:
         translated["outlines"] = outline_changes
     proof = [{"sourceNode": ident, "targetNode": row[1]["node"], "hierarchy": list(row[4]),
@@ -455,6 +470,7 @@ def _carried(context, source_index, source_info, partner_context, held, original
     bone_names = set(source_info["names"].values())
     partner_meshes = {row["id"]: row for row in partner_context.get("outlines", {}).get("meshes", [])}
     partner_physics = {row["id"]: row for row in partner_context.get("physics", {}).get("components", [])}
+    partner_nodes = {(row["transformId"], row["serializedFile"]): row for row in partner_context.get("nodes", [])}
     carried, names = {}, []
     for entry in rows:
         for field, catalog, own_names in (("outlines", partner_meshes, mesh_names), ("physics", partner_physics, bone_names)):
@@ -464,6 +480,14 @@ def _carried(context, source_index, source_info, partner_context, held, original
                     carried.setdefault(field, []).append(copy.deepcopy(row))
                     if record["name"] not in names:
                         names.append(record["name"])
+        for row in entry.get("accessories", ()):
+            record = partner_nodes.get((row.get("transformId"), row.get("serializedFile")))
+            if record is not None and record["name"] not in bone_names:
+                carried.setdefault("accessories", []).append({
+                    **row["settings"], "node": record["node"],
+                })
+                if record["name"] not in names:
+                    names.append(record["name"])
         for row in entry.get("textures", []):
             if isinstance(row, dict) and row.get("sourceSha256") == digest:
                 carried.setdefault("textures", []).append(copy.deepcopy(row))
@@ -511,6 +535,13 @@ def _edit_partner(context, state, source_index, original_raw, folder, job, *, ot
                 if field == "textures":
                     # Never mirrored, so these are the counterpart's only texture rows.
                     translated[field] = rows
+                    continue
+                if field == "accessories":
+                    # The counterpart can have accessories absent from the selected rig.
+                    config = translated.setdefault("accessoryUnclip", {"strength": 0})
+                    overrides = config.setdefault("overrides", [])
+                    present = {row["node"] for row in overrides}
+                    overrides.extend(row for row in rows if row["node"] not in present)
                     continue
                 present = {row["id"] for row in translated.get(field, [])}
                 translated[field] = sorted(translated.get(field, []) + [row for row in rows if row["id"] not in present],

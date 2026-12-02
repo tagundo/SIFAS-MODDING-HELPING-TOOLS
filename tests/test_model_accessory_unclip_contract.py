@@ -11,7 +11,7 @@ import copy
 import hashlib
 
 from webtools.core import model_edits as edits, model_viewer
-from webtools.core import viewer_mod_pair_edits as paired
+from webtools.core import viewer_mod_pair_edits as paired, viewer_scene_roles
 import test_viewer_mod_pair_edits as pair_fixtures
 import test_viewer_scene_roles as scene_fixtures
 import test_model_accessory_unclip as geometry_fixtures
@@ -47,6 +47,11 @@ class AccessoryContractTests(unittest.TestCase):
             with self.subTest(value=str(value)[:80]), self.assertRaises(edits.ModelEditError):
                 edits.validate_state(self.token, self.state(accessoryUnclip=value))
         node = next(row for row in self.metadata["nodes"] if row["name"] == "BreastSize")
+        for value in ([{"node": node["node"], "enabled": 1}],
+                      [{"node": node["node"], "strength": 2}, {"node": node["node"], "overlap": 0}],
+                      [{"node": 999999, "strength": 1}]):
+            with self.subTest(overrides=value), self.assertRaises(edits.ModelEditError):
+                edits.validate_state(self.token, self.state(accessoryUnclip={"overrides": value}))
         old = {"version": 1, "edits": [{"node": node["node"], "method": "node", "scale": [1, 1, 1]}]}
         normalized = edits.validate_state(self.token, old)
         self.assertEqual(set(normalized), {"version", "edits", "savedSettingsEnabled", "unsupported", "compensationReference"})
@@ -128,6 +133,21 @@ class AccessoryContractTests(unittest.TestCase):
         self.assertEqual(restored["edits"], [])
         self.assertEqual(restored["accessoryUnclip"], {"strength": 1., "overlap": .15, "closeGaps": False})
 
+    def test_other_variant_keeps_its_own_accessory_override_by_original_bone_identity(self):
+        recipe = {
+            "sources": [{"sha256": hashlib.sha256(self.raw).hexdigest()}],
+            "nodeIdentities": [{"node": 4, "serializedFile": 0, "transformId": "101"}],
+            "state": {"accessoryUnclip": {"overlap": .3, "overrides": [{"node": 4, "strength": 1.8}]}},
+        }
+        session = {}
+        viewer_scene_roles.hold_counterpart(session, [recipe])
+        held = session["heldCounterpart"]
+        self.assertEqual(viewer_scene_roles._held_rows(held), held)
+        partner = {"nodes": [{"node": 70, "serializedFile": 0, "transformId": "101", "name": "Ribbon"}]}
+        carried, names = paired._carried({}, 0, {"names": {}}, partner, held, self.raw)
+        self.assertEqual(names, ["Ribbon"])
+        self.assertEqual(carried["accessories"], [{"node": 70, "strength": 1.8, "overlap": .3, "closeGaps": False}])
+
     def accessory_variant(self, platform, variant):
         ios = platform == "ios"
         bare = variant == "unmasked"
@@ -191,13 +211,16 @@ class AccessoryContractTests(unittest.TestCase):
         assert len(keys) == 1
         return np.asarray(info["authored"][keys[0]]["position"])
 
+    def individual_state(self, nodes):
+        return self.state(accessoryUnclip={"overrides": [{"node": nodes["PartsA_Offset"]["node"], "strength": 1.8}]})
+
     def standalone(self, helper, raw, name):
         path = helper.write(name, raw)
-        token, _ = helper.register(path)
-        saved = edits.export(token, self.state(), helper.root / "standalone")
+        token, nodes = helper.register(path)
+        saved = edits.export(token, self.individual_state(nodes), helper.root / "standalone")
         return Path(saved["preview_paths"][0]).read_bytes()
 
-    def test_real_accessory_only_four_variants_equal_their_independent_native_exports(self):
+    def test_individual_accessory_setting_reaches_all_four_variants(self):
         helper = self.pair_helper()
         values = {platform + "_" + variant: self.accessory_variant(platform, variant)
                   for platform in ("android", "ios") for variant in ("primary", "unmasked")}
@@ -207,7 +230,7 @@ class AccessoryContractTests(unittest.TestCase):
         path = helper.root / "accessory-four.zip"
         with zipfile.ZipFile(path, "w") as archive:
             for name, raw in values.items(): archive.writestr(name, raw)
-        context, result, state, _ = helper.save(path, lambda nodes: self.state(), archive=True)
+        context, result, state, _ = helper.save(path, self.individual_state, archive=True)
         exported = paired.apply_pair_edits(context, result, state, pair=None, job=helper.job)
         self.assertEqual(len(exported["summary"]), 3)
         with zipfile.ZipFile(exported["result"]["preview_paths"][0]) as archive:
@@ -223,8 +246,8 @@ class AccessoryContractTests(unittest.TestCase):
         values = {(platform, variant): self.accessory_variant(platform, variant)
                   for platform in ("android", "ios") for variant in ("primary", "unmasked")}
         path = helper.source(("android", "ios"), data=values)
-        token, _, _ = helper.prepare(path)
-        first, manifest = helper.package(token, self.state())
+        token, nodes, _ = helper.prepare(path)
+        first, manifest = helper.package(token, self.individual_state(nodes))
         def anchors(decoded):
             document, files = decoded["manifest"], decoded["files"]
             output = {}
@@ -238,7 +261,7 @@ class AccessoryContractTests(unittest.TestCase):
         original = anchors(manifest)
         token, _, restored = helper.prepare(Path(first["mod_package"]["package_path"]))
         self.assertEqual(restored["edits"], [])
-        self.assertIn("accessoryUnclip", restored)
+        self.assertEqual(restored["accessoryUnclip"]["overrides"][0]["strength"], 1.8)
         second, document = helper.package(token, restored)
         repeated = anchors(document)
         self.assertEqual(original, repeated)

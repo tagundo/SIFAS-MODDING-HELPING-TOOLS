@@ -2484,6 +2484,11 @@ for _source, _translated in _VIEWER_TRANSLATIONS.items():
     _TABLES["ja"][_source] = _translated[1]
 
 _VIEWER_ACCESSORY_TRANSLATIONS = {
+    "Correction target": ["설정할 액세서리", "補正する対象"],
+    "All accessories (defaults)": ["모든 액세서리 (기본값)", "すべてのアクセサリー（既定値）"],
+    "Correct this accessory": ["이 액세서리 보정", "このアクセサリーを補正"],
+    "Use default correction settings": ["기본 보정 설정 사용", "既定の補正設定を使用"],
+    "Accessory overrides must identify distinct anchors.": ["액세서리별 설정은 서로 다른 장식 본을 지정해야 합니다.", "アクセサリーごとの設定には異なるアンカーを指定してください。"],
     "Correct accessory clipping": ["액세서리 클리핑 해제", "アクセサリーのクリップを解消"],
     "Moves overlapping ornaments with the resized body while keeping their shape. Uses the original model for every preview and save.": [
         "몸에 겹친 장식의 모양은 유지하면서 위치를 보정합니다. 미리보기와 저장은 매번 원본 모델을 기준으로 계산합니다.",

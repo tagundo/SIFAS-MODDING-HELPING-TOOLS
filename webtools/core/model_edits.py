@@ -518,6 +518,8 @@ def validate_state(token, state, *, allow_empty=False):
         from .model_accessory_unclip import options, AccessoryUnclipError
         try:
             accessory = options(state["accessoryUnclip"])
+            for row in accessory.get("overrides", ()):
+                _node(session, row["node"])
         except AccessoryUnclipError as error:
             _fail(str(error))
     edits = state.get("edits")
@@ -910,12 +912,16 @@ def _edit_frames(info, edits, targets, reference):
     return runtime_values, local_runtime, local_desired, desired_values, mesh_edits
 
 
-def _accessory_plan(info, edits, targets, frames, settings, read_only_keys=()):
-    from .model_accessory_unclip import plan, AccessoryUnclipError
+def _accessory_plan(info, edits, targets, frames, settings, read_only_keys=(), *, inventory=False):
+    from .model_accessory_unclip import plan, options, AccessoryUnclipError
     _, runtime, desired, values, _ = frames
     writable = {target["key"] for target in targets.values()} - set(read_only_keys)
     try:
-        result = plan(info, runtime, desired, values, settings, writable_keys=writable)
+        settings = options(settings)
+        overrides = {targets[row["node"]]["key"]: {key: value for key, value in row.items() if key != "node"}
+                     for row in settings.pop("overrides", ()) if row["node"] in targets}
+        result = plan(info, runtime, desired, values, settings, writable_keys=writable,
+                      overrides=overrides, inventory=inventory)
     except AccessoryUnclipError as error:
         _fail(str(error))
     except ModelEditError:
@@ -987,7 +993,7 @@ def accessory_preview(token, state):
         state = validate_state(token, state, allow_empty=True)
         if "accessoryUnclip" not in state:
             return {"corrections": [], "summary": {"status": "disabled", "changed": 0}}
-        output, summaries = [], []
+        output, summaries, anchors = [], [], []
         for index, source in enumerate(session["sources"]):
             targets = {node: row for node, row in session["targets"].items() if row["sourceIndex"] == index}
             selected = [row for row in state["edits"] if row["node"] in targets]
@@ -995,8 +1001,10 @@ def accessory_preview(token, state):
             info = _inspect(source["raw"])
             frames = _edit_frames(info, selected, targets, reference)
             read_only = [targets[node]["key"] for node in session["readOnlySkinJoints"] if node in targets]
-            result = _accessory_plan(info, selected, targets, frames, state["accessoryUnclip"], read_only)
+            result = _accessory_plan(info, selected, targets, frames, state["accessoryUnclip"], read_only,
+                                     inventory=True)
             inverse = {row["key"]: node for node, row in targets.items()}
+            anchors.extend(inverse[key] for key in result["anchors"])
             for key, correction in result["corrections"].items():
                 delta = correction["preview"]
                 output.append({"node": inverse[key], "delta": [-delta[0], *delta[1:]]})
@@ -1004,7 +1012,8 @@ def accessory_preview(token, state):
         statuses = {row["status"] for row in summaries}
         status = ("applied" if output else "nothing" if "nothing" in statuses else
                   "no_skin" if "no_skin" in statuses else "no_scaling")
-        return {"corrections": output, "summary": {"status": status, "changed": len(output), "sources": summaries}}
+        return {"corrections": output, "accessories": sorted(anchors),
+                "summary": {"status": status, "changed": len(output), "sources": summaries}}
     finally:
         _EXPORT_SLOT.release()
         session["busy"].release()
@@ -1098,6 +1107,7 @@ def _recipe(session, state):
               "originals": [{"name": c["name"], "sha256": c["sha256"]} for c in session["containers"]],
               "state": copy.deepcopy(state), "nodeIdentities": []}
     wanted = {e["node"] for e in state["edits"]} | {r["node"] for r in state.get("compensationReference", [])}
+    wanted.update(row["node"] for row in state.get("accessoryUnclip", {}).get("overrides", ()))
     for edit in state["edits"]:
         wanted.update(edit.get("compensationTargets", []))
     for node in sorted(wanted):
@@ -1137,7 +1147,7 @@ def restore(token, recipe, *, allow_empty=False):
     if not exact_sources and not legacy_sources:
         _fail("This recipe belongs to different original model bytes. Open its preserved originals first.")
     identities = recipe.get("nodeIdentities")
-    if not isinstance(identities, list) or len(identities) > MAX_EDITS:
+    if not isinstance(identities, list) or len(identities) > len(session["targets"]):
         _fail("The recipe's node identities are invalid.")
     reverse = {(t["sourceIndex"], t["transformId"], t["serializedFile"]): node for node, t in session["targets"].items()}
     mapping = {}
@@ -1164,6 +1174,10 @@ def restore(token, recipe, *, allow_empty=False):
                 edit["compensationTargets"] = [mapping[node] for node in edit["compensationTargets"]]
         for row in state.get("compensationReference", []):
             row["node"] = mapping[row["node"]]
+        accessory = state.get("accessoryUnclip")
+        if isinstance(accessory, dict):
+            for row in accessory.get("overrides", ()):
+                row["node"] = mapping[row["node"]]
     except (TypeError, KeyError):
         _fail("The recipe contains an unbound body node.")
     held, proof = [], None

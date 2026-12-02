@@ -1482,7 +1482,7 @@
       var state = { version: 1, edits: edits, savedSettingsEnabled: savedEnabled,
         unsupported: unsupported.filter(function (message, index, values) { return values.indexOf(message) === index; }) };
       if (physicsController && physicsController.getEdits().length) state.physics = physicsController.getEdits();
-      if (accessoryUnclip) state.accessoryUnclip = Object.assign({}, accessoryUnclip);
+      if (accessoryUnclip) state.accessoryUnclip = checkedAccessory(accessoryUnclip);
       if (outlineEdits.length) state.outlines = JSON.parse(JSON.stringify(outlineEdits));
       if (edits.some(function (edit) { return edit.compensate; })) {
         var reference = fileMap(), writable = {};
@@ -1574,7 +1574,7 @@
     function checkedAccessory(value) {
       if (value === undefined || value === null) return null;
       if (typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(function (key) {
-        return ["strength", "overlap", "closeGaps"].indexOf(key) < 0;
+        return ["strength", "overlap", "closeGaps", "overrides"].indexOf(key) < 0;
       })) throw new Error("The accessory correction settings are invalid.");
       var result = { strength: value.strength === undefined ? 1 : value.strength,
         overlap: value.overlap === undefined ? .15 : value.overlap,
@@ -1582,6 +1582,26 @@
       if (typeof result.strength !== "number" || !isFinite(result.strength) || result.strength < 0 || result.strength > 3 ||
           typeof result.overlap !== "number" || !isFinite(result.overlap) || result.overlap < 0 || result.overlap > 1 ||
           typeof result.closeGaps !== "boolean") throw new Error("The accessory correction settings are invalid.");
+      if (value.overrides !== undefined) {
+        if (!Array.isArray(value.overrides) || value.overrides.length > 1024) throw new Error("Accessory overrides must identify distinct anchors.");
+        var seen = new Set();
+        var overrides = value.overrides.map(function (row) {
+          if (!row || typeof row !== "object" || Array.isArray(row) ||
+              !Number.isInteger(row.node) || !authoredNodes[String(row.node)] || seen.has(row.node) ||
+              Object.keys(row).some(function (key) { return ["node", "enabled", "strength", "overlap", "closeGaps"].indexOf(key) < 0; }) ||
+              row.enabled !== undefined && typeof row.enabled !== "boolean") throw new Error("Accessory overrides must identify distinct anchors.");
+          seen.add(row.node);
+          var fields = { node: row.node };
+          ["strength", "overlap", "closeGaps"].forEach(function (key) {
+            if (Object.prototype.hasOwnProperty.call(row, key)) fields[key] = row[key];
+          });
+          checkedAccessory({ strength: fields.strength, overlap: fields.overlap, closeGaps: fields.closeGaps });
+          if (row.enabled === false) fields.enabled = false;
+          return fields;
+        }).filter(function (row) { return Object.keys(row).length > 1; })
+          .sort(function (a, b) { return a.node - b.node; });
+        if (overrides.length) result.overrides = overrides;
+      }
       return result;
     }
     return {
@@ -1595,7 +1615,7 @@
         outlineEdits = next; outlineRevision += 1; changed();
       },
       restoreAuthoringState: restoreAuthoringState,
-      getAccessoryUnclip: function () { return accessoryUnclip && Object.assign({}, accessoryUnclip); },
+      getAccessoryUnclip: function () { return accessoryUnclip && checkedAccessory(accessoryUnclip); },
       setAccessoryUnclip: function (value) {
         var next = checkedAccessory(value);
         if (JSON.stringify(next) === JSON.stringify(accessoryUnclip)) return;
@@ -1763,7 +1783,7 @@
       getState: function () {
         var values = bones.map(function (bone) { return { node: bone.id, name: bone.name, position: bone.object.position.toArray(), quaternion: bone.object.quaternion.toArray(), scale: bone.object.scale.toArray() }; });
         return { available: !!bones.length, authoringEnabled: authoringEnabled, editorGroup: editorGroup, meshConversions: Object.assign({}, meshConversions), bones: values, evaluation: { mode: evaluationMode, scaleTargets: motionScaleTargets(), hasMotion: !!currentClip }, editingMethods: Object.assign({}, editingMethods), restoredCompensationReference: Object.keys(restoredCompensationReference).length, clipNames: visibleClips().map(function (clip) { return clip.name; }), internalClipCount: clipEntries.length - visibleClips().length, selectedClip: selectedClip, defaultClip: defaultClip,
-          accessoryUnclip: accessoryUnclip && Object.assign({}, accessoryUnclip), accessoryCorrectedAnchors: Object.keys(accessoryCorrections).length,
+          accessoryUnclip: accessoryUnclip && checkedAccessory(accessoryUnclip), accessoryCorrectedAnchors: Object.keys(accessoryCorrections).length,
           playing: playing, time: currentTime(), duration: duration(), playbackRevision: playbackRevision, visibilityTracks: currentClip ? currentClip.visibility.length : 0,
           physics: physicsController ? physicsController.getState() : null,
           motionGaze: currentClip && currentClip.timeline && currentClip.timeline.getGazeState ? currentClip.timeline.getGazeState() : null,

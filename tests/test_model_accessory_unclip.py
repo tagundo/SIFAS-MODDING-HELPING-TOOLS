@@ -20,7 +20,7 @@ import sifas_accessory_unclip as legacy
 
 def make_fixture(*, authored_scale=(1., 1., 1.), source_scale=(1.5, 1.5, 1.5),
                  rotated_parent=False, ambiguous_renderers=False,
-                 external_weighted_bone=False):
+                 external_weighted_bone=False, two_accessories=False):
     """Return original, serialized, skinned Unity bytes with real overlap."""
     path = Path(__file__).with_name("generate_viewer_body_fixture.py")
     spec = importlib.util.spec_from_file_location("accessory_neutral_fixture_writer", path)
@@ -37,7 +37,8 @@ def make_fixture(*, authored_scale=(1., 1., 1.), source_scale=(1.5, 1.5, 1.5),
         ("LeftBreast", "BreastSize", (0., .1, .01), (0., 0., 0.), (1., 1., 1.)),
         ("RightBreast", "BreastSize", (0., -.1, -.01), (0., 0., 0.), (1., 1., 1.)),
         ("PartsA_Offset", "Spine2", (.01, .02, .02), (0., 0., 0.), (1., 1., 1.)),
-        ("PartsA_Tip", "PartsA_Offset", (.01, 0., .01), (0., 0., 0.), (1., 1., 1.)),
+        (("PartsB_Offset", "Spine2", (.02, .02, .03), (0., 0., 0.), (1., 1., 1.)) if two_accessories else
+         ("PartsA_Tip", "PartsA_Offset", (.01, 0., .01), (0., 0., 0.), (1., 1., 1.))),
     )
     original = UnityPy.load(writer.SOURCE.read_bytes())
     record = copy.deepcopy(next(obj for obj in original.objects
@@ -309,6 +310,48 @@ class AccessoryGeometryOracleTests(unittest.TestCase):
         _, zero, _ = self.export(token, self.state(strength=0))
         self.assertEqual(zero, raw)
         self.assertEqual(source.read_bytes(), raw)
+
+    def test_individual_strength_threshold_disable_and_saved_anchor_positions(self):
+        token, _, raw, nodes = self.session(make_fixture(two_accessories=True))
+        a, b = nodes["PartsA_Offset"], nodes["PartsB_Offset"]
+        before = edits.accessory_preview(token, self.state())
+        self.assertEqual(set(before["accessories"]), {a, b})
+        global_lifts = {row["node"]: np.array(row["delta"]) for row in before["corrections"]}
+        self.assertEqual(set(global_lifts), {a, b})
+        state = self.state(overrides=[{"node": a, "strength": 2}, {"node": b, "overlap": 1}])
+        preview = edits.accessory_preview(token, state)
+        self.assertEqual(set(preview["accessories"]), {a, b})
+        self.assertEqual([row["node"] for row in preview["corrections"]], [a])
+        np.testing.assert_allclose(preview["corrections"][0]["delta"], global_lifts[a] * 2)
+        state["accessoryUnclip"]["overrides"] = [{"node": a, "enabled": False}, {"node": b, "strength": .5}]
+        preview = edits.accessory_preview(token, state)
+        self.assertEqual([row["node"] for row in preview["corrections"]], [b])
+        np.testing.assert_allclose(preview["corrections"][0]["delta"], global_lifts[b] * .5)
+        _, saved, result = self.export(token, state)
+        current, original = map(edits._inspect, (saved, raw))
+        for name, delta in (("PartsA_Offset", np.zeros(3)), ("PartsB_Offset", global_lifts[b] * [-.5, .5, .5])):
+            key = transform_key(original, name)
+            offset = np.asarray(current["authored"][key]["position"]) - original["authored"][key]["position"]
+            np.testing.assert_allclose(offset, delta, atol=TOLERANCE, rtol=0)
+        self.assertEqual(preserved_payloads(raw, include_all_stream=True),
+                         preserved_payloads(saved, include_all_stream=True))
+        self.assertEqual({row["node"] for row in result["recipe"]["nodeIdentities"]}, {a, b})
+        # A recipe can be reopened with different preview node numbers.
+        remapped = copy.deepcopy(result["recipe"])
+        for identity in remapped["nodeIdentities"]:
+            identity["node"] += 100
+        for row in remapped["state"]["accessoryUnclip"]["overrides"]:
+            row["node"] += 100
+        self.assertEqual(edits.restore(token, remapped), edits.validate_state(token, state))
+
+    def test_gap_closing_and_enabling_can_differ_from_global_defaults(self):
+        token, _, _, nodes = self.session(make_fixture(two_accessories=True, source_scale=(.7, .7, .7)))
+        a, b = nodes["PartsA_Offset"], nodes["PartsB_Offset"]
+        self.assertEqual(edits.accessory_preview(token, self.state())["corrections"], [])
+        state = self.state(strength=0, overrides=[{"node": b, "strength": 1, "closeGaps": True}])
+        preview = edits.accessory_preview(token, state)
+        self.assertEqual(set(preview["accessories"]), {a, b})
+        self.assertEqual([row["node"] for row in preview["corrections"]], [b])
 
     def test_external_positive_weight_bone_is_rejected_before_import_and_by_writer(self):
         raw = make_fixture(external_weighted_bone=True)

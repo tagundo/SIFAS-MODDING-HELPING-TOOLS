@@ -497,6 +497,10 @@ main { padding: 14px; }
 .viewer-hips-axes { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; min-width: 0; }
 .viewer-hips-axes > label { display: grid; gap: 3px; min-width: 0; font-weight: 400; }
 .viewer-hips-axes input { width: 100%; min-width: 0; max-width: 100%; text-align: right; }
+.viewer-accessory-selection select { display: block; width: 100%; margin-top: 4px; }
+#viewer-accessory-card .viewer-scale-details > label { display: flex; align-items: center; gap: 8px; margin-block: 6px; }
+#viewer-accessory-card input[type="number"] { flex: 0 0 5rem; min-width: 0; margin-inline-start: auto; }
+#viewer-accessory-defaults { width: 100%; margin-block-start: 6px; }
 .viewer-scale-details { grid-column: 1 / -1; min-width: 0; }
 .viewer-scale-details > summary { min-height: 44px; padding: 10px 0; cursor: pointer; line-height: 1.5; }
 .viewer-value-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; line-height: 1.5; }

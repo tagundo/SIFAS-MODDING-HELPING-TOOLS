@@ -198,7 +198,7 @@ from pathlib import Path
 sys.path.insert(0,'tests')
 from test_model_accessory_unclip import make_fixture
 root=Path(sys.argv[1]);result={}
-for name,options in [('saved',{}),('unit',{'source_scale':(1.,1.,1.)}),('rotated',{'source_scale':(1.,1.,1.),'rotated_parent':True})]:
+for name,options in [('saved',{}),('unit',{'source_scale':(1.,1.,1.)}),('rotated',{'source_scale':(1.,1.,1.),'rotated_parent':True}),('individual',{'two_accessories':True})]:
  p=root/(name+'.unity');p.write_bytes(make_fixture(**options));result[name]=str(p)
 print(json.dumps(result))
 `, [models]);
@@ -225,14 +225,39 @@ print(json.dumps(result))
       const metadata = await page.evaluate(() => ModelViewer.getEditingMetadata());
       const named = name => { const node = metadata.nodes.find(entry => entry.name === name); assert(node, name); return node; };
       const desired = { version: 1, savedSettingsEnabled: true, edits: [], accessoryUnclip: { strength: 1, overlap: .15, closeGaps: false } };
-      if (kind !== 'saved') desired.edits.push({ node: named('BreastSize').node, method: kind === 'mesh' ? 'mesh' : 'node', scale: kind === 'node' ? [2, 2, 2] : [1.8, 1.6, 1.3], compensate: false });
+      if (kind !== 'saved' && kind !== 'individual') desired.edits.push({ node: named('BreastSize').node, method: kind === 'mesh' ? 'mesh' : 'node', scale: kind === 'node' ? [2, 2, 2] : [1.8, 1.6, 1.3], compensate: false });
       if (kind === 'mixed') desired.edits.push({ node: named('Move').node, method: 'mesh', scale: [1.3, .85, 1.15], compensate: false });
       if (kind === 'compensated') {
         desired.edits.push({ node: named('Spine2').node, method: 'mesh', scale: [1.3, .8, 1.1], compensate: true,
           compensationTargets: [named('BreastSize').node, named('PartsA_Offset').node] });
         desired.compensationReference = metadata.nodes.map(entry => ({ node: entry.node, ...entry.baseline }));
       }
-      await page.evaluate(desired => ModelViewer.restoreAuthoringState(desired), desired);
+      if (kind === 'individual') {
+        const anchorA = named('PartsA_Offset').node, anchorB = named('PartsB_Offset').node;
+        const baselineB = await bonePosition(page, anchorB);
+        await (await show(page, 'viewer-accessory-enabled')).check();
+        await ready();
+        const defaultA = await bonePosition(page, anchorA), defaultB = await bonePosition(page, anchorB);
+        const scope = await show(page, 'viewer-accessory-scope');
+        await scope.selectOption(String(anchorA));
+        await (await show(page, 'viewer-accessory-strength')).fill('2');
+        await ready();
+        const movedA = await bonePosition(page, anchorA);
+        assert.notDeepEqual(movedA, defaultA);
+        near(await bonePosition(page, anchorB), defaultB, 'Selecting A leaves B at the global default');
+        await scope.selectOption(String(anchorB));
+        assert.equal(await page.locator('#viewer-accessory-strength').inputValue(), '1');
+        await (await show(page, 'viewer-accessory-individual')).uncheck();
+        await ready();
+        near(await bonePosition(page, anchorB), baselineB, 'B alone is disabled');
+        near(await bonePosition(page, anchorA), movedA, 'Disabling B does not change A');
+        await (await show(page, 'viewer-accessory-defaults')).click();
+        await ready();
+        near(await bonePosition(page, anchorB), defaultB, 'Reset restores the inherited settings');
+        await page.locator('#viewer-accessory-individual').uncheck();
+        desired.accessoryUnclip.overrides = [{ node: anchorA, strength: 2 }, { node: anchorB, enabled: false }]
+          .sort((a, b) => a.node - b.node);
+      } else await page.evaluate(desired => ModelViewer.restoreAuthoringState(desired), desired);
       await ready();
       let live = await state(page); assert(live.accessories.changed > 0, label + ' changes a real ornament');
       if (kind === 'node') near(live.rig.bones.find(bone => String(bone.node) === String(named('PartsA_Offset').node)).position,
@@ -264,6 +289,7 @@ print(json.dumps(result))
     await actualCase('real Mesh edit and accessory roundtrip', actual.unit, 'mesh');
     await actualCase('real rotated mixed-parent roundtrip', actual.rotated, 'mixed');
     await actualCase('real directly-compensated anchor roundtrip', actual.unit, 'compensated');
+    await actualCase('two independent accessories with saved overrides', actual.individual, 'individual');
     assert.deepEqual(errors, []);
     report.peakControlledInflight = peak; report.controlledRequests = pending.length; report.pageErrors = errors;
     await (await show(page, 'viewer-accessory-card')).screenshot({ path: path.join(evidence, 'accessory-card.png') });

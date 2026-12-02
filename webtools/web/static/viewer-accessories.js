@@ -6,11 +6,12 @@
     var enabled = node("viewer-accessory-enabled"), strength = node("viewer-accessory-strength");
     var overlap = node("viewer-accessory-overlap"), gaps = node("viewer-accessory-close-gaps");
     var message = node("viewer-accessory-status"), retry = node("viewer-accessory-retry");
-    var targets = node("viewer-accessory-targets");
-    if (!enabled || !strength || !overlap || !gaps || !message || !retry) return null;
+    var targets = node("viewer-accessory-targets"), scope = node("viewer-accessory-scope");
+    var individual = node("viewer-accessory-individual"), defaults = node("viewer-accessory-defaults");
+    if (!enabled || !strength || !overlap || !gaps || !message || !retry || !scope || !individual || !defaults) return null;
     var disposed = false, refreshing = false, timer = null, flight = null, wanted = null;
     var currentRig = null, lastKey = "", lastResult = null, failedKey = "", error = "", draftError = "";
-    var phase = "idle", count = 0, lastNotification = "", events = [];
+    var phase = "idle", count = 0, lastNotification = "", events = [], accessories = [], scopeKey = "", resetInputs = false;
     var translate = options.translate;
     function translatedMessage(value) {
       var prefix = "The accessory skin cannot be analyzed safely: ";
@@ -54,6 +55,44 @@
           "No overlapping accessories need correction for these settings.");
       }
     }
+    function overrideFor(config) {
+      var id = scope.value;
+      return id && (config.overrides || []).find(function (row) { return String(row.node) === id; });
+    }
+    function syncControls(config, locked, metadata) {
+      var overrides = config && config.overrides || [];
+      var available = new Set(accessories.concat(overrides.map(function (row) { return row.node; })));
+      var entries = (metadata.nodes || []).filter(function (row) { return available.has(row.node); });
+      var names = new Map();
+      entries.forEach(function (row) { names.set(row.name, (names.get(row.name) || 0) + 1); });
+      var rows = [["", translate("All accessories (defaults)")]].concat(entries.map(function (row) {
+        return [String(row.node), names.get(row.name) > 1 ? row.name + " (" + row.node + ")" : row.name];
+      }));
+      var key = JSON.stringify(rows);
+      if (scopeKey !== key) {
+        var previous = scope.value;
+        scope.replaceChildren(...rows.map(function (row) { return new Option(row[1], row[0]); }));
+        scope.value = rows.some(function (row) { return row[0] === previous; }) ? previous : "";
+        scopeKey = key;
+      }
+      var selected = !!config && !!scope.value;
+      var current = selected && overrideFor(config);
+      var effective = Object.assign({}, config, current);
+      scope.closest("label").hidden = !config || rows.length === 1;
+      scope.disabled = locked || !config;
+      individual.closest("label").hidden = !selected;
+      individual.disabled = locked || !selected;
+      individual.checked = effective.enabled !== false;
+      defaults.hidden = !selected;
+      defaults.disabled = locked || !current;
+      [strength, overlap, gaps].forEach(function (input) { input.disabled = locked || !config || !individual.checked; });
+      if (config) {
+        if (resetInputs || document.activeElement !== strength) strength.value = String(effective.strength);
+        if (resetInputs || document.activeElement !== overlap) overlap.value = String(effective.overlap);
+        gaps.checked = effective.closeGaps;
+      }
+      resetInputs = false;
+    }
     function validResponse(value) {
       return value && Array.isArray(value.corrections) && value.summary && typeof value.summary === "object";
     }
@@ -77,9 +116,10 @@
         // A successful key is installed before the rig's change callback. Its
         // replacement overlay cannot recursively enqueue the same calculation.
         lastKey = request.key; lastResult = data; failedKey = ""; error = "";
+        accessories = Array.isArray(data.accessories) ? data.accessories : data.corrections.map(function (row) { return row.node; });
         phase = "ready"; count = data.corrections.length;
         request.rig.setAccessoryCorrections(data.corrections);
-        resultDisplay();
+        refresh();
       } catch (failure) {
         if (disposed || !wanted || wanted.key !== request.key || currentRig !== request.rig) return;
         lastKey = ""; lastResult = null; failedKey = request.key;
@@ -103,19 +143,15 @@
         var context = options.context() || {}, rig = context.rig, metadata = context.editing || {};
         if (currentRig !== rig) {
           currentRig = rig || null; wanted = null; lastKey = ""; lastResult = null;
-          failedKey = ""; error = ""; draftError = ""; count = 0; stopTimer();
+          failedKey = ""; error = ""; clearDraft(); count = 0; stopTimer();
+          accessories = []; scope.value = "";
         }
         var config = rig && rig.getAccessoryUnclip && rig.getAccessoryUnclip();
         var ready = !!(context.current && !context.reviewingSaved && metadata.available && metadata.token &&
           rig && rig.getAuthoringState && rig.getState().authoringEnabled !== false);
         var locked = !ready || context.busy;
         enabled.disabled = locked; enabled.checked = !!config;
-        [strength, overlap, gaps].forEach(function (input) { input.disabled = locked || !config; });
-        if (config) {
-          if (document.activeElement !== strength) strength.value = String(config.strength);
-          if (document.activeElement !== overlap) overlap.value = String(config.overlap);
-          gaps.checked = config.closeGaps;
-        }
+        syncControls(config, locked, metadata);
         if (!ready || !config) {
           wanted = null; stopTimer(); failedKey = ""; error = ""; draftError = ""; count = 0;
           phase = !ready ? "idle" : "off"; clearPreview(rig);
@@ -155,7 +191,18 @@
       target.addEventListener(name, callback);
       events.push(function () { target.removeEventListener(name, callback); });
     }
-    function readInputs() {
+    function clearDraft() {
+      draftError = "";
+      resetInputs = true;
+      [strength, overlap].forEach(function (input) { input.setCustomValidity(""); input.removeAttribute("aria-invalid"); });
+    }
+    function writeOverride(config, fields) {
+      var id = Number(scope.value);
+      var rows = (config.overrides || []).filter(function (row) { return row.node !== id; });
+      if (Object.keys(fields).length) rows.push(Object.assign({ node: id }, fields));
+      currentRig.setAccessoryUnclip(Object.assign({}, config, { overrides: rows }));
+    }
+    function readInputs(event) {
       var config = { strength: Number(strength.value), overlap: Number(overlap.value), closeGaps: gaps.checked };
       draftError = "";
       [[strength, config.strength, 3], [overlap, config.overlap, 1]].forEach(function (entry) {
@@ -165,13 +212,22 @@
         if (invalid) { entry[0].setAttribute("aria-invalid", "true"); draftError = text; }
         else entry[0].removeAttribute("aria-invalid");
       });
-      if (!draftError && currentRig) currentRig.setAccessoryUnclip(config);
+      var saved = currentRig && currentRig.getAccessoryUnclip();
+      if (!draftError && saved) {
+        if (scope.value) {
+          var row = Object.assign({}, overrideFor(saved));
+          delete row.node;
+          var field = event.target === strength ? "strength" : event.target === overlap ? "overlap" : "closeGaps";
+          row[field] = config[field];
+          writeOverride(saved, row);
+        } else currentRig.setAccessoryUnclip(Object.assign({}, saved, config));
+      }
       refresh();
     }
     listen(enabled, "change", function () {
       if (!currentRig || enabled.disabled) return;
-      draftError = "";
-      [strength, overlap].forEach(function (input) { input.setCustomValidity(""); input.removeAttribute("aria-invalid"); });
+      clearDraft();
+      scope.value = "";
       if (enabled.checked) {
         node("viewer-accessory-card").open = true;
         strength.value = "1"; overlap.value = "0.15"; gaps.checked = false;
@@ -181,6 +237,25 @@
     });
     [strength, overlap].forEach(function (input) { listen(input, "input", readInputs); });
     listen(gaps, "change", readInputs);
+    listen(scope, "change", function () {
+      if (scope.value) strength.closest("details").open = true;
+      clearDraft(); refresh();
+    });
+    listen(individual, "change", function () {
+      var config = currentRig && currentRig.getAccessoryUnclip();
+      if (!config || !scope.value || individual.disabled) return;
+      clearDraft();
+      var row = Object.assign({}, overrideFor(config));
+      delete row.node;
+      if (individual.checked) delete row.enabled;
+      else row.enabled = false;
+      writeOverride(config, row); refresh();
+    });
+    listen(defaults, "click", function () {
+      var config = currentRig && currentRig.getAccessoryUnclip();
+      if (!config || !scope.value || defaults.disabled) return;
+      clearDraft(); writeOverride(config, {}); refresh();
+    });
     listen(retry, "click", function () { failedKey = ""; error = ""; wanted = null; refresh(); });
     refresh();
     return { refresh: refresh, getState: snapshot,
