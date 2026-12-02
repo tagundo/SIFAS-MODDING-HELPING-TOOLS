@@ -528,6 +528,7 @@ repacking is unnecessary and the source files remain unchanged.
   edits and mod name; editing them enables a new copy. **Save edited copy** and
   the native Save shortcut
   still create editable model copies and a recipe.
+  Both actions keep their ZIPs together in `sukusta/mods/`.
   The **Mod ZIP** download appears first; the edited preview copy and recipe
   keep separate labels. Use the Mod ZIP for the installer.
   **Mod name** starts with the member's three-digit number, the member and the

@@ -217,9 +217,9 @@ async function downloads(page, modPath, locale) {
       assert.equal(saved.status, 'done', saved.error); assert.equal(packages.length, 1); assert.equal(installs.length, 0); assert.equal(raw.length, 0);
       const inspected = inspectPackage(saved.modPackage.packagePath);
       const savedDownloads = await downloads(page, saved.modPackage.packagePath, profile.locale);
-      // Every Mod ZIP sits in <library>/modded/viewer/mods/saved under a date-first
+      // Every Mod ZIP sits in <library>/mods under a date-first
       // name, then Rina's number and given name before the typed name.
-      assert.equal(path.dirname(saved.modPackage.packagePath), path.join(fs.realpathSync(library), 'modded/viewer/mods/saved'));
+      assert.equal(path.dirname(saved.modPackage.packagePath), path.join(fs.realpathSync(library), 'mods'));
       assert(/^\d{4}-\d{2}-\d{2}_\d{4}_209_Rina_Named_/.test(path.basename(saved.modPackage.packagePath)), saved.modPackage.packagePath);
       assert.deepStrictEqual(await page.evaluate(() => ModelViewer.getState().camera), initial.camera, 'Packaging leaves the current camera unchanged');
       assert.equal(inspected.config.costume_name_en, 'Named ' + profile.variant); assert.equal(inspected.config.chara_id, 209);
@@ -266,10 +266,9 @@ async function downloads(page, modPath, locale) {
         const installedModels = inspectPackage(receipt.installed_package_path);
         assert.equal(installedModels.config.costume_name_en, 'Named ' + profile.variant);
         for (const role of ['primary', 'unmasked']) assert(Math.abs(installedModels.models[role].scales.BreastSize[0] - addFactor) < 1e-6, 'Both actually installed Rina variants use the fresh edit');
-        // The added ZIP moved from mods/saved to mods/added and the page follows it.
-        assert.equal(path.basename(path.dirname(receipt.installed_package_path)), 'added');
+        assert.equal(path.dirname(receipt.installed_package_path), path.dirname(oldPackagePath));
         assert.equal(added.modPackage.packagePath, receipt.installed_package_path);
-        assert(!fs.existsSync(path.join(path.dirname(path.dirname(receipt.installed_package_path)), 'saved', path.basename(receipt.installed_package_path))));
+        assert(fs.existsSync(oldPackagePath), 'Adding a new version preserves the prior saved ZIP in the same folder');
         await downloads(page, receipt.installed_package_path, profile.locale);
         installedEvidence = { packagePath: receipt.installed_package_path, sha256: sha(installedBytes), bytes: installedBytes.length,
           models: installedModels.models, displayName: receipt.mod_package.display_name };

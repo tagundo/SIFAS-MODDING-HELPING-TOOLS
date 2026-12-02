@@ -59,12 +59,7 @@ def _check(job):
         raise ValueError("Mod packaging was cancelled.")
 
 
-# Finished Mod ZIPs live in one place under the viewer output folder, sorted
-# by state: saved/ holds ZIPs not yet added to the game, added/ the ZIPs the
-# game installer received. The per-save edit folders keep their work files.
 MODS_FOLDER = "mods"
-SAVED_FOLDER = "saved"
-ADDED_FOLDER = "added"
 _PLATFORM_LABELS = {"android": "android", "ios": "ios", "android+ios": "android-ios"}
 
 
@@ -121,7 +116,7 @@ def _move_mod_zip(source, directory, stem, *, also=()):
     for number in range(1, 1000):
         name = stem + ("" if number == 1 else "_" + str(number)) + ".zip"
         target = directory / name
-        if any((folder / name).exists() for folder in others):
+        if any(os.path.lexists(folder / name) for folder in others):
             continue
         try:
             with target.open("xb"):
@@ -1080,7 +1075,8 @@ def _source_costume(metadata):
 
 def create_package(token, state, *, output_root, repo_root, cache_root, display_name,
                    character_id=None, counterpart_path=None, selected_variant=None, thumbnail_token="", mesh_state=None,
-                   include_face_edits=None, name_parts=None, language="en", face_cache_root=None, face_context=None, job):
+                   include_face_edits=None, name_parts=None, language="en", face_cache_root=None, face_context=None,
+                   mods_root=None, job):
     from webtools.core import model_edits, viewer_mod_package, viewer_mod_sources, viewer_mod_pair_edits, viewer_scene_roles
     name = validate_options(display_name, character_id, counterpart_path, selected_variant)
     name_parts = validate_name_parts(name_parts)
@@ -1194,11 +1190,11 @@ def create_package(token, state, *, output_root, repo_root, cache_root, display_
             raise ValueError("The Mod ZIP failed its completed-output check.")
         # Publish the finished ZIP beside every other saved Mod ZIP under a
         # readable, date-first name. The edit folder keeps its work files.
-        mods = Path(output_root) / MODS_FOLDER
+        mods = mods_root if mods_root is not None else Path(output_root) / MODS_FOLDER
         stem = mod_zip_stem(name, packed.get("chara_id", packed.get("owner")), packed.get("platform"),
                             scene=bool(packed.get("scene_roles")))
         built = Path(path)
-        published = _move_mod_zip(built, mods / SAVED_FOLDER, stem, also=[mods / ADDED_FOLDER])
+        published = _move_mod_zip(built, mods, stem)
         if built.parent.name == "mod":
             try:
                 built.parent.rmdir()
@@ -1220,7 +1216,7 @@ def create_package(token, state, *, output_root, repo_root, cache_root, display_
         if paired.get("summary"):
             result["paired_edits"] = paired["summary"]
         receipt = {"public": copy.deepcopy(public), "source_token": token, "state": normalized, "mesh_state": mesh,
-                   "created": time.monotonic(), "status": "ready", "added_dir": str(mods / ADDED_FOLDER)}
+                   "created": time.monotonic(), "status": "ready"}
         with _LOCK:
             for old_token, old in list(_PACKAGES.items()):
                 if time.monotonic() - old["created"] > PACKAGE_SECONDS and old["status"] != "installing":
@@ -1284,7 +1280,7 @@ def install_package(token, *, repo_root, library_root, job):
             receipt["public"]["package_path"] = str(path)
 
     def put_back():
-        # A failed hand-off leaves the ZIP with the saved (not added) ones.
+        # A failed hand-off restores the original export name after a collision.
         if target is None or not target.is_file() or source.exists():
             return
         try:
@@ -1298,24 +1294,21 @@ def install_package(token, *, repo_root, library_root, job):
         digest, size = _hash_file(source)
         if digest != public["sha256"] or size != public["bytes"]:
             raise ValueError("The Mod ZIP changed after saving. Create it again before adding it.")
-        # The saved ZIP itself moves to mods/added, so each Mod ZIP sits in
-        # exactly one folder that says whether it was added to the game. Its
-        # name stays free in the installer's own drop folders, which receive
-        # copies under the same name.
         library = Path(library_root).resolve()
-        added = Path(receipt.get("added_dir") or source.parent.parent / ADDED_FOLDER)
-        target = _move_mod_zip(source, added, source.stem,
-                               also=[library / "suit", root / "assets/package/suit"])
-        publish(target)
-        if _hash_file(target) != (digest, size):
-            raise ValueError("The install copy does not match the saved Mod ZIP.")
-        _check(job)
         controller = serverctl._controller
         was_running = bool(controller and controller.is_running())
         # Native launchers already wrap this callback in whole_job_server and a
         # database guard. The guard is reentrant on this OS thread and also
         # protects an ordinary standalone webtools job manager.
         with guard(root):
+            drop_folders = [library / "suit", root / "assets/package/suit"]
+            target = source
+            if any(os.path.lexists(folder / source.name) for folder in drop_folders):
+                target = _move_mod_zip(source, source.parent, source.stem, also=drop_folders)
+                publish(target)
+                if _hash_file(target) != (digest, size):
+                    raise ValueError("The install copy does not match the saved Mod ZIP.")
+            _check(job)
             summary = run_costume_file(job, str(target), digest, restart_server=controller is not None)
         handed_off = True
         if job.should_stop():

@@ -27,6 +27,7 @@ def allowed_roots() -> dict:
     models = os.path.join(roots["extracted"], "3d_model")
     roots["models"] = models if os.path.isdir(models) else roots["extracted"]
     roots["modded"] = default_sukusta_dir("modded")
+    roots["mods"] = default_sukusta_dir("mods")
     # The costume installer's drop folder — the packer writes finished .zip packs
     # here so Install Costume picks them up without a manual move.
     roots["suit"] = default_sukusta_dir("suit")

@@ -1491,8 +1491,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not filebrowser.is_within_allowed(counterpart) or not os.path.isfile(counterpart):
                     raise PermissionError("The Rina counterpart is outside the allowed model folders.")
             output_root = Path(default_sukusta_dir("modded/viewer")).resolve()
+            mods_root = Path(default_sukusta_dir("")).resolve() / viewer_mod_flow.MODS_FOLDER
             cache_root = game_models_dir()
-            if not filebrowser.is_within_allowed(output_root) or not filebrowser.is_within_allowed(cache_root):
+            if not all(filebrowser.is_within_allowed(path) for path in (output_root, mods_root, cache_root)):
                 raise PermissionError("The Mod ZIP output folder is outside the allowed folders.")
             runtime_root = Path(getattr(MANAGER, "_runtime_root", Path.cwd())).resolve()
             # The face cache prepare completes faces into (catalog originals).
@@ -1508,7 +1509,7 @@ class Handler(BaseHTTPRequestHandler):
             def package(current):
                 current.progress(0, 3)
                 result = viewer_mod_flow.create_package(params["token"], params["state"],
-                    output_root=output_root, repo_root=runtime_root, cache_root=cache_root,
+                    output_root=output_root, mods_root=mods_root, repo_root=runtime_root, cache_root=cache_root,
                     display_name=params["display_name"], character_id=params["character_id"],
                     counterpart_path=counterpart, selected_variant=params["selected_variant"],
                     thumbnail_token=thumbnail_token, mesh_state=mesh_state,

@@ -686,7 +686,7 @@
         if (disposed) return;
         if (installed.installed !== true) throw new Error("The mod could not be added to game.");
         installedFingerprint = binding;
-        // The server moves an added ZIP from mods/saved to mods/added.
+        // The installer may use a new name to avoid overwriting another ZIP.
         var moved = installed.mod_package && installed.mod_package.package_path, before = packaged.package_path;
         if (typeof moved === "string" && moved && moved.length < 4096 && moved !== before) {
           packaged.package_path = moved;

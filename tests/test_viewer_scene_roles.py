@@ -108,7 +108,7 @@ class SceneRolesTests(unittest.TestCase):
                 token, nodes, _ = self.prepare(self.source(platforms))
                 result, decoded = self.package(token, self.state(nodes))
                 self.assertEqual(set(decoded["manifest"]["platforms"]), set(platforms))
-                # The scene ZIP is published to mods/saved; the installer ZIP it
+                # The scene ZIP is published to mods; the installer ZIP it
                 # was built from stays in the edit folder's work files.
                 published = Path(result["mod_package"]["package_path"])
                 self.assertEqual(published.parent.name, "saved")

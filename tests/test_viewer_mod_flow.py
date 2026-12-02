@@ -410,23 +410,21 @@ class ViewerModFlowTests(unittest.TestCase):
         controller = Mock()
         controller.is_running.return_value = True
         saved = Path(public["package_path"])
-        added = self.output / "mods/added" / saved.name
         def runner(job, source_path, expected_sha256, *, restart_server=False):
             self.assertTrue(restart_server)
             self.assertEqual(expected_sha256, public["sha256"])
             handed = Path(source_path)
-            self.assertEqual(handed, added)
+            self.assertEqual(handed, saved)
             self.assertTrue(handed.is_absolute())
-            self.assertFalse(saved.exists())
+            self.assertTrue(saved.exists())
             self.assertEqual(hashlib.sha256(handed.read_bytes()).hexdigest(), public["sha256"])
             return "Mock runner hand-off only; no installer executed"
         with patch("adminui.serverctl._controller", controller), patch("adminui.tools.installers.run_costume_file", side_effect=runner) as called:
             installed = self.install(public["token"])
             self.assertIs(installed["installed"], True)
             self.assertTrue(installed["was_running"])
-            # The saved ZIP itself moved to mods/added; nothing else changed.
-            self.assertEqual(installed["mod_package"], {**public, "package_path": str(added)})
-            self.assertEqual(installed["installed_package_path"], str(added))
+            self.assertEqual(installed["mod_package"], public)
+            self.assertEqual(installed["installed_package_path"], str(saved))
             self.assertEqual(sorted(path.name for path in self.output.rglob("*.zip")), [saved.name])
             self.assertFalse((self.library / "suit").exists())
             with self.assertRaisesRegex(ValueError, "already being added|installed"):
@@ -435,10 +433,10 @@ class ViewerModFlowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             flow.validate_install(public["token"])
 
-    def test_mod_zip_lands_in_mods_saved_with_a_readable_date_first_name(self):
+    def test_mod_zip_lands_in_one_folder_with_a_readable_date_first_name(self):
         result = self.package()
         package = Path(result["mod_package"]["package_path"])
-        self.assertEqual(package.parent, (self.output / "mods/saved").resolve())
+        self.assertEqual(package.parent, (self.output / "mods").resolve())
         self.assertRegex(package.name, r"^\d{4}-\d{2}-\d{2}_\d{4}_006_Maki_Neutral_edited_costume_(android|ios)\.zip$")
         self.assertIn(str(package), result["output_paths"])
         # The edit folder keeps its work files but no second copy of the ZIP.
@@ -447,11 +445,10 @@ class ViewerModFlowTests(unittest.TestCase):
         self.assertEqual(list(self.output.rglob("*.zip")), [package])
         with patch.object(flow, "mod_zip_stem", return_value="same-name"):
             first = Path(self.package()["mod_package"]["package_path"])
-            (self.output / "mods/added").mkdir(parents=True, exist_ok=True)
-            (self.output / "mods/added/same-name_2.zip").write_bytes(b"added earlier")
+            (self.output / "mods/same-name_2.zip").write_bytes(b"added earlier")
             second = Path(self.package()["mod_package"]["package_path"])
         self.assertEqual((first.name, second.name), ("same-name.zip", "same-name_3.zip"))
-        self.assertEqual((self.output / "mods/added/same-name_2.zip").read_bytes(), b"added earlier")
+        self.assertEqual((self.output / "mods/same-name_2.zip").read_bytes(), b"added earlier")
 
     def test_another_mod_member_installs_names_with_that_members_number(self):
         # Opened as Umi's costume; the Mod is for Chika. Without dictionaries
@@ -510,19 +507,24 @@ class ViewerModFlowTests(unittest.TestCase):
         self.assertEqual(flow.mod_zip_stem("../../x", 999, "android", when=when), "2026-11-27_1405_x_android")
 
     @unittest.skipUnless(PARENT_INSTALLERS, "Parent installer adapters are needed for mocked hand-off unit checks")
-    def test_failed_installer_hand_off_returns_the_zip_to_mods_saved(self):
+    def test_failed_installer_hand_off_restores_the_zip_name_after_a_collision(self):
         self.runtime_gates()
         public = self.package()["mod_package"]
         saved = Path(public["package_path"])
+        occupied = self.library / "suit" / saved.name
+        occupied.parent.mkdir(parents=True)
+        occupied.write_bytes(b"existing drop file")
         def runner(job, source_path, expected_sha256, *, restart_server=False):
             self.assertFalse(saved.exists())
-            self.assertEqual(Path(source_path).parent, self.output / "mods/added")
+            self.assertEqual(Path(source_path).parent, self.output / "mods")
+            self.assertNotEqual(source_path, str(saved))
             raise RuntimeError("QA installer failure")
         with patch("adminui.serverctl._controller", None), patch("adminui.tools.installers.run_costume_file", side_effect=runner):
             with self.assertRaisesRegex(RuntimeError, "QA installer failure"):
                 self.install(public["token"])
         self.assertEqual(hashlib.sha256(saved.read_bytes()).hexdigest(), public["sha256"])
-        self.assertEqual(list((self.output / "mods/added").iterdir()), [])
+        self.assertEqual(list((self.output / "mods").iterdir()), [saved])
+        self.assertEqual(occupied.read_bytes(), b"existing drop file")
         receipt = flow._PACKAGES[public["token"]]
         self.assertEqual((receipt["status"], receipt["public"]["package_path"]), ("failed", str(saved)))
 
@@ -541,7 +543,7 @@ class ViewerModFlowTests(unittest.TestCase):
             return "Mock runner hand-off only"
         with patch("adminui.serverctl._controller", None), patch("adminui.tools.installers.run_costume_file", side_effect=runner):
             installed = self.install(public["token"])
-        self.assertEqual(handed, [self.output / "mods/added" / (saved.stem + "_3.zip")])
+        self.assertEqual(handed, [self.output / "mods" / (saved.stem + "_3.zip")])
         self.assertEqual(installed["mod_package"]["package_path"], str(handed[0]))
         self.assertEqual([path.read_bytes() for path in drops], [b"user drop", b"user drop"])
 
@@ -860,7 +862,7 @@ class ViewerModGameFaceTests(unittest.TestCase):
         self.assertEqual(flow.private_automatic_faces(context, repo_root=self.runtime, face_cache_root=self.cache,
                                                       face_context=self.context), [1])
         self.assertEqual(self.option(installed), {"faceIncluded": True})
-        saved = self.output / flow.MODS_FOLDER / flow.SAVED_FOLDER
+        saved = self.output / flow.MODS_FOLDER
         before = sorted(saved.iterdir())
         with self.assertRaises(viewer_mod_package.ModPackageError) as refused:
             self.package(installed, False)
