@@ -169,6 +169,70 @@ async function resizeCanvasPersistence(page) {
   await load(page); await frames(page); const reloaded = (await snapshot(page)).canvas.height; assert(Math.abs(reloaded - after) <= 2, 'canvas height persists across reload/reopening the model');
   report.cases.push({ name: 'keyboard canvas-height resizing persists across app-page reload', before, after, reloaded });
 }
+async function compactWorkspace(page) {
+  await page.evaluate(() => localStorage.setItem('elichika.texture.workspace.v2', JSON.stringify({ expandedHeight: 360 })));
+  await load(page);
+  const expand = page.locator('#viewer-texture-expand');
+  const settings = page.locator('#viewer-texture-toggle-inspector');
+  for (const viewport of [{ width: 390, height: 620 }, { width: 740, height: 360 }, { width: 844, height: 390 }]) {
+    await page.setViewportSize(viewport);
+    await (await reveal(page, '#viewer-texture-expand')).click();
+    await frames(page);
+    const editor = await page.locator('#viewer-texture-tools').boundingBox();
+    const before = await snapshot(page);
+    assert(editor.height >= viewport.height - 16, 'compact expansion uses the viewport despite a saved desktop height: ' + JSON.stringify(editor));
+    canvasFirst(before, viewport.width + '×' + viewport.height);
+    assert(before.canvas.height >= viewport.height * .52, 'the expanded image has room to work');
+    const view = (await state(page)).selection.view;
+    assert(Math.abs(view.zoom * fixture.width - (Math.min(before.canvas.width, before.canvas.height) - 16)) < 2, 'the image is fitted to the available canvas');
+    await settings.click();
+    await frames(page);
+    const after = await snapshot(page);
+    assert(after.inspectorOpen, 'the settings overlay is accessible');
+    assert.deepEqual(after.canvas, before.canvas, 'opening settings does not push or resize the canvas');
+    assert(await page.locator('#viewer-texture-brush-size').isVisible(), 'compact brush controls remain accessible');
+    await page.keyboard.press('Escape');
+    await frames(page);
+    assert.deepEqual((await snapshot(page)).canvas, before.canvas);
+    assert(!(await snapshot(page)).inspectorOpen && (await state(page)).expanded, 'Escape dismisses the drawer before exiting the editor');
+    assert(await settings.evaluate(e => document.activeElement === e));
+    await expand.click();
+    await frames(page);
+    report.cases.push({ name: 'compact viewport ignores desktop height and keeps the canvas stable with settings open', viewport, canvas: before.canvas });
+  }
+  await page.setViewportSize({ width: 390, height: 620 });
+  await (await reveal(page, '#viewer-texture-expand')).click();
+  await frames(page);
+  const before = await snapshot(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await frames(page);
+  const after = await snapshot(page);
+  assert((await state(page)).expanded && after.canvas.width > before.canvas.width, 'rotating leaves the expanded editor open');
+  const fitted = (await state(page)).selection.view;
+  assert(Math.abs(fitted.zoom * fixture.width - (Math.min(after.canvas.width, after.canvas.height) - 16)) < 2, 'Fit follows the rotated canvas');
+  await page.locator('.viewer-texture-view-bar').getByRole('button', { name: '+', exact: true }).click();
+  await frames(page);
+  const zoomed = (await state(page)).selection.view;
+  assert(zoomed.zoom > fitted.zoom, 'manual zoom overrides Fit');
+  await page.setViewportSize({ width: 390, height: 620 });
+  await frames(page);
+  assert.deepEqual((await state(page)).selection.view, zoomed, 'viewport changes preserve manual zoom and pan');
+  report.cases.push({ name: 'rotation refits the image or preserves a manually adjusted view', before: before.canvas, after: after.canvas });
+
+  const tablet = { width: 800, height: 840 };
+  await page.setViewportSize(tablet);
+  await page.locator('#viewer-texture-tab-costume').click();
+  await frames(page);
+  const costume = await snapshot(page);
+  canvasFirst(costume, 'touch tablet costume color');
+  assert(costume.canvas.height >= tablet.height * .60, 'the costume color actions leave most of the tablet height to the image');
+  assert(await page.locator('#viewer-texture-apply').isVisible(), 'Apply color stays beside the canvas');
+  const viewMenu = page.locator('.viewer-texture-view-options > summary');
+  await viewMenu.click();
+  await page.locator('#viewer-texture-show-selection').uncheck();
+  assert(!(await state(page)).selection.selectionVisible, 'selection display remains operable in the compact View menu');
+  report.cases.push({ name: 'tablet costume color leaves most of the screen for editing, with working View options', viewport: tablet, canvas: costume.canvas });
+}
 (async () => { try {
   server = await startServer(); browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium', args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   for (const profile of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone', width: 390, height: 844, touch: true }]) {
@@ -177,7 +241,7 @@ async function resizeCanvasPersistence(page) {
     await load(page); await page.locator('#viewer-texture-workbench').waitFor(); await page.evaluate(() => ModelViewer.getTextureTools().setExpanded(true)); await frames(page); const initial = await snapshot(page); canvasFirst(initial, profile.name); assert.equal(initial.inspectorOpen, !profile.touch, 'expanded inspector defaults suit the screen size'); await page.screenshot({ path: path.join(evidence, profile.name + '-workspace-initial.png') });
     report.profiles.push({ profile, initial }); report.cases.push({ name: profile.name + ': initial dominant canvas and adjacent visible interaction tools', visibleCanvasAreaFraction: initial.visibleCanvasAreaFraction, canvasWorkbenchAreaFraction: initial.canvasWorkbenchAreaFraction });
     if (!profile.touch) { await uvSelection(page); await editSmoke(page); await page.screenshot({ path: path.join(evidence, 'desktop-workspace-editing.png') }); await resizeInspector(page); await resizeCanvasPersistence(page); }
-    else { await mode(page, 'pan'); const c = await page.locator('#viewer-texture-canvas-host canvas:visible').boundingBox(), before = (await state(page)).selection.view; await page.mouse.move(c.x + c.width / 2, c.y + c.height / 2); await page.mouse.down(); await page.mouse.move(c.x + c.width / 2 + 20, c.y + c.height / 2 + 15, { steps: 5 }); await page.mouse.up(); await frames(page); const after = (await state(page)).selection.view; assert(before.x !== after.x || before.y !== after.y, 'phone local pan mode moves the actual texture view'); report.cases.push({ name: 'phone canvas-local pan switches interaction without scrolling away' }); }
+    else { await mode(page, 'pan'); const c = await page.locator('#viewer-texture-canvas-host canvas:visible').boundingBox(), before = (await state(page)).selection.view; await page.mouse.move(c.x + c.width / 2, c.y + c.height / 2); await page.mouse.down(); await page.mouse.move(c.x + c.width / 2 + 20, c.y + c.height / 2 + 15, { steps: 5 }); await page.mouse.up(); await frames(page); const after = (await state(page)).selection.view; assert(before.x !== after.x || before.y !== after.y, 'phone local pan mode moves the actual texture view'); report.cases.push({ name: 'phone canvas-local pan switches interaction without scrolling away' }); await compactWorkspace(page); }
     await context.close(); currentPage = null;
   }
   assert.deepEqual(report.errors, []); assert.equal(hash(fs.readFileSync(source)), fixtureHash); report.sourceAfter = sourceHashes(); assert.deepEqual(report.sourceAfter, report.sourceBefore, 'relevant production source stayed fixed during proof'); report.status = 'PASS';

@@ -182,7 +182,7 @@
     var tool = "brush", selectionMode = "replace", brush = { size: 20, opacity: 1, softness: 0, color: [255, 0, 0, 255], tolerance: 24, contiguous: true, fill: false };
     var history = [], future = [], historyBytes = 0, revision = 0, selectionRevision = 0, selectedPixels = 0, transaction = null;
     var maxBytes = Math.max(1024, finite(options.maxHistoryBytes, 64 * 1024 * 1024)), maxEntries = Math.max(1, Math.floor(finite(options.maxHistoryEntries, 40)));
-    var view = { zoom: 1, x: 0, y: 0 }, pendingImage = null, pendingMask = null, frame = null, disposed = false, hover = null, stroke = null, space = false, pointers = new Map(), pinch = null;
+    var view = { zoom: 1, x: 0, y: 0 }, viewFitted = false, pendingImage = null, pendingMask = null, frame = null, disposed = false, hover = null, stroke = null, space = false, pointers = new Map(), pinch = null;
     var imageCanvas = canvas && canvas.ownerDocument.createElement("canvas"), maskCanvas = canvas && canvas.ownerDocument.createElement("canvas"), previewCanvas = canvas && canvas.ownerDocument.createElement("canvas");
     var imageContext = imageCanvas && imageCanvas.getContext("2d"), maskContext = maskCanvas && maskCanvas.getContext("2d"), previewContext = previewCanvas && previewCanvas.getContext("2d"), maskPixels = null;
     var events = [], resizeObserver = null, pixelScratch = new Uint8ClampedArray(4);
@@ -613,12 +613,13 @@
       var changed = false; try { changed = applyImageData(value, { label: float.cut ? "Move selection" : "Paste selection", selection: nextMask }); } catch (error) { floating = float; throw error; } finally { floatingChanged(); }
       return changed;
     }
-    function setView(next) {
+    function setView(next, fitted) {
+      viewFitted = fitted === true;
       view = { zoom: clamp(finite(next.zoom, view.zoom), .025, 128), x: finite(next.x, view.x), y: finite(next.y, view.y) };
       redraw(); if (options.onViewChange) options.onViewChange(Object.assign({}, view)); return Object.assign({}, view);
     }
     function screenSize() { var rect = canvas && canvas.getBoundingClientRect(); return { width: rect && rect.width || canvas && canvas.clientWidth || 300, height: rect && rect.height || canvas && canvas.clientHeight || 300 }; }
-    function fit() { if (!doc) return; var size = screenSize(), zoom = clamp(Math.min((size.width - 16) / doc.width, (size.height - 16) / doc.height), .025, 128); setView({ zoom: zoom, x: (size.width - doc.width * zoom) / 2, y: (size.height - doc.height * zoom) / 2 }); }
+    function fit() { if (!doc) return; var size = screenSize(), zoom = clamp(Math.min((size.width - 16) / doc.width, (size.height - 16) / doc.height), .025, 128); setView({ zoom: zoom, x: (size.width - doc.width * zoom) / 2, y: (size.height - doc.height * zoom) / 2 }, true); }
     function viewToImage(p) { return { x: (p.x - view.x) / view.zoom, y: (p.y - view.y) / view.zoom }; }
     function imageToView(p) { return { x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }; }
     function sample(x, y) { requireImage(); x = Math.floor(x); y = Math.floor(y); return x < 0 || y < 0 || x >= doc.width || y >= doc.height ? null : Array.from(doc.data.subarray((y * doc.width + x) * 4, (y * doc.width + x) * 4 + 4)); }
@@ -750,7 +751,13 @@
       listen("keydown", function (event) { if (event.code === "Space") { event.preventDefault(); event.stopPropagation(); space = true; redraw(); } else if (handleShortcut(event)) event.stopPropagation(); });
       listen("keyup", function (event) { if (event.code === "Space") { space = false; redraw(); } });
       listen("blur", function () { space = false; });
-      if (global.ResizeObserver) { resizeObserver = new global.ResizeObserver(function () { redraw(); }); resizeObserver.observe(canvas); }
+      if (global.ResizeObserver) {
+        resizeObserver = new global.ResizeObserver(function (entries) {
+          var bounds = entries[0].contentRect;
+          if (viewFitted && bounds.width && bounds.height) fit(); else redraw();
+        });
+        resizeObserver.observe(canvas);
+      }
       redraw();
     }
     return {

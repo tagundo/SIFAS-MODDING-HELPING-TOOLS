@@ -559,10 +559,12 @@
       move(header, [textureLabel, tabs, expandButton]); compact(expandButton, "↗︎");
       var settingsButton = button(header, "Color and layers", function () { workspace.inspector.open = !workspace.inspector.open; }, "viewer-texture-toggle-inspector"); compact(settingsButton, ""); settingsButton.setAttribute("aria-expanded", "true"); settingsButton.setAttribute("aria-label", t("Color and layers"));
       var workbench = node("div", content, null, "viewer-texture-workbench"); workbench.id = "viewer-texture-workbench";
-      var stage = node("div", workbench, null, "viewer-texture-stage-column"), tools = node("div", stage, null, "viewer-texture-context-bar"); tools.id = "viewer-texture-toolstrip";
+      var stage = node("div", workbench, null, "viewer-texture-stage-column");
+      var bars = node("div", stage, null, "viewer-texture-stage-bars");
+      var tools = node("div", bars, null, "viewer-texture-context-bar"); tools.id = "viewer-texture-toolstrip";
       move(tools, [selectTool.parentNode, paintTool.parentNode, selectionMode.parentNode]);
       var more = node("details", tools, null, "viewer-texture-selection-menu"); node("summary", more, "Selection"); var selectionBody = node("div", more, null, "viewer-texture-menu-body"); move(selectionBody, [selectionActions, clipboardActions]);
-      var viewBar = node("div", stage, null, "viewer-texture-view-bar"); move(viewBar, [views]);
+      var viewBar = node("div", bars, null, "viewer-texture-view-bar"); move(viewBar, [views]);
       var viewOptions = node("details", views, null, "viewer-texture-view-options"); node("summary", viewOptions, "View");
       var viewMenuBody = node("div", viewOptions, null, "viewer-texture-menu-body");
       Array.from(views.children).forEach(function (item) { if (item !== viewOptions && item.tagName !== "BUTTON") viewMenuBody.appendChild(item); });
@@ -595,9 +597,11 @@
       Array.from(content.children).forEach(function (item) { if (item.classList.contains("viewer-texture-hint") && item !== savedFile && item !== savedProjectFile && item !== faceNote && item !== readonlyNote) help.appendChild(item); });
       var colorActions = node("div", stage, null, "viewer-texture-color-actions"); move(colorActions, [showSelection.parentNode, applyButton, cancelButton, compare.parentNode]);
       var statusBar = node("div", content, null, "viewer-texture-status-bar"); move(statusBar, [information, status]);
-      move(content, [header, workbench, statusBar, readonlyNote, faceNote, savedFile, savedProjectFile]);
+      var feedback = node("div", content, null, "viewer-texture-feedback");
+      move(feedback, [statusBar, readonlyNote, faceNote, savedFile, savedProjectFile]);
+      move(content, [header, workbench, feedback]);
       sceneRow.remove();
-      workspace = { header: header, workbench: workbench, stage: stage, frame: frame, rail: rail, inspector: inspector, properties: properties, quick: quick, colorActions: colorActions, resizer: sizeHandle, dockResizer: dockHandle, settingsButton: settingsButton, floatingBar: floatingBar };
+      workspace = { header: header, workbench: workbench, stage: stage, frame: frame, rail: rail, inspector: inspector, properties: properties, quick: quick, colorActions: colorActions, viewMenuBody: viewMenuBody, resizer: sizeHandle, dockResizer: dockHandle, settingsButton: settingsButton, floatingBar: floatingBar };
       section.classList.add("viewer-texture-inspector-open");
       applyWorkspaceSize();
       listen(inspector, "toggle", function () { section.classList.toggle("viewer-texture-inspector-open", inspector.open); settingsButton.setAttribute("aria-expanded", String(inspector.open)); });
@@ -1714,7 +1718,29 @@
       var fullscreen = document.fullscreenElement || document.webkitFullscreenElement, owner = holder.closest && holder.closest("#tab-viewer");
       return fullscreen && fullscreen !== section ? fullscreen : owner && owner.classList.contains("viewer-expanded") ? owner : document.body;
     }
-    function positionExpandedEditor() { if (expanded) { var target = expandedParent(); if (section.parentNode !== target) target.appendChild(section); } }
+    function positionExpandedEditor() {
+      var view = global.visualViewport;
+      var width = view ? view.width : global.innerWidth, height = view ? view.height : global.innerHeight;
+      var touchLayout = global.matchMedia("(pointer: coarse)").matches && width < 1024;
+      var compactLayout = expanded && (width < 760 || height < 540 || touchLayout);
+      if (expanded) {
+        var target = expandedParent();
+        if (section.parentNode !== target) target.appendChild(section);
+        section.style.setProperty("--texture-viewport-width", width + "px");
+        section.style.setProperty("--texture-viewport-height", height + "px");
+        section.style.setProperty("--texture-viewport-left", (view ? view.offsetLeft : 0) + "px");
+        section.style.setProperty("--texture-viewport-top", (view ? view.offsetTop : 0) + "px");
+      }
+      section.classList.toggle("viewer-texture-compact", compactLayout);
+      section.classList.toggle("viewer-texture-short", compactLayout && height < 540 && width >= 600);
+      // Keep the same inputs on small screens, inside the settings drawer.
+      var quickParent = compactLayout ? workspace.properties : workspace.stage;
+      if (workspace.quick.parentNode !== quickParent) {
+        quickParent.insertBefore(workspace.quick, compactLayout ? quickParent.firstChild : workspace.frame);
+        if (compactLayout) move(workspace.viewMenuBody, [showSelection.parentNode, compare.parentNode]);
+        else move(workspace.colorActions, [showSelection.parentNode, applyButton, cancelButton, compare.parentNode]);
+      }
+    }
     function setExpanded(value) {
       var entering = !!value && !expanded;
       expanded = !!value;
@@ -1725,7 +1751,7 @@
       if (!expanded && expandAnchor) { if (expandAnchor.parentNode) expandAnchor.parentNode.insertBefore(section, expandAnchor); expandAnchor.remove(); expandAnchor = null; }
       section.classList.toggle("viewer-texture-expanded", expanded); expandButton.setAttribute("aria-pressed", String(expanded)); expandButton.textContent = t(expanded ? "Collapse editor" : "Expand editor");
       expandButton.dataset.symbol = expanded ? "↙︎" : "↗︎"; expandButton.title = expandButton.textContent;
-      if (entering) workspace.inspector.open = global.innerWidth >= 760 && global.innerHeight >= 540;
+      if (entering) workspace.inspector.open = !section.classList.contains("viewer-texture-compact");
       if (expanded) section.open = true;
       var fit = function () { if (active && active.engine) active.engine.fit(); };
       if (global.requestAnimationFrame) global.requestAnimationFrame(fit); else global.setTimeout(fit, 0);
@@ -2156,8 +2182,20 @@
       if (event.defaultPrevented) return;
       if (floating(active) && (event.key === "Escape" || event.key === "Enter") && section.contains(event.target)) { clipboardAction(event.key === "Escape" ? "cancelFloating" : "commitFloating"); event.preventDefault(); event.stopPropagation(); return; }
       if (event.code === "Space" && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) space = true;
-      if (event.key === "Escape" && expanded) { setExpanded(false); event.preventDefault(); }
+      if (event.key === "Escape" && expanded) {
+        if (workspace.inspector.open && section.classList.contains("viewer-texture-compact")) {
+          workspace.inspector.open = false;
+          workspace.settingsButton.focus({ preventScroll: true });
+        } else setExpanded(false);
+        event.preventDefault();
+      }
     });
+    function updateExpandedLayout() { if (expanded) positionExpandedEditor(); }
+    listen(global, "resize", updateExpandedLayout);
+    if (global.visualViewport) {
+      listen(global.visualViewport, "resize", updateExpandedLayout);
+      listen(global.visualViewport, "scroll", updateExpandedLayout);
+    }
     ["fullscreenchange", "webkitfullscreenchange"].forEach(function (name) { listen(document, name, function () { if (global.requestAnimationFrame) global.requestAnimationFrame(positionExpandedEditor); else positionExpandedEditor(); }); });
     listen(document, "keyup", function (event) { if (event.code === "Space") space = false; });
     listen(global, "blur", function () { space = false; if (pointer) { if (pointer.controls) pointer.controls.enabled = pointer.enabled; if (sceneElement && sceneElement.hasPointerCapture && sceneElement.hasPointerCapture(pointer.id)) { try { sceneElement.releasePointerCapture(pointer.id); } catch (_) {} } pointer = null; } if (brushStroke) cancelModelBrush(); modelCursor.hidden = true; });
