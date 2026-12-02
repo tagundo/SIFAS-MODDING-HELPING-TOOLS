@@ -614,7 +614,7 @@
         stroke = { pointerId: event.pointerId, controlsEnabled: runtime.controls ? runtime.controls.enabled : true, previous: { clientX: event.clientX, clientY: event.clientY } };
         if (runtime.controls) runtime.controls.enabled = false; canvas.setPointerCapture(event.pointerId);
         if (context.mode === 'paint') paint(event, context);
-        else if (context.mode === 'connected') { if (options.onConnected) options.onConnected(pick.sourceFace, !!context.erase, !!event.shiftKey); }
+        else if (context.mode === 'connected' || context.mode === 'uv-island') { if (options.onConnected) options.onConnected(pick.sourceFace, !!context.erase, !!event.shiftKey, context.mode === 'uv-island'); }
         else { if (!pick.gizmo && options.onSelect) options.onSelect(pick.vertex, !!event.shiftKey, context.mode === 'drag'); if (context.mode === 'drag') startDrag(event, sourceContext(), pick); }
         notify(); request();
       }, true);

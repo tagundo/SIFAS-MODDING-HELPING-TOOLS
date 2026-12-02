@@ -33,7 +33,16 @@ async function serverStart() {
 }
 async function state(page) { return page.evaluate(() => ModelViewer.getState().meshTools); }
 async function textureView(page, tool) { return (await state(page)).textureViews.find(v => v.panel === 'viewer-mesh-' + tool); }
-async function clear(page, tool) { await page.locator('#viewer-mesh-' + tool).getByRole('button', { name: 'Clear selection', exact: true }).click(); }
+async function settings(page, tool) {
+  const button = page.locator('#viewer-mesh-' + tool + ' [data-uv-settings]');
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
+}
+async function selectAction(page, tool, name) {
+  const panel = page.locator('#viewer-mesh-' + tool);
+  await panel.locator('.uv-selection-menu > summary').click();
+  await panel.getByRole('button', { name, exact: true }).click();
+}
+async function clear(page, tool) { await selectAction(page, tool, 'Clear selection'); }
 async function undo(page, tool) { await page.locator('#viewer-mesh-' + tool + '-undo').click(); }
 async function uvPoint(page, tool, uv) { const box = await page.locator('#viewer-mesh-' + tool + '-canvas').boundingBox(), view = await textureView(page, tool); return { x: box.x + (view.x + uv[0] * view.zoom) * box.width, y: box.y + (view.y + (1 - uv[1]) * view.zoom) * box.height, box }; }
 async function scalar(page, id, value) { await page.locator(id).evaluate((e, value) => { e.value = value; e.dispatchEvent(new Event('input', { bubbles: true })); }, String(value)); }
@@ -47,10 +56,13 @@ async function main() {
     await page.evaluate(source => { document.getElementById('viewer-auto-face').checked = false; return openModelViewer([source]); }, source);
     await page.waitForFunction(() => ModelViewer.getState().loaded && !ModelViewer.getState().loading && ModelViewer.getEditingMetadata().available);
     await page.locator('#viewer-mesh-deleter').evaluate(e => { e.open = true; });
+    await settings(page, 'deleter');
     const listingResponse = page.waitForResponse(r => r.url().endsWith('/api/viewer/mesh/inspect')); await page.locator('#viewer-mesh-deleter-load').click(); const listing = await (await listingResponse).json();
     const identity = listing.meshes.find(m => m.available).mesh, value = JSON.stringify(identity);
     const dataResponse = page.waitForResponse(r => r.url().endsWith('/api/viewer/mesh/data')); await page.locator('#viewer-mesh-deleter-select').selectOption(value); const data = await (await dataResponse).json();
     await page.waitForFunction(() => !ModelViewer.getState().meshTools.busy && ModelViewer.getState().meshTools.runtime.boundPrimitives > 0);
+    assert.strictEqual(await page.locator('#viewer-mesh-deleter-radius').inputValue(), '15');
+    assert.strictEqual(await page.locator('#viewer-mesh-modify-radius').inputValue(), '15');
     assert.deepStrictEqual(data.triangles, [[0, 1, 2], [2, 1, 3], [3, 4, 5]], 'fixture has a shared-edge quad and a vertex-only touching island');
     const faceUV = data.triangles[0].reduce((p, vertex) => [p[0] + data.uv[vertex][0] / 3, p[1] + data.uv[vertex][1] / 3], [0, 0]);
     const canvas = page.locator('#viewer-mesh-deleter-canvas'); await canvas.scrollIntoViewIfNeeded(); await page.locator('#viewer-mesh-deleter-radius').fill('2');
@@ -76,8 +88,15 @@ async function main() {
     const hit = { x: projected.reduce((n, p) => n + p.x / 3, 0), y: projected.reduce((n, p) => n + p.y / 3, 0) };
     await page.mouse.click(hit.x, hit.y); assert.deepStrictEqual((await state(page)).selectedFaces.slice().sort(), [0, 1], '3D face click selects the exact source component');
     await undo(page, 'deleter'); assert.deepStrictEqual((await state(page)).selectedFaces, []);
+    await page.locator('#viewer-mesh-deleter-tool-uv-island').click(); await canvas.scrollIntoViewIfNeeded();
+    point = await uvPoint(page, 'deleter', faceUV); await page.touchscreen.tap(point.x, point.y);
+    assert.deepStrictEqual((await state(page)).selectedFaces.slice().sort(), [0, 1], 'the UV island toolbar selects faces on the texture');
+    await undo(page, 'deleter');
+    await page.locator('#viewer-mesh-deleter-scene-mode').selectOption('uv-island'); await page.locator('#viewer-stage').scrollIntoViewIfNeeded();
+    await page.mouse.click(hit.x, hit.y); assert.deepStrictEqual((await state(page)).selectedFaces.slice().sort(), [0, 1], '3D UV island selects the source faces');
+    await undo(page, 'deleter');
     await page.locator('#viewer-mesh-deleter-texture-mode').selectOption('paint'); await canvas.scrollIntoViewIfNeeded(); point = await uvPoint(page, 'deleter', faceUV); await page.mouse.click(point.x, point.y);
-    assert.deepStrictEqual((await state(page)).selectedFaces, [0]); await page.locator('#viewer-mesh-deleter-connected').click(); assert.deepStrictEqual((await state(page)).selectedFaces.slice().sort(), [0, 1]);
+    assert.deepStrictEqual((await state(page)).selectedFaces, [0]); await selectAction(page, 'deleter', 'Select connected'); assert.deepStrictEqual((await state(page)).selectedFaces.slice().sort(), [0, 1]);
     await page.locator('#viewer-mesh-deleter-delete').click(); assert.equal((await state(page)).runtime.bindings[0].triangles, 1, 'connected deletion retains the other island');
     const exportResponse = page.waitForResponse(r => r.url().endsWith('/api/viewer/mesh/export')); await page.locator('#viewer-mesh-deleter-save').click(); const output = await (await exportResponse).json();
     const decoded = JSON.parse(execFileSync(python, ['-c', `import json,sys;from pathlib import Path;from webtools.core import viewer_mesh_tools as m;_,records=m._mesh_records(Path(sys.argv[1]).read_bytes(),0);r=records[0];print(json.dumps(m._triangles(r[2],6)[0]))`, output.preview_paths[0]], { cwd: product, encoding: 'utf8' }));
@@ -94,16 +113,23 @@ async function main() {
     report.cases.push({ name: 'native touch pinch without accidental paint or history', view: pinched });
     await page.locator('#viewer-mesh-deleter input[type=file]').setInputFiles(stripes); await page.waitForTimeout(150);
     await page.locator('#viewer-mesh-deleter').getByLabel('Show UV lines', { exact: true }).uncheck(); await page.locator('#viewer-mesh-deleter-fit-texture').click(); await scalar(page, '#viewer-mesh-deleter-zoom', 16);
-    const detail = await canvas.evaluate(canvas => { const ctx = canvas.getContext('2d'), results = []; for (let sourceX = 480; sourceX < 544; sourceX++) { const x = Math.floor(((sourceX + .5) / 1024 * 16 - 7.5) * 640), p = Array.from(ctx.getImageData(x, 320, 1, 1).data); results.push({ sourceX, pixel: p }); } return results; });
+    const detail = await canvas.evaluate(canvas => { const ctx = canvas.getContext('2d'), results = []; for (let sourceX = 480; sourceX < 544; sourceX++) { const x = Math.floor(((sourceX + .5) / 1024 * 16 - 7.5) * canvas.width), p = Array.from(ctx.getImageData(x, Math.floor(canvas.height / 2), 1, 1).data); results.push({ sourceX, pixel: p }); } return results; });
     assert(detail.every(({ sourceX, pixel }) => sourceX % 2 === 0 ? pixel[0] > 200 && pixel[2] < 55 : pixel[2] > 200 && pixel[0] < 55), 'zoom resamples high-resolution original pixels, not a reduced preview');
     await page.screenshot({ path: path.join(evidence, 'texture-detail-16x.png') }); report.cases.push({ name: 'original 1024px texture preserves its 1px stripe detail at16x', sampledStripeCentres: detail.length });
     await page.locator('#viewer-mesh-modify').evaluate(e => { e.open = true; }); await page.locator('#viewer-mesh-modify-select').selectOption(value);
+    await settings(page, 'modify');
     await scalar(page, '#viewer-mesh-modify-zoom', 4); assert.equal((await textureView(page, 'modify')).zoom, 4, 'modify tool has its own zoom');
     await page.locator('#viewer-mesh-modify-vertex').fill('0'); await page.locator('#viewer-mesh-modify-select-vertex').click(); assert.deepStrictEqual((await state(page)).selectedVertices, [0]);
-    await page.locator('#viewer-mesh-modify-connected').click(); assert.deepStrictEqual((await state(page)).selectedVertices.slice().sort(), [0, 1, 2, 3], 'modify expands vertex seed to connected face vertices'); await undo(page, 'modify'); assert.deepStrictEqual((await state(page)).selectedVertices, [0]); assert.equal((await textureView(page, 'modify')).zoom, 4);
+    await selectAction(page, 'modify', 'Select connected'); assert.deepStrictEqual((await state(page)).selectedVertices.slice().sort(), [0, 1, 2, 3], 'modify expands vertex seed to connected face vertices'); await undo(page, 'modify'); assert.deepStrictEqual((await state(page)).selectedVertices, [0]); assert.equal((await textureView(page, 'modify')).zoom, 4);
     await clear(page, 'modify'); await page.locator('#viewer-mesh-modify-scene-mode').selectOption('connected'); await page.locator('#viewer-stage').scrollIntoViewIfNeeded();
     const modifyHit = await page.evaluate(({ mesh, face }) => { const points = face.map(v => ModelViewer.projectMeshVertex(mesh, v)); return { x: points.reduce((n, p) => n + p.x / 3, 0), y: points.reduce((n, p) => n + p.y / 3, 0) }; }, { mesh: identity, face: data.triangles[0] });
     await page.mouse.click(modifyHit.x, modifyHit.y); assert.deepStrictEqual((await state(page)).selectedVertices.slice().sort(), [0, 1, 2, 3]); assert.equal((await state(page)).edits.meshes.length, 0, 'selection and texture viewing do not author geometry');
+    await clear(page, 'modify'); await page.locator('#viewer-mesh-modify-fit-texture').click();
+    await page.locator('#viewer-mesh-modify-tool-uv-island').click(); await page.locator('#viewer-mesh-modify-canvas').scrollIntoViewIfNeeded();
+    point = await uvPoint(page, 'modify', faceUV); await page.mouse.click(point.x, point.y);
+    assert.deepStrictEqual((await state(page)).selectedVertices.slice().sort(), [0, 1, 2, 3], 'texture UV island selects the vertices for mesh modify');
+    await undo(page, 'modify'); await page.locator('#viewer-mesh-modify-scene-mode').selectOption('uv-island'); await page.locator('#viewer-stage').scrollIntoViewIfNeeded();
+    await page.mouse.click(modifyHit.x, modifyHit.y); assert.deepStrictEqual((await state(page)).selectedVertices.slice().sort(), [0, 1, 2, 3], 'model UV island selects the same vertices');
     report.cases.push({ name: 'modify independent zoom, connected vertex seed, 3D component and Undo', selectedVertices: [0, 1, 2, 3] });
     assert.equal(sha(fs.readFileSync(source)), sha(original), 'original source is immutable'); assert.deepStrictEqual(errors, []); report.status = 'PASS';
   } catch (error) { report.status = 'FAIL'; report.error = String(error.stack || error); throw error; }

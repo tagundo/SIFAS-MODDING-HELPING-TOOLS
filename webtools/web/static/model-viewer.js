@@ -80,6 +80,7 @@
   var panelDrag = null;
   var compactControls = false;
   var shortHeight = false;
+  var useAndroidLayoutViewportHeight = false;
   var layoutHomes = [];
   var shortScroll = null;
   var pickerHome = null;
@@ -426,9 +427,17 @@
 
   function viewportRect() {
     var visual = window.visualViewport;
+    var useLayoutHeight = visual && useAndroidLayoutViewportHeight && visual.scale === 1;
     return { width: visual && visual.width || window.innerWidth,
-      height: visual && visual.height || window.innerHeight,
-      top: visual && visual.offsetTop || 0, left: visual && visual.offsetLeft || 0 };
+      height: useLayoutHeight ? window.innerHeight : visual && visual.height || window.innerHeight,
+      top: useLayoutHeight ? 0 : visual && visual.offsetTop || 0, left: visual && visual.offsetLeft || 0 };
+  }
+
+  function setAndroidViewport(useLayoutHeight) {
+    document.documentElement.classList.add("elichika-android");
+    useAndroidLayoutViewportHeight = useLayoutHeight === true;
+    scheduleResize();
+    window.dispatchEvent(new Event("elichika-viewport-change"));
   }
 
   function scheduleResize() {
@@ -2867,6 +2876,8 @@
 
   window.ModelViewer = {
     mount: mount, open: open, addMotion: addMotion, labelFor: labelFor, setVisible: setVisible, updateLanguage: updateLanguage, dispose: dispose,
+    setAndroidViewport: setAndroidViewport,
+    getViewportRect: viewportRect,
     captureCheckpoint: captureViewerCheckpoint,
     restoreCheckpoint: function (target, expectedCurrent) { return loadViewerCheckpoint(target, expectedCurrent || captureViewerCheckpoint()); },
     getAuthoringState: authoringState,

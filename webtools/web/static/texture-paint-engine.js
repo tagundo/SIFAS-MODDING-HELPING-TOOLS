@@ -179,7 +179,7 @@
     var layers = [], activeLayerId = null, projectRevision = 0, composite = null, displayComposite = null, displayOverride = null, floating = null, compositeDirty = null, displayDirty = null, compositeOwned = false, displayOwned = false;
     var selectedBounds = null, boundaryPath = null, antsTimer = null, previewCanvasDirty = null, previewCanvasImage = null;
     if (canvas && !context) throw new Error("The texture editor requires Canvas2D support.");
-    var tool = "brush", selectionMode = "replace", brush = { size: 20, opacity: 1, softness: 0, color: [255, 0, 0, 255], tolerance: 24, contiguous: true, fill: false };
+    var tool = "brush", selectionMode = "replace", brush = { size: 15, opacity: 1, softness: 0, color: [255, 0, 0, 255], tolerance: 24, contiguous: true, fill: false };
     var history = [], future = [], historyBytes = 0, revision = 0, selectionRevision = 0, selectedPixels = 0, transaction = null;
     var maxBytes = Math.max(1024, finite(options.maxHistoryBytes, 64 * 1024 * 1024)), maxEntries = Math.max(1, Math.floor(finite(options.maxHistoryEntries, 40)));
     var view = { zoom: 1, x: 0, y: 0 }, viewFitted = false, pendingImage = null, pendingMask = null, frame = null, disposed = false, hover = null, stroke = null, space = false, pointers = new Map(), pinch = null;

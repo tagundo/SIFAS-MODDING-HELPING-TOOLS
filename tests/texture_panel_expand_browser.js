@@ -254,8 +254,8 @@ async function runCase(name, viewport, fallback) {
     await page.keyboard.press(']'); assert.equal(Number(await page.locator(del+'-radius').inputValue()),oldRadius+2); await page.keyboard.press('[');
     const beforeModes=await meshState(page); await page.locator(del+'-tool-pan').click();
     assert.equal((await meshState(page)).textureViews.find(v=>v.panel==='viewer-mesh-deleter').mode,'pan');
-    await page.locator(del+'-tool-connected').click();
-    assert.equal((await meshState(page)).textureViews.find(v=>v.panel==='viewer-mesh-deleter').mode,'connected');
+    await page.locator(del+'-tool-uv-island').click();
+    assert.equal((await meshState(page)).textureViews.find(v=>v.panel==='viewer-mesh-deleter').mode,'uv-island');
     await page.locator(del+'-tool-paint').click();
     assert.deepStrictEqual((await meshState(page)).selectedFaces,beforeModes.selectedFaces,'Mode switching keeps exact selection');
     await page.locator(del+'-tool-erase').click(); await hitCanvas(page,del,uv); await page.mouse.down(); await page.mouse.up();

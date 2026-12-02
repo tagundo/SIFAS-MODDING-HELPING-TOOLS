@@ -1,17 +1,23 @@
 /* Canvas-first editing workspace; uses the same controls and theme as the viewer. */
-.viewer-texture-tools { --texture-canvas-height: 360px; --texture-inspector-width: 268px; min-width: 0; }
+.viewer-texture-tools { --texture-canvas-height: 360px; --texture-inspector-width: 268px; --texture-control-size: 32px; min-width: 0; }
 .viewer-texture-tools > summary { cursor: pointer; }
 .viewer-texture-tools [hidden] { display: none !important; }
-.viewer-texture-content { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 6px; }
-.viewer-texture-tools button, .viewer-texture-tools select, .viewer-texture-tools input:not([type="checkbox"]):not([type="range"]) { box-sizing: border-box; max-width: 100%; min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--panel2); color: var(--text); font: inherit; font-size: 12px; }
+.viewer-texture-content { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 6px; container: texture-editor / inline-size; }
+.viewer-texture-tools button, .viewer-texture-tools select, .viewer-texture-tools input:not([type="checkbox"]):not([type="range"]) { box-sizing: border-box; max-width: 100%; min-height: var(--texture-control-size); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--panel2); color: var(--text); font: inherit; font-size: 12px; }
 .viewer-texture-tools button { width: auto; margin: 0; cursor: pointer; }
 .viewer-texture-tools button:disabled { opacity: .45; cursor: default; }
 .viewer-texture-tools button:focus-visible, .viewer-texture-tools summary:focus-visible, .viewer-texture-tools [role="separator"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.viewer-texture-header { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
-.viewer-texture-header > .viewer-texture-field { flex: 1 1 140px; }
+.viewer-texture-header { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content max-content; align-items: center; gap: 5px; min-width: 0; }
 .viewer-texture-header > .viewer-texture-field > span { display: none; }
-.viewer-texture-tabs { display: flex; gap: 3px; min-width: 0; }
-.viewer-texture-tabs > button { flex: 1 1 auto; min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
+.viewer-texture-tabs { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; min-width: 0; }
+.viewer-texture-tabs > button { min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
+@container texture-editor (min-width: 300px) {
+  .viewer-texture-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container texture-editor (min-width: 580px) {
+  .viewer-texture-header { grid-template-columns: max-content minmax(110px, 1fr) max-content max-content minmax(300px, 1.2fr); }
+  .viewer-texture-tabs { grid-column: auto; }
+}
 .viewer-texture-tools :is(button, summary) { -webkit-touch-callout: none; }
 .viewer-texture-tooltip { position: fixed; z-index: 2147483647; box-sizing: border-box; width: max-content; max-width: min(280px, calc(100vw - 16px)); padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); box-shadow: 0 3px 12px #0003; font: 12px/1.4 system-ui, sans-serif; overflow-wrap: anywhere; word-break: keep-all; pointer-events: none; }
 .viewer-texture-tabs > button.active, .viewer-texture-tools button[aria-pressed="true"] { border-color: var(--accent); background: var(--panel); box-shadow: inset 0 -2px var(--accent); }
@@ -36,11 +42,12 @@
 .viewer-texture-workbench { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; min-width: 0; }
 .viewer-texture-stage-column { display: flex; flex-direction: column; gap: 5px; min-width: 0; min-height: 0; }
 .viewer-texture-stage-bars { display: contents; }
-.viewer-texture-context-bar { display: flex; align-items: end; gap: 5px; min-width: 0; }
+.viewer-texture-context-bar { position: relative; display: flex; flex-wrap: wrap; align-items: end; gap: 5px; min-width: 0; }
 .viewer-texture-context-bar > .viewer-texture-field { flex: 1 1 90px; }
 .viewer-texture-context-bar > .viewer-texture-field > span { font-size: 10px; line-height: 1.1; }
 .viewer-texture-context-bar > details { flex: 0 0 auto; }
-.viewer-texture-view-bar > .viewer-texture-actions { flex-wrap: nowrap; gap: 4px; }
+.viewer-texture-context-bar > .viewer-texture-selection-menu { position: static; margin-inline-start: auto; }
+.viewer-texture-view-bar > .viewer-texture-actions { gap: 4px; }
 .viewer-texture-view-bar button { flex: 0 0 auto; min-width: 32px; }
 .viewer-texture-tools .viewer-texture-icon-button { width: 32px; min-width: 32px; padding: 3px; font-size: 0; display: inline-flex; justify-content: center; align-items: center; }
 .viewer-texture-icon-button::before { content: attr(data-symbol); font: 18px/1 system-ui, sans-serif; }
@@ -129,25 +136,20 @@
 .viewer-texture-navigator-window { position: absolute; border: 2px solid var(--accent); outline: 1px solid #fff; box-sizing: border-box; pointer-events: none; }
 .viewer-texture-navigator:not([open]) > :not(summary), .viewer-texture-brush-options:not([open]) > :not(summary) { display: none; }
 @media (pointer: coarse), (max-width: 600px) {
-  .viewer-texture-tools button, .viewer-texture-tools select, .viewer-texture-tools input:not([type="checkbox"]):not([type="range"]), .viewer-texture-tools summary { min-height: 44px; }
+  .viewer-texture-tools { --texture-control-size: 44px; }
+  .viewer-texture-tools summary { min-height: var(--texture-control-size); }
   .viewer-texture-tools :is(button, summary) { user-select: none; -webkit-user-select: none; }
   .viewer-texture-tone-swatch { inset-block-end: 15px; }
-  .viewer-texture-tools .viewer-texture-icon-button { width: 44px; min-width: 44px; }
+  .viewer-texture-tools .viewer-texture-icon-button { width: var(--texture-control-size); min-width: var(--texture-control-size); }
   .viewer-texture-canvas-frame { display: flex; flex-direction: column; }
-  .viewer-texture-tool-rail { flex: 0 0 46px; flex-direction: row; overflow-x: auto; overflow-y: hidden; justify-content: flex-start; }
-  .viewer-texture-tool-rail > button { flex: 0 0 44px; }
+  .viewer-texture-tool-rail { flex: 0 0 calc(var(--texture-control-size) + 2px); flex-direction: row; overflow-x: auto; overflow-y: hidden; justify-content: flex-start; }
+  .viewer-texture-tool-rail > button { flex: 0 0 var(--texture-control-size); }
   .viewer-texture-canvas-host { flex: 1 1 auto; }
   .viewer-texture-canvas-resizer { flex-basis: 16px; height: 16px; }
   .viewer-texture-canvas-resizer::after { top: 6px; }
-  .viewer-texture-view-bar { min-height: 44px; }
-  .viewer-texture-color-actions > .viewer-texture-selection-toggle { min-height: 44px; }
+  .viewer-texture-view-bar, .viewer-texture-color-actions > .viewer-texture-selection-toggle { min-height: var(--texture-control-size); }
 }
-@media (max-width: 759px) {
-  .viewer-texture-header > .viewer-texture-field { flex-basis: calc(100% - 52px); }
-  .viewer-texture-header .viewer-texture-tabs { flex: 1 1 0; order: 2; }
-  .viewer-texture-header > #viewer-texture-toggle-inspector { order: 3; }
-  .viewer-texture-header > #viewer-texture-expand { order: 4; }
-}
+.elichika-android .viewer-texture-tools { --texture-control-size: 40px; }
 
 /* Explicit bounds also cover WebViews whose <details> anonymous content box is
    not a flex item. Neither inspector contents nor labels can grow the window. */
@@ -182,7 +184,6 @@
 .viewer-texture-compact .viewer-texture-stage-bars { display: flex; flex-wrap: wrap; align-items: end; gap: 5px; }
 .viewer-texture-compact .viewer-texture-context-bar { flex: 1 1 265px; }
 .viewer-texture-compact .viewer-texture-view-bar { width: max-content; max-width: 100%; }
-.viewer-texture-compact .viewer-texture-view-bar > .viewer-texture-actions { flex-wrap: wrap; }
 .viewer-texture-compact .viewer-texture-view-options[open] { position: static; }
 .viewer-texture-compact .viewer-texture-view-options[open] > .viewer-texture-menu-body { left: auto; right: 0; }
 .viewer-texture-compact .viewer-texture-canvas-frame { display: grid; grid-template-columns: 46px minmax(0, 1fr); }
@@ -190,12 +191,11 @@
 .viewer-texture-expanded:not(.viewer-texture-compact) .viewer-texture-stage-bars { display: flex; flex-wrap: wrap; align-items: end; gap: 5px 10px; }
 .viewer-texture-expanded:not(.viewer-texture-compact) .viewer-texture-context-bar { flex: 1 1 365px; }
 
-.viewer-texture-short .viewer-texture-header > .viewer-texture-field { flex-basis: 120px; }
-.viewer-texture-short .viewer-texture-header .viewer-texture-tabs { flex: 0 1 auto; }
-.viewer-texture-short .viewer-texture-header > :is(.viewer-texture-tabs, #viewer-texture-toggle-inspector, #viewer-texture-expand) { order: 0; }
 .viewer-texture-short .viewer-texture-inspector[open] { inset: 0 0 0 auto; width: min(42%, 300px); height: 100%; }
 
-.viewer-texture-selection-menu[open] > .viewer-texture-menu-body { display: flex; flex-direction: column; gap: 6px; position: absolute; top: calc(100% + 3px); right: 0; z-index: 12; min-width: 190px; max-width: calc(100vw - 28px); padding: 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 5px 15px #0002; }
+.viewer-texture-selection-menu[open] > .viewer-texture-menu-body { display: flex; flex-direction: column; gap: 6px; position: absolute; top: calc(100% + 3px); right: 0; z-index: 12; width: min(248px, 100%); max-height: min(420px, 54dvh); overflow-y: auto; overscroll-behavior: contain; padding: 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 5px 15px #0002; }
+.viewer-texture-uv-move > summary { cursor: pointer; padding: 5px 0; align-content: center; }
+.viewer-texture-uv-move > :not(summary) { margin-block: 5px; }
 .viewer-texture-selection-menu .viewer-texture-actions + .viewer-texture-actions { border-top: 1px solid var(--line); padding-top: 6px; }
 .viewer-texture-floating-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 4px; background: var(--panel2); border: 1px solid var(--accent); border-radius: 6px; }
 

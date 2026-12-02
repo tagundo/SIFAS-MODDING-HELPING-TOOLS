@@ -24,6 +24,14 @@ const seam = {
 };
 assert.deepStrictEqual(component(seam, [0], false), [0], 'strict topology does not cross duplicated source indices');
 assert.deepStrictEqual(component(seam, [0], true), [0, 1], 'a unique UV split edge with matching skin joins');
+const uvSeam = { ...seam, uv: [[0, 0], [.4, 0], [0, .4], [.6, .4], [.6, 0], [1, 1]] };
+const uvIsland = data => plain(api.connectedFaces(api.buildFaceConnectivity(data, true, true), [0])).sort((a, b) => a - b);
+assert.deepStrictEqual(uvIsland(uvSeam), [0], 'UV island selection stops at a seam even where surfaces connect');
+const continuousUV = { ...uvSeam, uv: uvSeam.uv.slice() };
+continuousUV.uv[3] = continuousUV.uv[2]; continuousUV.uv[4] = continuousUV.uv[1];
+assert.deepStrictEqual(uvIsland(continuousUV), [0, 1], 'a normal split with shared source edge and identical UVs joins');
+const separateShell = { ...continuousUV, positions: continuousUV.positions.map((v, i) => i < 3 ? v : [v[0], v[1], v[2] + 1]) };
+assert.deepStrictEqual(uvIsland(separateShell), [0], 'matching UV coordinates cannot join separate model shells');
 const differentSkin = plain(seam); differentSkin.skin[3] = [[1, 1]];
 assert.deepStrictEqual(component(differentSkin, [0]), [0], 'coincident geometry with a different bone binding stays separate');
 const overlap = { positions: seam.positions.slice(0, 3).concat(seam.positions.slice(0, 3)), triangles: [[0, 1, 2], [5, 4, 3]], skin: [] };

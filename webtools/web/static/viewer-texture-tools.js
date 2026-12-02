@@ -11,6 +11,12 @@
   }
   function same(left, right) { return !!key(left) && key(left) === key(right); }
   function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
+  function viewportRect() {
+    if (global.ModelViewer && global.ModelViewer.getViewportRect) return global.ModelViewer.getViewportRect();
+    var view = global.visualViewport;
+    return view ? { left: view.offsetLeft, top: view.offsetTop, width: view.width, height: view.height }
+      : { left: 0, top: 0, width: global.innerWidth, height: global.innerHeight };
+  }
   function copyImage(value) { return { width: value.width, height: value.height, data: new Uint8ClampedArray(value.data) }; }
   var SIZE_ERROR = "Choose power-of-two texture dimensions up to 4096 pixels per side.";
   function powerOfTwoSize(value) { return Number.isInteger(value) && value >= 1 && value <= 4096 && (value & (value - 1)) === 0; }
@@ -508,7 +514,7 @@
     var colorLabel = node("label", paintRow, "Color", "viewer-texture-field"), paintColor = node("input", colorLabel); paintColor.type = "color"; paintColor.value = "#e84e76"; paintColor.id = "viewer-texture-paint-color";
     var paintHex = hexField(paintRow, paintColor, "viewer-texture-paint-hex", syncBrush);
     var paintAlpha = number(paintRow, "Color alpha", 100, 0, 100, 1, "viewer-texture-paint-alpha");
-    var brushSize = slider(content, "Brush size", 24, 1, 512, 1, "viewer-texture-brush-size", syncBrush), opacity = slider(content, "Opacity", 100, 0, 100, 1, "viewer-texture-opacity", syncBrush), softness = slider(paintPanel, "Softness", 20, 0, 100, 1, "viewer-texture-softness", syncBrush);
+    var brushSize = slider(content, "Brush size", 15, 1, 512, 1, "viewer-texture-brush-size", syncBrush), opacity = slider(content, "Opacity", 100, 0, 100, 1, "viewer-texture-opacity", syncBrush), softness = slider(paintPanel, "Softness", 20, 0, 100, 1, "viewer-texture-softness", syncBrush);
     var filled = check(paintPanel, "Filled shapes", true), imageActions = node("div", paintPanel, null, "viewer-texture-actions"), fileInput = node("input", paintPanel); fileInput.type = "file"; fileInput.accept = "image/png,.png"; fileInput.hidden = true;
     button(imageActions, "Import PNG", choosePNG, "viewer-texture-import"); var exportButton = button(imageActions, "Export PNG", exportPNG, "viewer-texture-export");
     var resizeMenu = node("details", paintPanel, null, "viewer-texture-resize-menu");
@@ -518,7 +524,7 @@
     var resizeHeight = number(resizeFields, "Height (px)", 1, 1, 4096, 1, "viewer-texture-resize-height");
     var resizeApply = button(resizeFields, "Apply size", function () { if (resizeActive(Number(resizeWidth.value), Number(resizeHeight.value))) resizeMenu.open = false; }, "viewer-texture-resize-apply");
     listen(resizeMenu, "toggle", function () { if (resizeMenu.open && active && active.engine) { var state = active.engine.getState(); resizeWidth.value = state.width; resizeHeight.value = state.height; } });
-    var uvMoveMenu = node("details", paintPanel), waifuAvailable = false;
+    var uvMoveMenu = node("details", paintPanel, null, "viewer-texture-uv-move"), waifuAvailable = false;
     node("summary", uvMoveMenu, "Enlarge and move UVs");
     node("p", uvMoveMenu, "Pick UV faces or islands on the model or texture.", "viewer-texture-hint");
     var uvMoveCount = node("output", uvMoveMenu, null, "viewer-texture-hint");
@@ -674,15 +680,16 @@
     function compact(button, symbol) { button.classList.add("viewer-texture-icon-button"); button.dataset.symbol = symbol; return button; }
     function buildWorkspace() {
       var header = node("div", content, null, "viewer-texture-header"), fileMenu = node("details", header, null, "viewer-texture-file-menu");
-      node("summary", fileMenu, "File"); var fileMenuBody = node("div", fileMenu, null, "viewer-texture-menu-body"); move(fileMenuBody, [imageActions, resizeMenu, uvMoveMenu, projectActions]);
-      move(header, [textureLabel, tabs, expandButton]); compact(expandButton, "↗︎");
+      node("summary", fileMenu, "File"); var fileMenuBody = node("div", fileMenu, null, "viewer-texture-menu-body"); move(fileMenuBody, [imageActions, resizeMenu, projectActions]);
+      header.appendChild(textureLabel);
       var settingsButton = button(header, "Color and layers", function () { workspace.inspector.open = !workspace.inspector.open; }, "viewer-texture-toggle-inspector"); compact(settingsButton, ""); settingsButton.setAttribute("aria-expanded", "true"); settingsButton.setAttribute("aria-label", t("Color and layers"));
+      move(header, [expandButton, tabs]); compact(expandButton, "↗︎");
       var workbench = node("div", content, null, "viewer-texture-workbench"); workbench.id = "viewer-texture-workbench";
       var stage = node("div", workbench, null, "viewer-texture-stage-column");
       var bars = node("div", stage, null, "viewer-texture-stage-bars");
       var tools = node("div", bars, null, "viewer-texture-context-bar"); tools.id = "viewer-texture-toolstrip";
       move(tools, [selectTool.parentNode, paintTool.parentNode, selectionMode.parentNode]);
-      var more = node("details", tools, null, "viewer-texture-selection-menu"); node("summary", more, "Selection"); var selectionBody = node("div", more, null, "viewer-texture-menu-body"); move(selectionBody, [selectionActions, clipboardActions]);
+      var more = node("details", tools, null, "viewer-texture-selection-menu"); node("summary", more, "Selection"); var selectionBody = node("div", more, null, "viewer-texture-menu-body"); move(selectionBody, [uvMoveMenu, selectionActions, clipboardActions]);
       var viewBar = node("div", bars, null, "viewer-texture-view-bar"); move(viewBar, [views]);
       var viewOptions = node("details", views, null, "viewer-texture-view-options"); node("summary", viewOptions, "View");
       var viewMenuBody = node("div", viewOptions, null, "viewer-texture-menu-body");
@@ -803,7 +810,7 @@
         }
         anchor = null;
       }
-      function show(item) {
+      function show(item, preferAbove) {
         if (!item.getClientRects().length) return false;
         var name = item.getAttribute("aria-label") || item.textContent.trim();
         var hint = item.dataset.textureHint ? t(item.dataset.textureHint) : item.dataset.textureDetail;
@@ -812,11 +819,21 @@
         if (tip.parentNode !== parent) parent.appendChild(tip);
         tip.textContent = hint ? name + (name ? " — " : "") + hint : name;
         tip.style.left = tip.style.top = "0px"; tip.hidden = false;
-        var rect = item.getBoundingClientRect(), box = tip.getBoundingClientRect(), view = global.visualViewport;
-        var left = view ? view.offsetLeft : 0, top = view ? view.offsetTop : 0;
-        var right = left + (view ? view.width : global.innerWidth), bottom = top + (view ? view.height : global.innerHeight);
-        var x = clamp(rect.left + (rect.width - box.width) / 2, left + 6, Math.max(left + 6, right - box.width - 6));
-        var y = rect.bottom + 7 + box.height <= bottom - 6 ? rect.bottom + 7 : Math.max(top + 6, rect.top - box.height - 7);
+        var rect = item.getBoundingClientRect(), box = tip.getBoundingClientRect(), view = viewportRect();
+        var minX = view.left + 6, minY = view.top + 6;
+        var maxX = Math.max(minX, view.left + view.width - box.width - 6);
+        var maxY = Math.max(minY, view.top + view.height - box.height - 6);
+        var gap = preferAbove ? 12 : 7;
+        var above = rect.top - box.height - gap, below = rect.bottom + gap;
+        var x = clamp(rect.left + (rect.width - box.width) / 2, minX, maxX);
+        var y = preferAbove && above >= minY || below > maxY ? clamp(above, minY, maxY) : below;
+        if (preferAbove && above < minY) {
+          var side = rect.right + gap <= maxX ? rect.right + gap : rect.left - gap - box.width;
+          if (side >= minX && side <= maxX) {
+            x = side;
+            y = clamp(rect.top + (rect.height - box.height) / 2, minY, maxY);
+          }
+        }
         var scale = box.width / tip.offsetWidth || 1;
         tip.style.left = (x - box.left) / scale + "px"; tip.style.top = (y - box.top) / scale + "px";
         var describedBy = item.getAttribute("aria-describedby");
@@ -839,7 +856,7 @@
         var item = event.pointerType === "touch" && event.isPrimary !== false && control(event.target);
         if (!item) return;
         touch = { id: event.pointerId, x: event.clientX, y: event.clientY };
-        timer = global.setTimeout(function () { if (show(item)) suppressedClick = item; }, 500);
+        timer = global.setTimeout(function () { if (show(item, true)) suppressedClick = item; }, 500);
       }, true);
       listen(document, "pointermove", function (event) {
         if (touch && touch.id === event.pointerId && Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 10) { touch = null; hide(); }
@@ -863,7 +880,7 @@
       listen(document, "keydown", function (event) {
         if (event.key === "Escape" && !tip.hidden) { hide(); event.preventDefault(); }
       }, true);
-      listen(document, "scroll", hide, true); listen(global, "resize", hide); listen(global, "blur", hide);
+      listen(document, "scroll", hide, true); listen(global, "resize", hide); listen(global, "elichika-viewport-change", hide); listen(global, "blur", hide);
       listen(section, "toggle", hide);
       listeners.push(function () { hide(); tip.remove(); });
       return hide;
@@ -2209,8 +2226,7 @@
       return fullscreen && fullscreen !== section ? fullscreen : owner && owner.classList.contains("viewer-expanded") ? owner : document.body;
     }
     function positionExpandedEditor() {
-      var view = global.visualViewport;
-      var width = view ? view.width : global.innerWidth, height = view ? view.height : global.innerHeight;
+      var view = viewportRect(), width = view.width, height = view.height;
       var touchLayout = global.matchMedia("(pointer: coarse)").matches && width < 1024;
       var compactLayout = expanded && (width < 760 || height < 540 || touchLayout);
       if (expanded) {
@@ -2218,8 +2234,8 @@
         if (section.parentNode !== target) target.appendChild(section);
         section.style.setProperty("--texture-viewport-width", width + "px");
         section.style.setProperty("--texture-viewport-height", height + "px");
-        section.style.setProperty("--texture-viewport-left", (view ? view.offsetLeft : 0) + "px");
-        section.style.setProperty("--texture-viewport-top", (view ? view.offsetTop : 0) + "px");
+        section.style.setProperty("--texture-viewport-left", view.left + "px");
+        section.style.setProperty("--texture-viewport-top", view.top + "px");
       }
       section.classList.toggle("viewer-texture-compact", compactLayout);
       section.classList.toggle("viewer-texture-short", compactLayout && height < 540 && width >= 600);
@@ -2689,6 +2705,7 @@
     });
     function updateExpandedLayout() { if (expanded) positionExpandedEditor(); }
     listen(global, "resize", updateExpandedLayout);
+    listen(global, "elichika-viewport-change", updateExpandedLayout);
     if (global.visualViewport) {
       listen(global.visualViewport, "resize", updateExpandedLayout);
       listen(global.visualViewport, "scroll", updateExpandedLayout);

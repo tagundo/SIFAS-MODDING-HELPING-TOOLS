@@ -1,6 +1,7 @@
 /* UV paint deletion and vertex/skin editing. Edits save to new source-bound copies. */
 (function () {
   'use strict';
+  var DEFAULT_BRUSH_RADIUS = 15;
   var WORDS = {
     'Mesh deleter': ['메시 삭제 도구', 'メッシュ削除'], 'Mesh modify': ['메시 수정 도구', 'メッシュ編集'],
     'Load meshes': ['메시 목록 불러오기', 'メッシュ一覧を読み込む'], 'Mesh': ['메시', 'メッシュ'], 'Material / submesh': ['머티리얼 / 서브메시', 'マテリアル / サブメッシュ'],
@@ -10,6 +11,7 @@
     'Redo': ['다시 실행', 'やり直す'], 'Clear selection': ['선택 해제', '選択解除'],
     'Invert selection': ['선택 반전', '選択を反転'], 'Select all': ['모두 선택', 'すべて選択'],
     'Select connected': ['연결된 면 선택', 'つながった面を選択'], 'Connected faces': ['연결된 면 선택', 'つながった面を選択'],
+    'UV island': ['UV 섬 선택', 'UVアイランド選択'],
     'Across UV seams': ['UV 경계도 연결', 'UV境界もつなぐ'],
     'Choose a face or vertex first.': ['먼저 면이나 정점을 선택하세요.', '先に面または頂点を選択してください。'],
     'Texture interaction': ['텍스처 조작', 'テクスチャ操作'], 'Move texture': ['텍스처 이동', 'テクスチャを移動'],
@@ -127,13 +129,13 @@
   // A face component crosses shared edges, never a lone touching vertex. UV
   // seams may duplicate vertices; join only a unique oppositely oriented edge
   // with the same source positions and skin bindings, not coincident shells.
-  function buildFaceConnectivity(data, seams) {
+  function buildFaceConnectivity(data, seams, matchUV) {
     var faces = data.triangles || [], positions = data.positions || [], skin = data.skin || [], neighbors = faces.map(function () { return []; });
     var indexed = new Map(), geometric = seams ? new Map() : null, canonical = seams ? new Map() : null, vertexKeys = [], faceKeys = [], stride = positions.length + 1;
     function vertexKey(index) {
       if (vertexKeys[index] !== undefined) return vertexKeys[index];
       var weights = (skin[index] || []).slice().sort(function (a, b) { return a[0] - b[0]; });
-      var signature = JSON.stringify([positions[index], weights]), id = canonical.get(signature);
+      var signature = JSON.stringify([positions[index], weights, matchUV ? data.uv[index] : null]), id = canonical.get(signature);
       if (id === undefined) { id = canonical.size; canonical.set(signature, id); }
       return vertexKeys[index] = id;
     }
@@ -638,7 +640,7 @@
         if (p.connected) p.connected.disabled = busy || !m || !(p.modify ? m.selected.size : m.marked.size) || !interactive();
         if (p.zoom) { p.zoom.value = p.view.zoom; p.zoomText.textContent = Math.round(p.view.zoom * 100) + '%'; p.zoom.disabled = busy || !m || !m.data.uv; }
         if (p.viewButtons) p.viewButtons.forEach(function (b) { b.disabled = busy || !m || !m.data.uv; });
-        if (p.textureMode) { p.textureMode.disabled = busy || !m || !m.data.uv; p.canvas.style.cursor = p.textureMode.value === 'pan' ? 'grab' : p.textureMode.value === 'connected' ? 'pointer' : 'crosshair'; }
+        if (p.textureMode) { p.textureMode.disabled = busy || !m || !m.data.uv; p.canvas.style.cursor = p.textureMode.value === 'pan' ? 'grab' : p.textureMode.value === 'paint' ? 'crosshair' : 'pointer'; }
         if (p.syncCanvasTools) p.syncCanvasTools();
         if (p.vertex) {
           p.vertex.max = m ? m.data.positions.length - 1 : 0;
@@ -754,10 +756,13 @@
         var className = axis < 0 ? '' : 'mesh-transform-axis-' + name.toLowerCase(); if (button.className !== className) button.className = className;
       });
     }
-    function selectConnected(panel, seeds, erase, toggle, saveHistory) {
+    function selectConnected(panel, seeds, erase, toggle, saveHistory, uvIsland) {
       var m = current(panel); if (!m || busy || !interactive()) return;
-      var graphKey = panel.seams.checked ? 'seams' : 'indices';
-      var graph = m.connectivity[graphKey] || (m.connectivity[graphKey] = buildFaceConnectivity(m.data, panel.seams.checked));
+      if (uvIsland && !m.data.uv) return;
+      var graphKey = uvIsland ? 'uv' : panel.seams.checked ? 'seams' : 'indices';
+      // The UV mode can cross a normal split with identical UVs, but cannot
+      // cross a texture seam or join shells just because they overlap in UV.
+      var graph = m.connectivity[graphKey] || (m.connectivity[graphKey] = buildFaceConnectivity(m.data, graphKey !== 'indices', uvIsland));
       if (!seeds) {
         seeds = panel.modify ? m.data.triangles.reduce(function (list, face, index) { if (face.some(function (vertex) { return m.selected.has(vertex); })) list.push(index); return list; }, []) : Array.from(m.marked);
       }
@@ -773,7 +778,7 @@
     }
     function stamp(panel, x, y) {
       var m = current(panel); if (!m || !m.data.uv) return;
-      var radius = Math.max(2, Math.min(200, +panel.radius.value || 20)) / Math.max(1, panel.canvas.getBoundingClientRect().width) / panel.view.zoom, add = panel.mode.value === 'paint', uv = m.data.uv;
+      var radius = Math.max(2, Math.min(200, +panel.radius.value || DEFAULT_BRUSH_RADIUS)) / Math.max(1, panel.canvas.getBoundingClientRect().width) / panel.view.zoom, add = panel.mode.value === 'paint', uv = m.data.uv;
       if (panel.modify) { var visible = visibleVertices(panel, m); uv.forEach(function (p, i) { if (visible.has(i) && Math.hypot(p[0] - x, p[1] - y) <= radius) { if (add) m.selected.add(i); else m.selected.delete(i); } }); }
       else {
         var candidates = null;
@@ -789,10 +794,10 @@
       function view(value) { panel.view = clampView(value); redraw(true); }
       function hideCursor() { if (uvCursor) uvCursor.hidden = true; }
       function beginPaint(point) { remember(); stroke.kind = 'paint'; stroke.previous = viewToUv(point, panel.view); stamp(panel, stroke.previous[0], stroke.previous[1]); redraw(); }
-      function connected(point, event) {
+      function connected(point, event, mode) {
         var m = current(panel), uv = viewToUv(point, panel.view), seeds = [];
         m.data.triangles.forEach(function (face, index) { if (visibleFace(panel, m, index) && !m.deleted.has(index) && intersects(uv[0], uv[1], 0, m.data.uv[face[0]], m.data.uv[face[1]], m.data.uv[face[2]])) seeds.push(index); });
-        selectConnected(panel, seeds, panel.mode.value === 'erase', !!event.shiftKey);
+        selectConnected(panel, seeds, panel.mode.value === 'erase', !!event.shiftKey, true, mode === 'uv-island');
       }
       function pinch() {
         if (stroke && stroke.kind === 'paint') changed();
@@ -806,7 +811,7 @@
         if (pointers.size > 1) { pinch(); return; }
         stroke = { kind: 'pending', anchor: point, view: Object.assign({}, panel.view), event: { shiftKey: event.shiftKey } };
         if (panel.textureMode.value === 'pan' || event.altKey || event.button === 1 || event.button === 2) { stroke.kind = 'pan'; hideCursor(); }
-        else if (panel.textureMode.value === 'connected') { stroke.kind = 'connected'; if (event.pointerType !== 'touch') connected(point, event); }
+        else if (panel.textureMode.value !== 'paint') { stroke.kind = 'connected'; stroke.mode = panel.textureMode.value; if (event.pointerType !== 'touch') connected(point, event, stroke.mode); }
         else if (event.pointerType !== 'touch') beginPaint(point);
       });
       on(panel.canvas, 'pointermove', function (event) {
@@ -821,7 +826,7 @@
         if (stroke.kind === 'pending' && Math.hypot(point[0] - stroke.anchor[0], point[1] - stroke.anchor[1]) * panel.canvas.getBoundingClientRect().width >= 4) beginPaint(stroke.anchor);
         if (stroke.kind !== 'paint') return;
         var next = viewToUv(point, panel.view), previous = stroke.previous, distance = Math.hypot(next[0] - previous[0], next[1] - previous[1]);
-        var step = Math.max(.0001, (+panel.radius.value || 20) / Math.max(1, panel.canvas.getBoundingClientRect().width) / panel.view.zoom / 2), steps = Math.min(200, Math.max(1, Math.ceil(distance / step)));
+        var step = Math.max(.0001, (+panel.radius.value || DEFAULT_BRUSH_RADIUS) / Math.max(1, panel.canvas.getBoundingClientRect().width) / panel.view.zoom / 2), steps = Math.min(200, Math.max(1, Math.ceil(distance / step)));
         for (var i = 1; i <= steps; i++) stamp(panel, previous[0] + (next[0] - previous[0]) * i / steps, previous[1] + (next[1] - previous[1]) * i / steps);
         stroke.previous = next; redraw();
       });
@@ -830,7 +835,7 @@
         var point = pointers.get(event.pointerId), previous = stroke; pointers.delete(event.pointerId);
         if (previous && event.type === 'pointerup' && valid()) {
           if (previous.kind === 'pending') beginPaint(point);
-          else if (previous.kind === 'connected' && event.pointerType === 'touch') connected(point, previous.event);
+          else if (previous.kind === 'connected' && event.pointerType === 'touch') connected(point, previous.event, previous.mode);
         }
         if (pointers.size) { var remaining = Array.from(pointers.values())[0]; stroke = { kind: 'pan', anchor: remaining, view: Object.assign({}, panel.view) }; }
         else { stroke = null; if (previous && (previous.kind === 'paint' || previous.kind === 'pending' || previous.kind === 'connected')) changed(); }
@@ -919,13 +924,15 @@
       original.forEach(function (node) { if (node !== p.canvas) inspector.appendChild(node); });
       function move(control, destination) { if (!control) return; var node = control.parentElement && control.parentElement.tagName === 'LABEL' ? control.parentElement : control; destination.appendChild(node); }
       move(p.load, source); p.load.classList.add('uv-refresh-button'); titled(p.load, 'Load meshes'); move(p.mesh, source); move(p.submesh, source);
+      function chooseTextureMode(mode) {
+        activePanel = p; p.textureMode.value = mode === 'erase' ? 'paint' : mode; p.mode.value = mode === 'erase' ? 'erase' : 'paint';
+        p.textureMode.dispatchEvent(new Event('change', { bubbles: true }));
+      }
       var quick = [];
-      [['paint', 'Brush'], ['erase', 'Erase'], ['connected', 'Linked'], ['pan', 'Pan']].forEach(function (row) {
-        var b = button(null, row[1], function () {
-          activePanel = p; p.textureMode.value = row[0] === 'erase' ? 'paint' : row[0]; p.mode.value = row[0] === 'erase' ? 'erase' : 'paint';
-          p.textureMode.dispatchEvent(new Event('change', { bubbles: true })); if (uvCursor) uvCursor.hidden = true;
-        });
-        b.id = p.root.id + '-tool-' + row[0]; b.dataset.uvTool = row[0]; titled(b, function () { return t(row[0] === 'connected' ? 'Connected faces' : row[0] === 'pan' ? 'Move texture' : row[1]) + ' (' + ({ paint: 'B', erase: 'E', connected: 'L', pan: 'V' }[row[0]]) + ')'; }); tools.insertBefore(b, settings); quick.push(b);
+      [['paint', 'Brush', 'B'], ['erase', 'Erase', 'E'], ['uv-island', 'UV island', 'U'], ['pan', 'Pan', 'V', 'Move texture']].forEach(function (row) {
+        var b = button(null, row[1], function () { chooseTextureMode(row[0]); });
+        b.id = p.root.id + '-tool-' + row[0]; b.dataset.uvTool = row[0];
+        titled(b, function () { return t(row[3] || row[1]) + ' (' + row[2] + ')'; }); tools.insertBefore(b, settings); quick.push(b);
       });
       move(p.radius, tools); p.radius.parentElement.classList.add('uv-compact-radius');
       tools.insertBefore(p.undo, settings); tools.insertBefore(p.redo, settings); p.undo.classList.add('uv-undo-button'); p.redo.classList.add('uv-redo-button');
@@ -942,8 +949,8 @@
       on(p.mode, 'change', p.syncCanvasTools); on(p.textureMode, 'change', p.syncCanvasTools); p.syncCanvasTools();
       on(p.canvas, 'keydown', function (event) {
         if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-        var key = String(event.key).toLowerCase(), mode = { b: 'paint', e: 'erase', l: 'connected', v: 'pan' }[key];
-        if (mode) { var target = quick.find(function (b) { return b.dataset.uvTool === mode; }); if (!target.disabled) { event.preventDefault(); event.stopPropagation(); target.click(); } }
+        var key = String(event.key).toLowerCase(), mode = { b: 'paint', e: 'erase', l: 'connected', u: 'uv-island', v: 'pan' }[key];
+        if (mode) { if (!p.textureMode.disabled) { event.preventDefault(); event.stopPropagation(); chooseTextureMode(mode); } }
         else if ((key === '[' || key === ']') && !p.textureMode.disabled) { event.preventDefault(); p.radius.value = Math.max(2, Math.min(200, +p.radius.value + (key === '[' ? -2 : 2))); if (uvCursor) uvCursor.hidden = true; }
         else if (key === 'home' && !p.fitTexture.disabled) { event.preventDefault(); p.fitTexture.click(); }
       });
@@ -955,9 +962,11 @@
       var p = { root: box, modify: modify, moveTogether: modify, actions: [], view: { zoom: 1, x: 0, y: 0 }, viewButtons: [] }, row = el('div', box); row.className = 'mesh-row';
       p.load = button(row, 'Load meshes', function () { inspectMeshes(p); }); p.mesh = select(row, 'Mesh', [['', 'Choose a mesh']]); on(p.mesh, 'change', function () { chooseMesh(p); });
       p.submesh = select(box, 'Material / submesh'); on(p.submesh, 'change', function () { activePanel = p; var m = current(p); if (m && p.modify) m.selected.clear(); p.baseKey = ''; changed(); });
-      row = el('div', box); row.className = 'mesh-row'; p.mode = select(row, 'Paint', [['paint', 'Paint'], ['erase', 'Erase']]); p.radius = numeric(row, 'Brush radius', 30, 2, 200, 1);
+      row = el('div', box); row.className = 'mesh-row'; p.mode = select(row, 'Paint', [['paint', 'Paint'], ['erase', 'Erase']]); p.radius = numeric(row, 'Brush radius', DEFAULT_BRUSH_RADIUS, 2, 200, 1);
       row = el('div', box); row.className = 'mesh-row';
-      p.sceneMode = select(row, '3D editing', modify ? [['orbit', 'Orbit model'], ['paint', 'Paint on model'], ['connected', 'Connected faces'], ['pick', 'Pick vertices'], ['drag', 'Move vertices in 3D']] : [['orbit', 'Orbit model'], ['paint', 'Paint on model'], ['connected', 'Connected faces']]);
+      var sceneModes = [['orbit', 'Orbit model'], ['paint', 'Paint on model'], ['connected', 'Connected faces'], ['uv-island', 'UV island']];
+      if (modify) sceneModes.push(['pick', 'Pick vertices'], ['drag', 'Move vertices in 3D']);
+      p.sceneMode = select(row, '3D editing', sceneModes);
       on(p.sceneMode, 'change', function () { activePanel = p; if (options.onSceneModeChange) options.onSceneModeChange(p.sceneMode.value); changed(); });
       on(p.sceneMode, 'focus', function () { if (p.sceneMode.value !== 'orbit' && options.onSceneModeChange) options.onSceneModeChange(p.sceneMode.value); });
       function check3d(title, initial) { var label = el('label', row), input = el('input', label); input.type = 'checkbox'; input.checked = initial; el('span', label, title); on(input, 'change', function () { activePanel = p; changed(); }); return input; }
@@ -968,7 +977,7 @@
       var linesLabel = el('label', row); p.lines = el('input', linesLabel); p.lines.type = 'checkbox'; p.lines.checked = true; el('span', linesLabel, 'Show UV lines'); on(p.lines, 'change', redraw);
       if (window.ViewerUVColor) p.uvColor = window.ViewerUVColor.control(row, { id: p.root.id + '-uv-color', translate: t, onChange: function () { redraw(true); } });
       var seamLabel = el('label', row); p.seams = el('input', seamLabel); p.seams.type = 'checkbox'; p.seams.checked = true; el('span', seamLabel, 'Across UV seams');
-      row = el('div', box); row.className = 'mesh-row'; p.textureMode = select(row, 'Texture interaction', [['paint', 'Paint'], ['pan', 'Move texture'], ['connected', 'Connected faces']]);
+      row = el('div', box); row.className = 'mesh-row'; p.textureMode = select(row, 'Texture interaction', [['paint', 'Paint'], ['pan', 'Move texture'], ['connected', 'Connected faces'], ['uv-island', 'UV island']]);
       on(p.textureMode, 'change', function () { activePanel = p; if (uvCursor) uvCursor.hidden = true; redraw(true); });
       function setView(value) { p.view = clampView(value); if (uvCursor) uvCursor.hidden = true; redraw(true); }
       p.zoomOut = button(row, 'Zoom out', function () { setView(zoomView(p.view, p.view.zoom / Math.SQRT2)); });
@@ -1029,7 +1038,7 @@
         dragAxis: p.moveAxis ? p.moveAxis.value : 'screen',
         // Called once when a drag starts; the drag keeps these groups to its end.
         moveGroups: function () { var value = samePosition(p, m); if (value && runtimeGesture) runtimeGesture.together = { mesh: m, value: value }; return value; },
-        radius: +p.radius.value || 20, erase: p.mode.value === 'erase', showSelection: p.show3d.checked,
+        radius: +p.radius.value || DEFAULT_BRUSH_RADIUS, erase: p.mode.value === 'erase', showSelection: p.show3d.checked,
         showVertices: p.modify && p.showVertices.checked, interactive: interactive() && !busy && (!options.isSceneInteractive || options.isSceneInteractive()) };
     }
     function syncRuntime() {
@@ -1037,6 +1046,9 @@
       runtimeEngine.sync(Object.keys(cache).map(function (id) { return cache[id]; }));
       var state = runtimeEngine.getState(); panels.forEach(function (p) { var m = current(p), mapped = m && state.bindings.some(function (binding) { return key(binding.mesh) === key(m.data.mesh); });
         p.sceneMode.disabled = !mapped || busy || !interactive();
+        var islandOption = p.sceneMode.querySelector('option[value="uv-island"]');
+        islandOption.disabled = !m || !m.data.uv;
+        if (islandOption.disabled && p.sceneMode.value === 'uv-island') p.sceneMode.value = 'orbit';
         p.liveStatus.textContent = m && !mapped ? t('3D mapping unavailable for this mesh. UV editing remains available.') : '';
         if (p.modify) syncMovementTools(p, m);
       });
@@ -1054,7 +1066,7 @@
         onBegin: beginRuntimeGesture,
         onPaint: function (indices, erase, modify) { var m = activePanel && current(activePanel); if (!m) return; var set = modify ? m.selected : m.marked, altered = false; indices.forEach(function (index) { if (erase) { if (set.delete(index)) altered = true; } else if ((modify || !m.deleted.has(index)) && !set.has(index)) { set.add(index); altered = true; } }); if (altered) redraw(); },
         onSelect: chooseVertex,
-        onConnected: function (face, erase, toggle) { if (activePanel) selectConnected(activePanel, [face], erase, toggle, false); },
+        onConnected: function (face, erase, toggle, uvIsland) { if (activePanel) selectConnected(activePanel, [face], erase, toggle, false, uvIsland); },
         onDrag: function (values) { var m = activePanel && current(activePanel); if (!m) return; Object.keys(values).forEach(function (vertex) { m.positions[vertex] = values[vertex]; }); geometryChanged(m); positionsChanged(m); changed(); },
         onEnd: endRuntimeGesture
       });
@@ -1074,7 +1086,7 @@
       document.addEventListener('keydown', handleShortcut, true); listeners.push(function () { document.removeEventListener('keydown', handleShortcut, true); });
       uvCursor = el('div', document.body); uvCursor.id = 'viewer-mesh-uv-cursor'; uvCursor.hidden = true; uvCursor.setAttribute('aria-hidden', 'true'); uvCursor.style.cssText = 'position:fixed;z-index:12000;pointer-events:none;border:2px solid #ffdb52;box-shadow:0 0 0 1px #17202b;border-radius:50%;box-sizing:border-box;';
       panels.forEach(function (p) {
-        on(p.canvas, 'pointermove', function (event) { var radius = Math.max(2, Math.min(200, +p.radius.value || 20)); uvCursor.hidden = !current(p) || p.textureMode.value !== 'paint' || event.altKey || event.buttons > 1 || event.pointerType === 'touch'; uvCursor.style.width = radius * 2 + 'px'; uvCursor.style.height = radius * 2 + 'px'; uvCursor.style.left = event.clientX - radius + 'px'; uvCursor.style.top = event.clientY - radius + 'px'; });
+        on(p.canvas, 'pointermove', function (event) { var radius = Math.max(2, Math.min(200, +p.radius.value || DEFAULT_BRUSH_RADIUS)); uvCursor.hidden = !current(p) || p.textureMode.value !== 'paint' || event.altKey || event.buttons > 1 || event.pointerType === 'touch'; uvCursor.style.width = radius * 2 + 'px'; uvCursor.style.height = radius * 2 + 'px'; uvCursor.style.left = event.clientX - radius + 'px'; uvCursor.style.top = event.clientY - radius + 'px'; });
         on(p.canvas, 'pointerleave', function () { uvCursor.hidden = true; });
       });
     }

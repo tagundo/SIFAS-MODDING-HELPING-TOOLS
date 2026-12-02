@@ -86,6 +86,8 @@ async function toolHelp(page, touch) {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
     await help.waitFor({ state: 'visible' });
     assert.match(await help.textContent(), /색이 비슷한 인접 픽셀/);
+    const tooltip = await help.boundingBox();
+    assert(tooltip.y >= 0 && tooltip.y + tooltip.height <= box.y - 8, 'touch help appears above the button and its finger');
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await frames(page);
     assert.equal((await state(page)).selection.tool, initial, 'releasing a long press does not activate the tool');
     assert(await help.isVisible(), 'the explanation stays readable after releasing the touch');
@@ -117,6 +119,65 @@ async function load(page) {
   await page.waitForFunction(() => ModelViewer.getState().loaded && !ModelViewer.getState().loading && window.__workspaceObserved);
   await reveal(page, '#viewer-texture-select'); await page.locator('#viewer-texture-select').selectOption({ index: 1 }); await idle(page);
   await page.locator('#viewer-texture-tab-paint').click(); await idle(page);
+}
+async function embeddedInspectorLayout() {
+  const context = await browser.newContext({ viewport: { width: 940, height: 850 }, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      localStorage.setItem('elichika.viewer.panel-width.v1', '450');
+      // Simulate the shorter visual viewport reported by scaled Android WebViews.
+      Object.defineProperty(visualViewport, 'height', { get: () => Math.floor(innerHeight * .8) });
+    });
+    await page.goto(server.url + '/?embedded=1&lang=en#viewer');
+    await page.waitForFunction(() => window.ModelViewer && ModelViewer.getState().layout.stage);
+    const oldBottom = await page.locator('#viewer-stage').evaluate(e => innerHeight - e.getBoundingClientRect().bottom);
+    assert(oldBottom >= 100, 'the simulated WebView reproduces the unused bottom area');
+    await page.evaluate(() => ModelViewer.setAndroidViewport(true)); await frames(page);
+    const layout = await page.evaluate(() => {
+      const stage = document.getElementById('viewer-stage').getBoundingClientRect();
+      const panel = document.getElementById('viewer-control-panel').getBoundingClientRect();
+      const body = document.querySelector('#viewer-editor-node-panel > .viewer-control-section').getBoundingClientRect();
+      const card = document.getElementById('viewer-breast-card').getBoundingClientRect();
+      return { bottomGap: innerHeight - stage.bottom, aligned: Math.abs(stage.bottom - panel.bottom),
+        bodyGap: body.width - card.width, viewport: ModelViewer.getViewportRect().height };
+    });
+    assert(layout.bottomGap >= 0 && layout.bottomGap <= 12 && layout.aligned <= 2, JSON.stringify(layout));
+    assert(layout.bodyGap >= 0 && layout.bodyGap <= 2, 'the body card fills the right panel: ' + JSON.stringify(layout));
+    // When IME is visible, the host asks the viewer to respect the visual viewport.
+    await page.evaluate(() => ModelViewer.setAndroidViewport(false)); await frames(page);
+    assert(await page.evaluate(() => ModelViewer.getState().layout.viewport.height === visualViewport.height));
+    await page.evaluate(() => ModelViewer.setAndroidViewport(true));
+    await page.setViewportSize({ width: 752, height: 680 });
+    await page.locator('#viewer-panel-width-reset').click();
+    await page.locator('#viewer-texture-tools > summary').click(); await frames(page);
+    const header = await page.locator('.viewer-texture-header').evaluate(e => {
+      const bounds = e.getBoundingClientRect();
+      const tabs = Array.from(e.querySelectorAll('[role=tab]'), tab => tab.getBoundingClientRect());
+      const inspector = document.getElementById('viewer-control-panel');
+      return { width: bounds.width, rows: new Set(tabs.map(tab => tab.top)).size,
+        fits: tabs.length === 4 && tabs.every(tab => tab.width >= 62 && tab.height <= 49 && tab.left >= bounds.left && tab.right <= bounds.right + 1),
+        overflow: inspector.scrollWidth - inspector.clientWidth };
+    });
+    assert(header.rows === 2 && header.fits && header.overflow <= 1, 'narrow texture controls fit the actual inspector: ' + JSON.stringify(header));
+    for (const tab of ['skin', 'blush', 'paint', 'costume']) {
+      const button = page.locator('#viewer-texture-tab-' + tab);
+      await button.tap(); assert.equal(await button.getAttribute('aria-selected'), 'true');
+    }
+    assert.equal(await page.locator('#viewer-texture-brush-size').inputValue(), '15');
+    await page.locator('.viewer-texture-selection-menu > summary').tap();
+    const move = page.locator('.viewer-texture-selection-menu .viewer-texture-uv-move');
+    await move.locator('summary').tap();
+    assert(await move.evaluate(e => {
+      const menu = e.parentElement.getBoundingClientRect(), bar = e.closest('.viewer-texture-context-bar').getBoundingClientRect();
+      return e.open && menu.left >= bar.left && menu.right <= bar.right + 1;
+    }), 'UV move is reachable without horizontal scrolling inside the narrow Selection menu');
+    assert(await move.getByRole('button', { name: 'Save and open UV copy' }).isDisabled());
+    await page.locator('#viewer-texture-expand').tap(); await frames(page);
+    const expandedGap = await page.locator('#viewer-texture-tools').evaluate(e => innerHeight - e.getBoundingClientRect().bottom);
+    assert(expandedGap >= 0 && expandedGap <= 14, 'expanded texture tools fill the corrected viewport');
+    report.cases.push({ name: 'scaled Android viewport and narrow texture inspector layout', layout, header, expandedGap });
+  } finally { await context.close(); }
 }
 async function sampleUVs(page) {
   return page.evaluate(() => {
@@ -153,6 +214,11 @@ async function uvSelection(page) {
   const triangles = await sampleUVs(page), a = centroid(triangles[0]), b = centroid(triangles[2]);
   await page.locator('#viewer-texture-selection-mode').selectOption('replace'); await mode(page, 'select-uv-face'); await pixel(page, ...a); const face = await state(page); assert(face.selection.selectionActive && face.selection.selectedPixels > 0); assert.equal(face.lastUVSelection.faceCount, 1, 'actual face tool selected exactly one source triangle');
   await mode(page, 'select-uv-island'); await pixel(page, ...a); const island = await state(page); assert(island.selection.selectedPixels > face.selection.selectedPixels, 'UV island adds the connected neighboring triangle'); assert.equal(island.lastUVSelection.faceCount, 2, 'island follows the shared UV edge and excludes the separate triangle');
+  await page.locator('.viewer-texture-selection-menu > summary').click();
+  await page.locator('.viewer-texture-selection-menu .viewer-texture-uv-move > summary').click();
+  assert.match(await page.locator('#viewer-texture-uv-move-count').textContent(), /\b2$/);
+  assert(await page.locator('#viewer-texture-uv-move-apply').isEnabled());
+  await page.keyboard.press('Escape');
   const exact=islandPixelCoverage(triangles.slice(0,2)),exactPixels=exact.reduce((sum,value)=>sum+value,0),coverage=growCoverage(exact),coveredPixels=coverage.reduce((sum,value)=>sum+value,0);
   assert.equal(island.lastUVSelection.grow,1,'UV island selection grows one texel'); assert.equal(face.lastUVSelection.grow,0,'UV face selection keeps the exact covered texels');
   assert(coveredPixels>exactPixels); assert.equal(island.selection.selectedPixels,coveredPixels,'UV island selects its partially covered texels plus a one-texel ring');
@@ -290,6 +356,7 @@ async function compactWorkspace(page) {
 }
 (async () => { try {
   server = await startServer(); browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium', args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  await embeddedInspectorLayout();
   for (const profile of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone', width: 390, height: 844, touch: true }]) {
     const context = await browser.newContext({ viewport: { width: profile.width, height: profile.height }, hasTouch: !!profile.touch }); const page = await context.newPage(); currentPage = page; page.setDefaultTimeout(25000); page.on('pageerror', e => report.errors.push(String(e.stack || e))); await page.addInitScript(() => localStorage.setItem('sifas_lang', 'ko'));
     await page.route('**/static/viewer-quality.js', async route => { const response = await route.fetch(), source = await response.text(); await route.fulfill({ response, body: source + '\n(()=>{const create=ViewerQuality.create;ViewerQuality.create=function(){const c=create.apply(this,arguments),render=c.render;c.render=function(scene,camera){window.__workspaceObserved={scene,camera};return render.apply(this,arguments);};return c;};})();' }); });

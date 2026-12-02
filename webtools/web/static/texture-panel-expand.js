@@ -222,6 +222,10 @@
     record.workspace = { layout: schedule, language: language, menuOpen: menuOpen, closeMenu: closeMenu, inspectorOpen: function () { return !inspector.hidden; }, closeInspector: function () { toggle(false); } }; language(); schedule();
   }
   function viewport() {
+    if (global.ModelViewer && global.ModelViewer.getViewportRect) {
+      var bounds = global.ModelViewer.getViewportRect();
+      return { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height };
+    }
     var v = global.visualViewport;
     return { x: v ? v.offsetLeft : 0, y: v ? v.offsetTop : 0,
       width: v ? v.width : global.innerWidth, height: v ? v.height : global.innerHeight };
@@ -400,6 +404,7 @@
     backdrop = document.createElement("div"); backdrop.className = "texture-pane-backdrop"; backdrop.hidden = true;
     backdrop.setAttribute("aria-hidden", "true"); backdrop.addEventListener("click", function () { collapse(); }); document.body.appendChild(backdrop);
     document.addEventListener("keydown", keydown, true); global.addEventListener("resize", resize);
+    global.addEventListener("elichika-viewport-change", resize);
     if (global.visualViewport) { global.visualViewport.addEventListener("resize", resize); global.visualViewport.addEventListener("scroll", resize); }
     observer = new MutationObserver(function (changes) {
       if (changes.some(function (change) { return change.type === "childList" || active && (change.target === active.node || change.target.contains(active.node)); })) scheduleRefresh();
@@ -414,6 +419,7 @@
     if (pending) global.cancelAnimationFrame(pending); pending = 0;
     if (observer) observer.disconnect(); if (languageObserver) languageObserver.disconnect();
     document.removeEventListener("keydown", keydown, true); global.removeEventListener("resize", resize);
+    global.removeEventListener("elichika-viewport-change", resize);
     if (global.visualViewport) { global.visualViewport.removeEventListener("resize", resize); global.visualViewport.removeEventListener("scroll", resize); }
     Array.from(records.values()).forEach(remove); if (backdrop) backdrop.remove(); backdrop = null;
   }
