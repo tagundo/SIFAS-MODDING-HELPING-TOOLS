@@ -48,6 +48,8 @@
   var materialPreference = "sifas";
   var RIMLIGHT_KEY = "elichika.viewer.rimlight.v1";
   var rimlightPreference = false;
+  var MATCAP_KEY = "elichika.viewer.matcap.v1";
+  var matcapPreference = true;
   var NEAR_CLIP_KEY = "elichika.viewer.near-clip.v1";
   var nearClipPreference = { enabled: false, distance: 0.03 };
   var frame = 0;
@@ -1457,6 +1459,7 @@
     var wireframe = node("viewer-wireframe").checked;
     if (materialController && materialController.setEnabled) {
       if (materialController.setRimlight) materialController.setRimlight(rimlightPreference);
+      if (materialController.setMatcap) materialController.setMatcap(matcapPreference);
       materialController.setEnabled(showTextures && !wireframe && node("viewer-shader").value === "sifas");
     }
     model.traverse(function (child) {
@@ -1927,7 +1930,7 @@
         loadContext.stage = t("Prepare model materials");
         pendingMaterials = window.SifasMaterial.apply(next, renderer, {
           parser: gltf.parser, enabled: node("viewer-shader").value === "sifas", onChange: requestRender,
-          rimlight: rimlightPreference,
+          rimlight: rimlightPreference, previewRimlight: true, matcap: matcapPreference,
           mouthCentroidDepth: renderer.capabilities.isWebGL2 === true
         });
         if (pendingMaterials.ready) await pendingMaterials.ready;
@@ -2316,6 +2319,8 @@
     }
     try { rimlightPreference = window.localStorage.getItem(RIMLIGHT_KEY) === "true"; } catch (_) {}
     node("viewer-rimlight").checked = rimlightPreference;
+    try { matcapPreference = window.localStorage.getItem(MATCAP_KEY) !== "false"; } catch (_) {}
+    node("viewer-matcap").checked = matcapPreference;
     try {
       var savedClip = JSON.parse(window.localStorage.getItem(NEAR_CLIP_KEY) || "null");
       if (savedClip && typeof savedClip.enabled === "boolean" && Number.isFinite(savedClip.distance) && savedClip.distance >= 0.001 && savedClip.distance <= 10)
@@ -2569,6 +2574,11 @@
       try { window.localStorage.setItem(RIMLIGHT_KEY, String(rimlightPreference)); } catch (_) {}
       updateAppearance();
     });
+    node("viewer-matcap").addEventListener("change", function () {
+      matcapPreference = this.checked;
+      try { window.localStorage.setItem(MATCAP_KEY, String(matcapPreference)); } catch (_) {}
+      updateAppearance();
+    });
     node("viewer-background").addEventListener("change", setBackground);
     node("viewer-near-clip").addEventListener("change", function () { nearClipPreference.enabled = this.checked; refreshNearClipControls(true); });
     node("viewer-near-clip-distance").addEventListener("change", function () {
@@ -2668,6 +2678,7 @@
   function updateLanguage() {
     if (!mounted) return;
     node("viewer-rimlight").parentNode.title = t("Preview lighting only; saved model materials stay unchanged.");
+    node("viewer-matcap").parentNode.title = t("Preview lighting only; saved model materials stay unchanged.");
     renderFiles();
     refreshStatus();
     var expandLabel = t(expanded ? "Close expanded view" : "Expand view");

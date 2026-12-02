@@ -279,6 +279,8 @@
     // starts at intensity 0 (outline stencil Always) and the timeline decides.
     var liveMember = options.liveMember === true && !memberProp;
     var rimlightEnabled = memberProp || options.rimlight !== false;
+    var previewRimlight = options.previewRimlight === true && !liveMember && !memberProp;
+    var matcapEnabled = options.matcap !== false;
     var mouthCentroidDepth = options.mouthCentroidDepth === true &&
       !!(renderer.capabilities && renderer.capabilities.isWebGL2);
     var disposed = false;
@@ -393,6 +395,18 @@
     // (AS/MemberProp, whose rim is always evaluated) follows the same rule.
     function liveOutlineStencil(pair) {
       return rimlightEnabled && pair.uniforms.uRimglightIntensity.value > 0 ? 3 : 8;
+    }
+
+    function updatePreviewRimlight(pair) {
+      if (!previewRimlight || !pair.features.rimlight) return;
+      var rim = pair.rim, color = pair.uniforms.uRimlightColor.value.copy(rim.color);
+      pair.uniforms.uRimglightIntensity.value = rim.intensity;
+      if (!rimlightEnabled) return;
+      // Some costumes leave these inputs clear for the live timeline to fill.
+      // Supply a preview light so the model viewer can show their rim mask.
+      if (rim.intensity <= 0) pair.uniforms.uRimglightIntensity.value = .35;
+      if (color.w <= 0) color.w = 1;
+      if (Math.max(color.x, color.y, color.z) <= 0) color.set(1, 1, 1, color.w);
     }
 
     function cheekLayer(pair, index) {
@@ -563,7 +577,8 @@
       // the material's own keyword.
       var cheekKeyword = !Array.isArray(data.keywords) || data.keywords.indexOf("_CHEEK_ON") >= 0;
       if (!memberProp) ["rimlight", "matcap", "emissive", "cheek"].forEach(function (name) {
-        if (features[name] && (name !== "rimlight" || rimlightEnabled) && (name !== "cheek" || cheekKeyword)) {
+        if (features[name] && (name !== "rimlight" || rimlightEnabled) &&
+            (name !== "matcap" || matcapEnabled) && (name !== "cheek" || cheekKeyword)) {
           defines["SIFAS_" + name.toUpperCase()] = 1;
         }
       });
@@ -602,6 +617,7 @@
         ambient: uniforms.uAmbientColor.value.clone(), tint: uniforms.uTintColor.value.clone(),
         rim: { color: uniforms.uRimlightColor.value.clone(), direction: uniforms.uRimlightDirection.value.clone(),
           intensity: uniforms.uRimglightIntensity.value, power: uniforms.uRimglightPower.value } };
+      updatePreviewRimlight(pair);
       materialCache.set(key, pair);
       if (!memberProp && features.emissive) {
         animated = true;
@@ -882,8 +898,20 @@
         materialCache.forEach(function (pair) {
           if (liveMember) setOutlineStencil(pair, liveOutlineStencil(pair));
           if (!pair.features.rimlight) return;
+          updatePreviewRimlight(pair);
           if (rimlightEnabled) pair.main.defines.SIFAS_RIMLIGHT = 1;
           else delete pair.main.defines.SIFAS_RIMLIGHT;
+          pair.main.needsUpdate = true;
+        });
+        if (options.onChange) options.onChange();
+      },
+      setMatcap: function (value) {
+        if (disposed || memberProp || matcapEnabled === !!value) return;
+        matcapEnabled = !!value;
+        materialCache.forEach(function (pair) {
+          if (!pair.features.matcap) return;
+          if (matcapEnabled) pair.main.defines.SIFAS_MATCAP = 1;
+          else delete pair.main.defines.SIFAS_MATCAP;
           pair.main.needsUpdate = true;
         });
         if (options.onChange) options.onChange();
@@ -909,7 +937,7 @@
       getState: function () {
         return Object.assign({}, state, { enabled: enabled, loading: loading, disposed: disposed,
           textureOverrides: textureOverrides.size,
-          rimlightEnabled: rimlightEnabled,
+          rimlightEnabled: rimlightEnabled, matcapEnabled: matcapEnabled,
           animated: enabled && animated, ownedMaterials: ownedMaterials.size,
           ownedTextures: ownedTextures.size, limitations: Array.from(limitations) });
       },

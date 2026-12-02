@@ -2548,6 +2548,7 @@ _VIEWER_MODEL_SAVE_TRANSLATIONS = {
     "Fit full character": ["전신에 맞춤", "全身を表示"],
     "Include the whole character. Off keeps the face and upper costume larger.": ["전신을 화면에 맞춥니다. 끄면 얼굴과 의상 상반신을 더 크게 표시합니다.", "全身を画面内に収めます。オフでは顔と衣装の上半身を大きく表示します。"],
     "Rimlight": ["림라이트", "リムライト"],
+    "MatCap": ["MatCap", "マットキャップ"],
     "Clip nearby surfaces": ["가까운 표면 잘라내기", "近くの表面をクリップ"],
     "Near clip distance (model units)": ["절단 거리 (모델 단위)", "クリップ距離（モデル単位）"],
     "Hide surfaces closer than this distance to see and select the mesh behind them. Preview only.": ["카메라에서 이 거리보다 가까운 표면을 숨겨 뒤쪽 메시를 보고 선택합니다. 미리보기에만 적용됩니다.", "カメラからこの距離より近い表面を隠し、奥のメッシュを表示・選択します。プレビューのみに適用されます。"],
