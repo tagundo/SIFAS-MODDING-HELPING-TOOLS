@@ -111,7 +111,7 @@ class SceneRolesTests(unittest.TestCase):
                 # The scene ZIP is published to mods; the installer ZIP it
                 # was built from stays in the edit folder's work files.
                 published = Path(result["mod_package"]["package_path"])
-                self.assertEqual(published.parent.name, "saved")
+                self.assertEqual(published.parent, (self.root / "exports" / flow.MODS_FOLDER).resolve())
                 self.assertTrue(published.name.endswith("_scene.zip"), published.name)
                 built = sorted((Path(result["recipe_path"]).parent / "mod").glob("*.zip"))
                 self.assertEqual(len(built), 1, built)
