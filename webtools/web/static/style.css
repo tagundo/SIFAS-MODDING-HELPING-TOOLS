@@ -1003,13 +1003,18 @@ body.viewer-active-page > main, body.viewer-active-page > .tools-console-layout 
 /* Only the inspector owns a scroll range in the Android split workspace.
    Fixing the document as well as the tab prevents focus from scrolling it. */
 .elichika-android.elichika-embedded.viewer-lock-page-scroll { overflow: hidden; overscroll-behavior-y: none; }
-.elichika-android.elichika-embedded.viewer-lock-page-scroll > body { position: fixed; inset: 0; overflow: clip; }
+.elichika-android.elichika-embedded.viewer-lock-page-scroll > body {
+  position: fixed; inset: var(--viewer-visual-top, 0px) 0 auto;
+  height: var(--viewer-visual-height, 100%);
+  overflow: clip;
+}
 .elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active {
   position: fixed; inset: var(--viewer-visual-top, 0px) 0 auto;
   height: var(--viewer-visual-height, 100%);
   overflow: clip;
 }
 .elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) { padding: 6px; }
+.elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active .viewer-stage { min-height: 0; }
 .elichika-android.elichika-embedded .viewer-active-page #picker {
   top: var(--viewer-visual-top, 0px); bottom: auto; height: var(--viewer-visual-height, 100%);
 }

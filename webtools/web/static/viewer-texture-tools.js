@@ -1720,20 +1720,8 @@
     }
     function selectCanvasTool() { if (active && active.engine) active.engine.setTool(activeTab === "paint" ? paintTool.value : activeTab === "blush" ? "pan" : activeTab === "skin" && samplingSkin() ? "picker" : selectTool.value); refreshToolstrip(); }
     function revealTextureControl(element) {
-      if (!document.documentElement.matches(".elichika-android.elichika-embedded.viewer-lock-page-scroll")) {
-        element.scrollIntoView({ block: "nearest" });
-        return;
-      }
-      // A native visual viewport can pan even though the document is fixed.
-      // Reveal texture controls inside their own scroll areas.
-      for (var parent = element.parentElement; parent && parent.id !== "tab-viewer"; parent = parent.parentElement) {
-        if (parent.scrollHeight <= parent.clientHeight || !/^(auto|scroll)$/.test(global.getComputedStyle(parent).overflowY)) continue;
-        var item = element.getBoundingClientRect(), container = parent.getBoundingClientRect();
-        var top = container.top + parent.clientTop, bottom = top + parent.clientHeight;
-        var taller = item.height > parent.clientHeight;
-        if (item.top < top && item.bottom <= bottom) parent.scrollTop += taller ? item.bottom - bottom : item.top - top;
-        else if (item.bottom > bottom && item.top >= top) parent.scrollTop += taller ? item.top - top : item.bottom - bottom;
-      }
+      if (global.ModelViewer && global.ModelViewer.revealControl) global.ModelViewer.revealControl(element);
+      else element.scrollIntoView({ block: "nearest" });
     }
     function setTab(tab) {
       if (["costume", "skin", "paint", "blush"].indexOf(tab) < 0) return;

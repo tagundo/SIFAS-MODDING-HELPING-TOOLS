@@ -151,12 +151,13 @@ async function embeddedInspectorLayout() {
       // Simulate the shorter visual viewport reported by scaled Android WebViews.
       Object.defineProperty(visualViewport, 'height', { get: () => Math.floor(innerHeight * .8) });
       Object.defineProperty(visualViewport, 'offsetTop', { get: () => window.__reportedViewportTop || 0 });
+      Object.defineProperty(visualViewport, 'scale', { get: () => window.__reportedViewportScale || 1 });
     });
     await page.goto(server.url + '/?embedded=1&lang=en#viewer');
     await page.waitForFunction(() => window.ModelViewer && ModelViewer.getState().layout.stage);
     const oldBottom = await page.locator('#viewer-stage').evaluate(e => innerHeight - e.getBoundingClientRect().bottom);
     assert(oldBottom >= 100, 'the simulated WebView reproduces the unused bottom area');
-    await page.evaluate(() => ModelViewer.setAndroidViewport(true)); await frames(page);
+    await page.evaluate(() => ModelViewer.setAndroidViewport({ visibleFraction: 1, imeVisible: false })); await frames(page);
     const layout = await page.evaluate(() => {
       const stage = document.getElementById('viewer-stage').getBoundingClientRect();
       const panel = document.getElementById('viewer-control-panel').getBoundingClientRect();
@@ -176,7 +177,9 @@ async function embeddedInspectorLayout() {
         const rect = document.getElementById(id).getBoundingClientRect();
         return { top: rect.top - top, bottom: rect.bottom - top };
       };
-      return { files: bounds('viewer-files-panel'), stage: bounds('viewer-stage'), scroll: scrollY };
+      const body = document.body.getBoundingClientRect(), workspace = bounds('tab-viewer');
+      return { files: bounds('viewer-files-panel'), stage: bounds('viewer-stage'), scroll: scrollY,
+        body: { top: body.top - top, bottom: body.bottom - top }, workspace };
     });
     const anchored = await viewerBounds();
     await page.locator('#viewer-display-options > summary').evaluate(element => {
@@ -191,6 +194,7 @@ async function embeddedInspectorLayout() {
     await frames(page);
     assert(await page.locator('#viewer-display-options').evaluate(element => element.open));
     assert.deepEqual(await viewerBounds(), anchored, 'A visual viewport pan on menu open keeps the toolbar and the model in place');
+    assert.deepEqual(anchored.body, anchored.workspace, 'The ancestor clip follows the same visual window as the workspace');
     await page.locator('#viewer-add').tap();
     await page.locator('#picker').waitFor({ state: 'visible' });
     const picker = await page.locator('#picker').evaluate(element => {
@@ -212,10 +216,16 @@ async function embeddedInspectorLayout() {
     await page.evaluate(() => { window.__reportedViewportTop = 0; visualViewport.dispatchEvent(new Event('scroll')); });
     await frames(page);
     assert.deepEqual(await viewerBounds(), anchored, 'Closing the chooser preserves the initial viewport');
-    // When IME is visible, the host asks the viewer to respect the visual viewport.
-    await page.evaluate(() => ModelViewer.setAndroidViewport(false)); await frames(page);
-    assert(await page.evaluate(() => ModelViewer.getState().layout.viewport.height === visualViewport.height));
-    await page.evaluate(() => ModelViewer.setAndroidViewport(true));
+    await page.evaluate(() => {
+      window.__reportedViewportScale = 1.25;
+      visualViewport.dispatchEvent(new Event('resize'));
+    }); await frames(page);
+    assert(await page.evaluate(() => ModelViewer.getState().layout.viewport.height === visualViewport.height), 'Pinch zoom still follows the real visual viewport');
+    await page.evaluate(() => {
+      window.__reportedViewportScale = .99999994;
+      visualViewport.dispatchEvent(new Event('resize'));
+    }); await frames(page);
+    assert(await page.evaluate(() => ModelViewer.getState().layout.viewport.height === innerHeight), 'Numeric scale rounding at normal zoom uses native bounds');
     await page.setViewportSize({ width: 752, height: 680 });
     await page.locator('#viewer-panel-width-reset').click();
     await page.locator('#viewer-texture-tools > summary').click(); await frames(page);
@@ -253,11 +263,15 @@ async function embeddedInspectorScroll() {
   const context = await browser.newContext({ viewport: { width: 940, height: 850 }, hasTouch: true });
   try {
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      // A transformed WebView may subtract keyboard coverage a second time.
+      Object.defineProperty(visualViewport, 'height', { get: () => Math.floor(innerHeight * .75) });
+    });
     await observeScene(page);
     await page.goto(server.url + '/?embedded=1&lang=en#viewer');
     await page.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools());
     await page.evaluate(source => {
-      ModelViewer.setAndroidViewport(true);
+      ModelViewer.setAndroidViewport({ visibleFraction: 1, imeVisible: false });
       document.getElementById('viewer-auto-face').checked = false;
       openModelViewer([source]);
     }, source);
@@ -265,6 +279,54 @@ async function embeddedInspectorScroll() {
     const cdp = await context.newCDPSession(page);
     try {
       const panel = page.locator('#viewer-control-panel');
+      const keyboardCases = [];
+      await page.locator('#viewer-node-editor').evaluate(details => { details.open = true; });
+      for (const profile of [
+        { selector: 'input[data-viewer-node-kind=scale][data-axis=X]', height: 460, fraction: 1 },
+        { selector: '#viewer-node-search', height: 850, fraction: .27 }
+      ]) {
+        const field = page.locator(profile.selector);
+        assert(await field.isEnabled());
+        const measuredHeight = profile.height * profile.fraction;
+        const priorBottom = await field.evaluate(input => {
+          const panel = input.closest('#viewer-control-panel');
+          panel.scrollTop += input.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom + 8;
+          input.focus({ preventScroll: true });
+          return input.getBoundingClientRect().bottom;
+        });
+        assert(priorBottom > measuredHeight + 50, 'The keyboard would cover the original editor position');
+        await frames(page);
+        await page.setViewportSize({ width: 940, height: profile.height });
+        await page.evaluate(fraction => ModelViewer.setAndroidViewport({ visibleFraction: fraction, imeVisible: true }), profile.fraction);
+        await frames(page);
+        const layout = await field.evaluate(input => {
+          const panel = input.closest('#viewer-control-panel'), panelBox = panel.getBoundingClientRect();
+          const stage = document.getElementById('viewer-stage').getBoundingClientRect(), item = input.getBoundingClientRect();
+          return { height: ModelViewer.getViewportRect().height, visualHeight: visualViewport.height,
+            focused: document.activeElement === input, inside: item.top >= panelBox.top - 1 && item.bottom <= panelBox.bottom + 1,
+            hittable: document.elementFromPoint(item.left + item.width / 2, item.top + item.height / 2) === input,
+            panelGap: ModelViewer.getViewportRect().height - panelBox.bottom, alignment: Math.abs(stage.bottom - panelBox.bottom),
+            tabScrolled: scrollY, parent: panel.parentElement.className };
+        });
+        assert(layout.focused && layout.inside && layout.hittable, JSON.stringify(layout));
+        assert.equal(layout.height, measuredHeight);
+        assert.notEqual(layout.height, layout.visualHeight, 'Native layout bounds override the doubled keyboard overlap');
+        assert(layout.panelGap >= 0 && layout.panelGap <= 12 && layout.alignment <= 2 && layout.tabScrolled === 0, JSON.stringify(layout));
+        assert.match(layout.parent, /viewer-inspect-layout/, 'The IME preserves the active inspector instead of moving it to the workspace menu');
+        await panel.evaluate(panel => { panel.scrollTop = 0; visualViewport.dispatchEvent(new Event('scroll')); });
+        await frames(page);
+        assert.equal(await panel.evaluate(panel => panel.scrollTop), 0, 'A later manual scroll may move away from the still-focused field');
+        assert(await field.evaluate(input => document.activeElement === input));
+        await field.blur();
+        await page.setViewportSize({ width: 940, height: 850 });
+        await page.evaluate(() => ModelViewer.setAndroidViewport({ visibleFraction: 1, imeVisible: false }));
+        await frames(page);
+        assert(await page.evaluate(() => innerHeight - document.getElementById('viewer-stage').getBoundingClientRect().bottom <= 12));
+        keyboardCases.push({ field: profile.selector, ...layout });
+      }
+      report.cases.push({ name: 'Android numeric and search focus survive native resize and IME overlap with local-only scrolling', keyboardCases });
+      await page.locator('#viewer-node-editor').evaluate(details => { details.open = false; });
+      await panel.evaluate(panel => { panel.scrollTop = 0; });
       const uv = panel.locator(':scope > #viewer-uv-move-panel');
       const texture = panel.locator('#viewer-texture-tools');
       await uv.locator('summary').tap();

@@ -477,7 +477,7 @@ async function main(){let server,browser,context,androidContext,page;const error
   androidPage.on('pageerror', e => errors.push(String(e.stack || e)));
   await androidPage.goto(server.url + '/?embedded=1#tools');
   await androidPage.waitForFunction(() => window.ModelViewer && ModelViewer.getTextureTools());
-  await androidPage.evaluate(() => ModelViewer.setAndroidViewport(false));
+  await androidPage.evaluate(() => ModelViewer.setAndroidViewport({ visibleFraction: 1, imeVisible: false }));
   await (await show(androidPage, '#texture-editor-launch')).click();
   const chooser = androidPage.waitForEvent('filechooser');
   await (await show(androidPage, '#viewer-texture-import')).click();

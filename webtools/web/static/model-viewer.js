@@ -82,7 +82,8 @@
   var panelDrag = null;
   var compactControls = false;
   var shortHeight = false;
-  var useAndroidLayoutViewportHeight = false;
+  var androidViewport = null;
+  var androidEditorLayout = null;
   var layoutHomes = [];
   var shortScroll = null;
   var pickerHome = null;
@@ -511,17 +512,65 @@
 
   function viewportRect() {
     var visual = window.visualViewport;
-    var useLayoutHeight = visual && useAndroidLayoutViewportHeight && visual.scale === 1;
+    // At normal page zoom the Android host knows how much of its laid-out
+    // WebView is physically visible. Its scale also transforms the WebView,
+    // so Chromium's keyboard calculation can subtract that area again.
+    var atDefaultZoom = !visual || Math.abs(visual.scale - 1) < .001;
+    var nativeHeight = androidViewport && androidViewport.visibleFraction && atDefaultZoom ?
+      window.innerHeight * androidViewport.visibleFraction : null;
     return { width: visual && visual.width || window.innerWidth,
-      height: useLayoutHeight ? window.innerHeight : visual && visual.height || window.innerHeight,
+      height: nativeHeight || visual && visual.height || window.innerHeight,
       top: visual && visual.offsetTop || 0, left: visual && visual.offsetLeft || 0 };
   }
 
-  function setAndroidViewport(useLayoutHeight) {
+  function setAndroidViewport(value) {
+    var reported = value && value.visibleFraction;
+    var fraction = Number.isFinite(reported) && reported > 0 && reported <= 1 ? reported : null;
+    var imeVisible = !!(value && value.imeVisible);
     document.documentElement.classList.add("elichika-android");
-    useAndroidLayoutViewportHeight = useLayoutHeight === true;
+    if (androidViewport && androidViewport.visibleFraction === fraction && androidViewport.imeVisible === imeVisible) return;
+    androidViewport = { visibleFraction: fraction, imeVisible: imeVisible };
     scheduleResize();
     window.dispatchEvent(new Event("elichika-viewport-change"));
+  }
+
+  function androidEditor() {
+    var focused = document.activeElement, tab = node("tab-viewer");
+    if (!androidViewport || !focused || !tab.contains(focused)) return null;
+    if (focused.isContentEditable) return focused;
+    if (focused.disabled || focused.readOnly) return null;
+    if (focused.tagName === "TEXTAREA" || focused.tagName === "INPUT" &&
+      ["text", "search", "number", "email", "tel", "url", "password"].indexOf(focused.type) >= 0) return focused;
+    return null;
+  }
+
+  function revealInViewerScrollers(element, viewport) {
+    var tab = node("tab-viewer");
+    if (!tab.contains(element)) return;
+    for (var parent = element.parentElement; parent && parent !== tab; parent = parent.parentElement) {
+      if (parent.scrollHeight <= parent.clientHeight || !/^(auto|scroll)$/.test(window.getComputedStyle(parent).overflowY)) continue;
+      var container = parent.getBoundingClientRect(), item = element.getBoundingClientRect();
+      var top = Math.max(container.top + parent.clientTop, viewport.top);
+      var bottom = Math.min(container.top + parent.clientTop + parent.clientHeight, viewport.top + viewport.height);
+      if (bottom <= top) continue;
+      var taller = item.height > bottom - top;
+      if (item.top < top && item.bottom <= bottom) parent.scrollTop += taller ? item.bottom - bottom : item.top - top;
+      else if (item.bottom > bottom && item.top >= top) parent.scrollTop += taller ? item.top - top : item.bottom - bottom;
+    }
+  }
+
+  function revealControl(element, viewport) {
+    if (androidViewport && document.documentElement.matches(".elichika-embedded.viewer-lock-page-scroll")) revealInViewerScrollers(element, viewport || viewportRect());
+    else element.scrollIntoView({ block: "nearest" });
+  }
+
+  function revealAndroidEditor(editor, viewport) {
+    var previous = androidEditorLayout;
+    androidEditorLayout = editor ? { editor: editor, width: viewport.width, height: viewport.height, imeVisible: androidViewport.imeVisible } : null;
+    // A genuine size/focus change can hide the field after the browser's focus
+    // scroll. Do not recenter it when the user subsequently moves the panel.
+    if (editor && (!previous || previous.editor !== editor || previous.width !== viewport.width ||
+      previous.height !== viewport.height || previous.imeVisible !== androidViewport.imeVisible)) revealControl(editor, viewport);
   }
 
   function updatePageScrollLock() {
@@ -562,7 +611,7 @@
     });
   }
 
-  function updateShortLayout(viewport) {
+  function updateShortLayout(viewport, editor) {
     var workspace = node("viewer-workspace-menu"), content = node("viewer-workspace-menu-content");
     if (!workspace || !content) return;
     rememberLayoutHomes();
@@ -573,6 +622,9 @@
     var largeText = parseFloat(window.getComputedStyle(document.documentElement).fontSize) >= 24;
     var next = !!(viewport && active && model && !minimized && (viewport.height <= 320 ||
       viewport.width < 720 && viewport.height <= 560 && largeText));
+    // Reparenting the open inspector can dismiss the IME and restore the old
+    // height before the user can type. Keep the current tree during the edit.
+    if (editor) next = shortHeight;
     var narrow = next && viewport.width < 720;
     var tab = node("tab-viewer"), changed = next !== shortHeight;
     var focused = document.activeElement;
@@ -581,6 +633,7 @@
       if (next) {
         if (index < 2 || index === 2 && (narrow || expanded)) { parent = content; before = null; }
       }
+      if (editor && home.element.contains(editor)) parent = home.element.parentNode;
       return { home: home, parent: parent, before: before };
     });
     var relocating = plans.some(function (plan) { return plan.home.element.parentNode !== plan.parent; });
@@ -1067,15 +1120,14 @@
   function resize() {
     if (!active || destroyed) return;
     var viewport = viewportRect();
+    var editor = androidEditor();
     var root = document.documentElement;
     if (root.classList.contains("elichika-android")) {
-      // WebView can pan its visual viewport on focus even with no document
-      // scroll range. At reduced app scales its reported height is also too
-      // short; keep the layout height but follow the real viewport origin.
+      // WebView can pan its compositor viewport with no document scroll range.
       root.style.setProperty("--viewer-visual-top", viewport.top + "px");
       root.style.setProperty("--viewer-visual-height", viewport.height + "px");
     }
-    updateShortLayout(viewport);
+    updateShortLayout(viewport, editor);
     updateCompactControls(viewport);
     updateFilesWidth();
     var header = document.querySelector("body > header");
@@ -1089,6 +1141,7 @@
     if (minimized) {
       node("tab-viewer").style.setProperty("--viewer-viewport-height", Math.round(viewport.height) + "px");
       updatePanelWidth(viewport, layoutState.stage && layoutState.stage.height || 1);
+      revealAndroidEditor(editor, viewport);
       // Keep the last positive stage/buffer dimensions and camera aspect.
       // The editor can resize independently while the retained canvas is hidden.
       layoutState = { viewport: viewport, stage: layoutState.stage, safeInsets: safeInsets };
@@ -1113,6 +1166,7 @@
       node("tab-viewer").style.setProperty("--viewer-model-width", Math.round(previewWidth) + "px");
     } else node("tab-viewer").style.removeProperty("--viewer-model-width");
     updatePanelWidth(viewport, desired);
+    revealAndroidEditor(editor, viewport);
     var width = stage.clientWidth;
     var height = stage.clientHeight;
     if (!width || !height) return;
@@ -2738,6 +2792,9 @@
     listenLayout(window, "resize", scheduleResize);
     listenLayout(window, "orientationchange", scheduleResize);
     listenLayout(window, "scroll", scheduleResize);
+    ["focusin", "focusout"].forEach(function (name) {
+      listenLayout(node("tab-viewer"), name, function () { if (androidViewport) scheduleResize(); });
+    });
     // A press on a top viewport control holds that bar's scroll offset until
     // the press ends (see resize), then the pending offset is applied.
     listenLayout(window, "pointerdown", function (event) {
@@ -2999,6 +3056,7 @@
     mount: mount, open: open, addMotion: addMotion, labelFor: labelFor, setVisible: setVisible, updateLanguage: updateLanguage, dispose: dispose,
     setAndroidViewport: setAndroidViewport,
     getViewportRect: viewportRect,
+    revealControl: revealControl,
     captureCheckpoint: captureViewerCheckpoint,
     restoreCheckpoint: function (target, expectedCurrent) { return loadViewerCheckpoint(target, expectedCurrent || captureViewerCheckpoint()); },
     getAuthoringState: authoringState,
