@@ -3,9 +3,11 @@
   'use strict';
   var DEFAULT_BRUSH_RADIUS = 15;
   var WORDS = {
+    'Rotate': ['회전', '回転'],
     'Rotate vertices': ['정점 회전', '頂点を回転'],
     'Rotate selected vertices': ['선택한 정점 회전', '選択した頂点を回転'],
     'Transform selected vertices': ['선택한 정점 변형', '選択した頂点を変形'],
+    'Apply': ['적용', '適用'],
     'Apply rotation': ['회전 적용', '回転を適用'],
     'Rotation axis': ['회전축', '回転軸'],
     'Angle (°)': ['각도 (°)', '角度（°）'],
@@ -373,6 +375,7 @@
     style.textContent += '.viewer-mesh-tools .mesh-transform-tools{min-width:0;border:1px solid var(--line,#667085);border-radius:6px;padding:5px;display:flex;flex-direction:column;gap:4px}.viewer-mesh-tools .mesh-transform-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}.viewer-mesh-tools .mesh-transform-tools button{margin:0;min-width:32px;min-height:32px;padding:4px 7px;white-space:nowrap;font-size:12px;line-height:1.2}.viewer-mesh-tools .mesh-transform-tools button[aria-pressed=true]{border-color:var(--accent,#315fbc);box-shadow:inset 0 0 0 1px var(--accent,#315fbc)}.viewer-mesh-tools .mesh-transform-tools label{min-width:0;display:inline-flex;flex-wrap:nowrap;font-size:12px;gap:4px}.viewer-mesh-tools .mesh-transform-tools select{max-width:124px;min-height:32px;margin:0;padding:4px}.viewer-mesh-tools .mesh-transform-tools input{width:82px;min-width:0;min-height:32px;margin:0;padding:4px}.viewer-mesh-tools .mesh-transform-note{font-size:11px;line-height:1.3;margin:0;overflow-wrap:anywhere}.viewer-mesh-tools .mesh-transform-row[hidden]{display:none}.viewer-mesh-tools .mesh-transform-axis-x{color:#c53247}.viewer-mesh-tools .mesh-transform-axis-y{color:#147b4d}.viewer-mesh-tools .mesh-transform-axis-z{color:#255fc7}@media(pointer:coarse){.viewer-mesh-tools .mesh-transform-tools button,.viewer-mesh-tools .mesh-transform-tools select,.viewer-mesh-tools .mesh-transform-tools input{min-height:44px}.viewer-mesh-tools .mesh-transform-tools button{min-width:44px}}';
     style.textContent += '.viewer-mesh-tools.texture-pane-expanded .mesh-transform-tools,.viewer-mesh-tools .mesh-transform-tools [hidden]{display:none!important}.viewer-mesh-tools .mesh-transform-axis-label>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}';
     style.textContent += '.viewer-mesh-tools .mesh-transform-tools select{width:104px;max-width:104px;font-size:12px}.viewer-mesh-tools .mesh-transform-tools input{width:64px;font-size:12px}';
+    style.textContent += '.viewer-mesh-tools .mesh-transform-modes>.mesh-transform-axis-label{flex:1 1 72px;max-width:104px}.viewer-mesh-tools .mesh-transform-modes>.mesh-transform-axis-label>select{width:100%}.viewer-mesh-tools .mesh-rotate-fields>.mesh-transform-axis-label>select{width:44px}.viewer-mesh-tools .mesh-rotate-fields .viewer-signed-number-entry{max-width:88px}';
     style.textContent += '.viewer-mesh-tools .mesh-transform-tools .mesh-together-label{display:flex;align-items:center;gap:6px;min-height:32px;max-width:100%;flex-wrap:nowrap;cursor:pointer}.viewer-mesh-tools .mesh-transform-tools input[type=checkbox]{width:16px;height:16px;min-width:16px;min-height:16px;margin:0;padding:0;flex:none}.viewer-mesh-tools .mesh-together-label>span{min-width:0;overflow-wrap:anywhere}@media(pointer:coarse){.viewer-mesh-tools .mesh-together-label,.viewer-mesh-tools .mesh-transform-tools .mesh-together-label{min-height:44px}.viewer-mesh-tools .mesh-together-label>input[type=checkbox]{width:22px;height:22px;min-width:22px;min-height:22px}}';
     style.textContent += '.viewer-mesh-tools .uv-short-workspace .uv-edit-toolbar>.mesh-reset{width:auto;min-width:0;flex:0 1 auto;font-size:12px;white-space:normal}#viewer-mesh-deleter .uv-short-rail .uv-edit-toolbar{grid-template-columns:repeat(4,minmax(0,1fr))}.viewer-mesh-tools .uv-short-rail .uv-edit-toolbar>.mesh-reset{grid-column:1/-1;width:100%}';
     async function api(route, payload) {
@@ -981,8 +984,8 @@
       var source = el('div', main); source.className = 'uv-edit-source';
       if (p.modify) {
         p.moveTools = el('div', main); p.moveTools.className = 'mesh-transform-tools'; p.moveTools.setAttribute('role', 'group'); ariaLabel(p.moveTools, 'Transform selected vertices');
-        var moveRow = el('div', p.moveTools); moveRow.className = 'mesh-transform-row'; p.moveModeButtons = [];
-        [['pick', 'Pick', 'Pick vertices'], ['drag', 'Move', 'Move vertices in 3D'], ['rotate', 'Rotate vertices', 'Rotate selected vertices']].forEach(function (entry) {
+        var moveRow = el('div', p.moveTools); moveRow.className = 'mesh-transform-row mesh-transform-modes'; p.moveModeButtons = [];
+        [['pick', 'Pick', 'Pick vertices'], ['drag', 'Move', 'Move vertices in 3D'], ['rotate', 'Rotate', 'Rotate selected vertices']].forEach(function (entry) {
           var quick = button(moveRow, entry[1], function () { setMovementMode(p, entry[0]); }); quick.dataset.meshSceneMode = entry[0]; quick.id = p.root.id + '-quick-' + entry[0]; quick.setAttribute('aria-pressed', 'false'); ariaLabel(quick, entry[2]); p.moveModeButtons.push(quick);
         });
         p.moveAxis = select(moveRow, 'Move axis', [['screen', 'Screen plane'], ['x', 'X'], ['y', 'Y'], ['z', 'Z']]); p.moveAxis.id = p.root.id + '-move-axis';
@@ -998,12 +1001,12 @@
         });
         p.moveTogetherRow = el('div', p.moveTools); p.moveTogetherRow.className = 'mesh-transform-row mesh-transform-together'; p.moveTogetherRow.hidden = true;
         p.samePosition = togetherBox(p, p.moveTogetherRow, p.root.id + '-same-position');
-        p.rotateRow = el('div', p.moveTools); p.rotateRow.className = 'mesh-transform-row'; p.rotateRow.hidden = true;
+        p.rotateRow = el('div', p.moveTools); p.rotateRow.className = 'mesh-transform-row mesh-rotate-fields'; p.rotateRow.hidden = true;
         p.rotateAxis = select(p.rotateRow, 'Rotation axis', [['x', 'X'], ['y', 'Y'], ['z', 'Z']]); p.rotateAxis.id = p.root.id + '-rotate-axis';
         p.rotateAxis.parentElement.classList.add('mesh-transform-axis-label'); ariaLabel(p.rotateAxis, 'Rotation axis');
         p.rotateAngle = numeric(p.rotateRow, 'Angle (°)', 0, -1000000, 1000000, 'any'); p.rotateAngle.id = p.root.id + '-rotate-angle';
         on(p.rotateAngle, 'input', function () { syncMovementTools(p, current(p)); });
-        p.rotateApply = button(p.rotateRow, 'Apply rotation', function () { rotateSelection(p); }); p.rotateApply.id = p.root.id + '-rotate-apply';
+        p.rotateApply = button(p.rotateRow, 'Apply', function () { rotateSelection(p); }); p.rotateApply.id = p.root.id + '-rotate-apply'; ariaLabel(p.rotateApply, 'Apply rotation');
         titled(p.rotateApply, 'Rotation uses a mesh-local axis through the center of the selected vertices’ bounds.');
         titled(p.moveTools, 'Drag an axis arrow, or use the step buttons. Axis values use the source mesh coordinates.');
       }
