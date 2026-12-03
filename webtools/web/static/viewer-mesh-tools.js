@@ -15,6 +15,10 @@
     'This mesh does not support vertex rotation.': ['이 메시는 정점 회전을 지원하지 않습니다.', 'このメッシュは頂点の回転に対応していません。'],
     'The rotated positions exceed the mesh editing range.': ['회전한 정점 위치가 메시 편집 범위를 넘습니다.', '回転後の頂点位置がメッシュ編集の範囲を超えています。'],
     'Rotated vertices': ['회전한 정점', '回転した頂点'],
+    'Selection size (%)': ['선택한 부분 크기 (%)', '選択範囲のサイズ (%)'],
+    'Apply size': ['크기 적용', 'サイズを適用'],
+    'Enter a percentage above 0. 100% keeps the current size.': ['0보다 큰 퍼센트를 입력하세요. 100%는 현재 크기를 유지합니다.', '0より大きい割合を入力してください。100%で現在のサイズを維持します。'],
+    'The resized positions exceed the mesh editing range.': ['크기를 조절한 정점이 메시의 편집 범위를 넘습니다.', 'サイズ変更後の頂点がメッシュ編集の範囲を超えています。'],
     'Mesh deleter': ['메시 삭제 도구', 'メッシュ削除'], 'Mesh modify': ['메시 수정 도구', 'メッシュ編集'],
     'Load meshes': ['메시 목록 불러오기', 'メッシュ一覧を読み込む'], 'Mesh': ['메시', 'メッシュ'], 'Material / submesh': ['머티리얼 / 서브메시', 'マテリアル / サブメッシュ'],
     'Choose a mesh': ['메시 선택', 'メッシュを選択'], 'Brush radius': ['브러시 반경', 'ブラシ半径'],
@@ -435,6 +439,14 @@
       var vertices = Array.from(m.selected), together = samePosition(panel, m);
       return together ? vertices.concat(together.partners) : vertices;
     }
+    function assignPositionUpdates(m, updates) {
+      var vertices = Object.keys(updates);
+      vertices.forEach(function (vertex) {
+        if (updates[vertex]) m.positions[vertex] = updates[vertex];
+        else delete m.positions[vertex];
+      });
+      if (vertices.length) positionsChanged(m);
+    }
     function restore(value) { var state = JSON.parse(value); Object.keys(cache).forEach(function (k) { var row = state[k] || { deleted: [], marked: [], selected: [], positions: {}, weights: {}, rotations: {} }, m = cache[k]; if (!samePositions(m, m.positions, row.positions)) positionsChanged(m); m.deleted = new Set(row.deleted); m.marked = new Set(row.marked || []); m.selected = selectionSet(row.selected); m.positions = row.positions; m.weights = row.weights; m.rotations = row.rotations; m.weightRevision = (m.weightRevision || 0) + 1; geometryChanged(m); }); panels.forEach(function (p) { p.positionDraft = false; }); changed(); }
     function undo() { if (busy || runtimeGesture || !interactive() || !history.length) return; future.push(JSON.stringify(snapshot())); var value = history.pop(); historyBytes -= value.length; restore(value); }
     function redo() { if (busy || runtimeGesture || !interactive() || !future.length) return; var value = JSON.stringify(snapshot()); history.push(value); historyBytes += value.length; restore(future.pop()); }
@@ -700,6 +712,7 @@
           p.weightApply.disabled = busy || !m || !m.data.skinWritable || !m.selected.size;
           p.positionSet.disabled = busy || !m || !m.data.positionWritable || m.selected.size !== 1;
           p.translate.disabled = busy || !m || !m.data.positionWritable || !m.selected.size;
+          syncSizeControl(p, m);
           var selected = m && Array.from(m.selected), first = selected && selected.length ? selected[0] : null;
           p.values.textContent = first === null ? '' : '#' + first + ' · XYZ: ' + (m.positions[first] || m.data.positions[first]).map(function (v) { return (+v.toFixed(6)); }).join(' / ') + '\n' + (m.weights[first] || m.data.skin[first] || []).map(function (v) { return (m.data.bones[v[0]] || v[0]) + ': ' + (v[1] * 100).toFixed(2) + '%'; }).join(' · ');
           var selectionKey = first === null ? '' : p.mesh.value + ':' + first;
@@ -795,9 +808,36 @@
       });
       if (!valid) return status(panel, 'The rotated positions exceed the mesh editing range.', true);
       activePanel = panel; panel.positionDraft = false; remember();
-      Object.keys(updates).forEach(function (vertex) { if (updates[vertex]) m.positions[vertex] = updates[vertex]; else delete m.positions[vertex]; });
+      assignPositionUpdates(m, updates);
       Object.keys(turns).forEach(function (vertex) { if (turns[vertex]) m.rotations[vertex] = turns[vertex]; else delete m.rotations[vertex]; });
-      geometryChanged(m); if (Object.keys(updates).length) positionsChanged(m); changed();
+      geometryChanged(m); changed();
+    }
+    function sizeFactor(panel) {
+      var factor = Number(panel.selectionSize.value) / 100;
+      return Number.isFinite(factor) && factor > 0 && panel.selectionSize.checkValidity() ? factor : NaN;
+    }
+    function syncSizeControl(panel, m) {
+      var locked = busy || !!runtimeGesture || !interactive() || !m || !m.data.positionWritable || !m.selected.size;
+      var factor = sizeFactor(panel);
+      if (panel.selectionSize.disabled !== locked) panel.selectionSize.disabled = locked;
+      var disabled = locked || !factor || factor === 1;
+      if (panel.applySize.disabled !== disabled) panel.applySize.disabled = disabled;
+    }
+    function resizeSelection(panel) {
+      var m = current(panel), factor = sizeFactor(panel);
+      if (busy || runtimeGesture || !interactive() || !m || !m.data.positionWritable || !m.selected.size || !factor || factor === 1) return;
+      var vertices = movingVertices(panel, m), pivot = selectionPivot(vertices, function (vertex) { return currentPosition(m, vertex); });
+      var updates = {}, valid = true;
+      vertices.forEach(function (vertex) {
+        var old = currentPosition(m, vertex);
+        var position = old.map(function (part, axis) { return pivot[axis] + (part - pivot[axis]) * factor; });
+        if (position.some(function (part) { return !Number.isFinite(part) || Math.abs(part) > 1000000; })) valid = false;
+        if (!samePoint(position, old)) updates[vertex] = samePoint(position, m.data.positions[vertex]) ? null : position;
+      });
+      if (!valid) return status(panel, 'The resized positions exceed the mesh editing range.', true);
+      if (!Object.keys(updates).length) return;
+      activePanel = panel; panel.positionDraft = false; remember();
+      assignPositionUpdates(m, updates); geometryChanged(m); changed();
     }
     function togetherBox(panel, parent, id) {
       var label = el('label', parent), input = el('input', label); label.className = 'mesh-together-label'; input.type = 'checkbox'; input.id = id; input.checked = panel.moveTogether;
@@ -1105,6 +1145,11 @@
         row = el('div', position); row.className = 'mesh-row'; p.delta = ['X', 'Y', 'Z'].map(function (axis) { return numeric(row, 'Δ ' + axis, 0, -1000000, 1000000, .001); });
         p.translate = button(position, 'Translate selected vertices', function () { changePosition(p, false); });
         p.samePositionSettings = togetherBox(p, position, box.id + '-same-position-settings');
+        row = el('div', position); row.className = 'mesh-row';
+        p.selectionSize = numeric(row, 'Selection size (%)', 100, 0, '', 'any'); p.selectionSize.id = box.id + '-selection-size';
+        p.selectionSize.inputMode = 'decimal'; titled(p.selectionSize, 'Enter a percentage above 0. 100% keeps the current size.');
+        p.applySize = button(row, 'Apply size', function () { resizeSelection(p); }); p.applySize.id = box.id + '-apply-size';
+        on(p.selectionSize, 'input', function () { syncSizeControl(p, current(p)); });
         var weight = el('fieldset', box); el('legend', weight, 'Weight'); row = el('div', weight); row.className = 'mesh-row'; p.bone = select(row, 'Bone'); p.sourceBone = select(row, 'Source bone'); on(p.bone, 'change', redraw);
         row = el('div', weight); row.className = 'mesh-row'; p.weightMode = select(row, 'Weight mode', [['set', 'Set'], ['add', 'Add'], ['subtract', 'Subtract'], ['smooth', 'Smooth'], ['transfer', 'Transfer from bone']]); p.weight = numeric(row, 'Weight', .5, 0, 1, .01);
         p.weightApply = button(weight, 'Apply weights to selection', function () { applyWeights(p); });

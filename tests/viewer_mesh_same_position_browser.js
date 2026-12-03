@@ -521,6 +521,54 @@ async function desktop(url) {
     assert.deepEqual(restoredRotation.mesh.runtime.bindings[0].samplePositions, rotated.mesh.runtime.bindings[0].samplePositions);
     assert.equal(sha(fs.readFileSync(source)), sha(original), 'rotation preserves the original Unity bundle');
     result.cases.push('Source +90° Z: exact midpoint rotation and seam partners, one Undo, unchanged camera, saved/reopened positions and recipe preview');
+    // Uniform resizing operates on current authored positions, including split-seam copies.
+    await pick(page, data, 2); await pick(page, data, 3, true); await inspector(page, true);
+    const beforeSize = await snapshot(page);
+    assert.deepEqual(beforeSize.mesh.selectedVertices.slice().sort(), [2, 3]);
+    assert.deepEqual(beforeSize.mesh.samePosition.partners, [6, 7]);
+    const percent = page.locator('#viewer-mesh-modify-selection-size'), applySize = page.locator('#viewer-mesh-modify-apply-size');
+    for (const invalid of ['-20', '0', '100']) {
+      await percent.fill(invalid); assert(await applySize.isDisabled(), invalid + '% is not an applicable size change');
+      assert.deepEqual((await snapshot(page)).mesh.edits, beforeSize.mesh.edits);
+      assert.equal((await snapshot(page)).mesh.history, beforeSize.mesh.history);
+    }
+    const scaleVertices = [2, 3, 6, 7], local = scaleVertices.map(vertex => position(beforeSize, vertex, data));
+    const midpoint = [0, 1, 2].map(axis => {
+      const values = local.map(point => point[axis]); return (Math.min(...values) + Math.max(...values)) / 2;
+    });
+    await percent.fill('150'); await applySize.click();
+    const enlarged = await snapshot(page), enlargedMesh = enlarged.mesh.edits.meshes[0];
+    assert.equal(enlarged.mesh.history, beforeSize.mesh.history + 1);
+    assert.deepEqual(enlarged.camera, beforeSize.camera);
+    assert.deepEqual(enlargedMesh.rotations, beforeSize.mesh.edits.meshes[0].rotations);
+    assert.deepEqual(enlargedMesh.weights, beforeSize.mesh.edits.meshes[0].weights);
+    scaleVertices.forEach((vertex, index) => position(enlarged, vertex, data).forEach((value, axis) => {
+      near(value, midpoint[axis] + 1.5 * (local[index][axis] - midpoint[axis]), '150% source size including seam partner');
+    }));
+    await page.locator('#viewer-mesh-modify-undo').click();
+    assert.deepEqual((await snapshot(page)).mesh.edits, beforeSize.mesh.edits);
+    await page.locator('#viewer-mesh-modify-redo').click();
+    assert.deepEqual((await snapshot(page)).mesh.edits, enlarged.mesh.edits);
+    await percent.fill('50'); await applySize.click();
+    const shrunk = await snapshot(page);
+    assert.equal(shrunk.mesh.history, enlarged.mesh.history + 1);
+    scaleVertices.forEach((vertex, index) => position(shrunk, vertex, data).forEach((value, axis) => {
+      near(value, midpoint[axis] + .75 * (local[index][axis] - midpoint[axis]), '50% shrinks the current size');
+    }));
+    await page.locator('#viewer-mesh-modify-undo').click();
+    assert.deepEqual((await snapshot(page)).mesh.edits, enlarged.mesh.edits);
+    await inspector(page, false);
+    const sizeResponse = page.waitForResponse(response => response.url().endsWith('/api/viewer/mesh/export'));
+    await page.locator('#viewer-mesh-modify-save').click();
+    const sizeSave = await (await sizeResponse).json(), bakedSize = await reopen(page, sizeSave.preview_paths);
+    enlargedMesh.positions.forEach(row => assert.deepEqual(bakedSize.positions[row.vertex], stored(row.position)));
+    assert.deepEqual(bakedSize.skin, data.skin);
+    assert.deepEqual(bakedSize.triangles, data.triangles);
+    await open(page, source);
+    const sizeRecipe = await page.evaluate(state => window.__meshTool.restoreEdits(state), sizeSave.recipe.state);
+    assert.deepEqual(sizeRecipe.meshes[0], enlargedMesh);
+    assert.equal(sha(fs.readFileSync(source)), sha(original), 'resizing preserves the original Unity bundle');
+    result.cases.push('150% enlargement and 50% shrink keep split seams, rotations, weights and camera; invalid sizes are disabled; one Undo and real save/re-edit');
     await stage(page); await page.screenshot({ path: path.join(evidence, 'desktop.png') }); result.status = 'PASS';
   } finally { await context.close(); }
 }
