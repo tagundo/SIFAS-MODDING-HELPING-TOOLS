@@ -203,6 +203,36 @@ def head_swing_costume(*, donor):
 
 
 class TransplantPhysicsGraphTests(unittest.TestCase):
+    def test_body_graft_hashes_the_saved_bone_path_instead_of_its_transform_template(self):
+        wearer_raw, donor_raw = shared_skirt_and_tail()
+        wearer = UnityPy.load(wearer_raw)
+        _, index = part._index(wearer)
+        mesh = index[1].read_typetree()
+        original_hashes = [part._bone_name_hash(name) for name in ("Move", "LeftUpLeg", "BreastSize")]
+        mesh["m_BoneNameHashes"] = original_hashes
+        index[1].save_typetree(mesh)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            donor_path, wearer_path, output = (root / name for name in ("donor.unity", "wearer.unity", "graft.unity"))
+            donor_path.write_bytes(donor_raw)
+            wearer_path.write_bytes(wearer.file.save(packer="original"))
+            part.transplant_part(str(donor_path), str(wearer_path), str(output),
+                                 part_root="TailA1_Dyna", verbose=False)
+            self.assertTrue(part.validate(str(output), verbose=False))
+            saved = UnityPy.load(str(output))
+
+        _, index = part._index(saved)
+        renderer = index[12].read_typetree()
+        mesh = index[renderer["m_Mesh"]["m_PathID"]].read_typetree()
+        paths = ["/".join(name for _, name, _ in reversed(part._rigid_transform_chain(index[bone["m_PathID"]])))
+                 for bone in renderer["m_Bones"][len(original_hashes):]]
+        self.assertEqual(paths, [
+            "SyntheticRig/Move/LeftUpLeg/BreastSize/SkirtA1_Dyna",
+            "SyntheticRig/Move/LeftUpLeg/BreastSize/TailA1_Dyna",
+            "SyntheticRig/Move/LeftUpLeg/BreastSize/TailA1_Dyna/TailA2_Dyna",
+        ])
+        self.assertEqual(mesh["m_BoneNameHashes"], original_hashes + [part._bone_name_hash(path) for path in paths])
+
     def test_head_graft_keeps_same_named_wearer_and_donor_swing_paths_separate(self):
         donor_raw, wearer_raw = head_swing_costume(donor=True), head_swing_costume(donor=False)
         with tempfile.TemporaryDirectory() as temporary:

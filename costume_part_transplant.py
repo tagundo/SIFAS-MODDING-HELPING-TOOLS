@@ -969,6 +969,20 @@ def _safe_tt(o):
         return None
 
 
+def _reader_with_pending_data(obj):
+    """Read the bytes that the current graft will write for this object."""
+    if obj.data is None:
+        return obj
+    from UnityPy.streams import EndianBinaryReader
+
+    # UnityPy's typetree getter reads the original reader even after a save.
+    staged = copy.copy(obj)
+    staged.reader = EndianBinaryReader(obj.data, endian=obj.reader.endian)
+    staged.byte_start = 0
+    staged.byte_size = len(obj.data)
+    return staged
+
+
 def _go_name(id2, go_pid):
     o = id2.get(go_pid)
     return o.read().m_Name if o else None
@@ -2653,7 +2667,8 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
         from graft_game_rules import _path as transform_path, head_game_object_paths
         if injected_ids:
             _, target_file = _serialized_file(target)
-            objects = target_file.objects
+            objects = {pid: _reader_with_pending_data(obj) for pid, obj in target_file.objects.items()
+                       if obj.type.name in ("GameObject", "Transform")}
             transforms = {pid: obj.read_typetree() for pid, obj in objects.items() if obj.type.name == "Transform"}
             head_mesh = t_smr_tt["m_GameObject"]["m_PathID"] in head_game_object_paths(tid, target_paths)
             for di in injected_ids:
