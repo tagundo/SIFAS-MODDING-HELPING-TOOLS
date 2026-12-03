@@ -45,6 +45,43 @@ def _transform_of(objs, game_object):
     return None
 
 
+def head_bone_paths(objs):
+    """Transform IDs mapped to paths relative to the game's managed Head_All."""
+    scripts = _scripts(objs)
+    roots = {
+        _transform_of(objs, tree.get("headAll", {}).get("m_PathID"))
+        for _, tree in _behaviours(objs, scripts, "BodyPartManager")
+    } - {None}
+    if not roots:
+        return {}
+    if len(roots) != 1:
+        raise ValueError("The costume has multiple managed head rigs. Choose a single costume bundle.")
+    root = roots.pop()
+    paths, ids = {root: ()}, {(): root}
+    pending = [root]
+    while pending:
+        parent = pending.pop()
+        tree = objs[parent].read_typetree()
+        for pointer in tree.get("m_Children", []):
+            child = pointer.get("m_PathID")
+            if pointer.get("m_FileID", 0) or child not in objs or objs[child].type.name != "Transform":
+                continue
+            child_tree = objs[child].read_typetree()
+            game_object = objs[child_tree["m_GameObject"]["m_PathID"]]
+            path = paths[parent] + (game_object.read_typetree()["m_Name"],)
+            if child in paths or path in ids:
+                raise ValueError(f"The managed head rig contains an ambiguous bone path: {'/'.join(path)}")
+            paths[child] = path
+            ids[path] = child
+            pending.append(child)
+    return paths
+
+
+def head_game_object_paths(objs, paths):
+    return {objs[pid].read_typetree()["m_GameObject"]["m_PathID"]: path
+            for pid, path in (paths or {}).items()}
+
+
 def _quaternion(q):
     x, y, z, w = q["x"], q["y"], q["z"], q["w"]
     return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],

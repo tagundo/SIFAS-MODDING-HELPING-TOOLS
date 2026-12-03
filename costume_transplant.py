@@ -1084,7 +1084,7 @@ def _rand_pids(n, used):
     return out
 
 
-def physics_dependency_names(objs, id2, scriptnames, names, existing):
+def physics_dependency_names(objs, id2, scriptnames, names, existing, *, head_paths=None):
     """Keep unweighted physics tips and offset parents when copying a chain.
 
     Mesh bone lists omit unweighted End transforms. A SwingBone still requires
@@ -1092,22 +1092,25 @@ def physics_dependency_names(objs, id2, scriptnames, names, existing):
     Transform). Resolve both through their owning GameObject before allocating
     new target PathIDs.
     """
+    from graft_game_rules import head_game_object_paths
+    head_keys = head_game_object_paths(id2, head_paths)
     transforms, owners, swings = {}, {}, {}
     for obj in objs:
         if obj.type.name not in ("Transform", "MonoBehaviour"):
             continue
         tree = obj.read_typetree()
-        name = _go_name(id2, tree.get("m_GameObject", {}).get("m_PathID"))
+        go = tree.get("m_GameObject", {}).get("m_PathID")
+        name = head_keys.get(go, _go_name(id2, go))
         owners[obj.path_id] = name
-        if obj.type.name == "Transform" and name:
+        if obj.type.name == "Transform" and name is not None:
             transforms[name] = tree
-        elif scriptnames.get(tree.get("m_Script", {}).get("m_PathID")) == "SwingBone" and name:
+        elif scriptnames.get(tree.get("m_Script", {}).get("m_PathID")) == "SwingBone" and name is not None:
             swings[name] = tree
     pending = list(dict.fromkeys(names))
     chosen = set()
     while pending:
         name = pending.pop(0)
-        if not name or name in existing or name in chosen:
+        if name is None or name in existing or name in chosen:
             continue
         if name not in transforms:
             raise ValueError(f"A donor physics transform is unavailable: {name}")
@@ -1128,7 +1131,7 @@ def physics_dependency_names(objs, id2, scriptnames, names, existing):
 
 
 def repair_transplant_physics(out_path, donor_path, target_path, donor_names, *, restore_collision=True, verbose=True,
-                             provenance=None, donor_environment=None):
+                             provenance=None, donor_environment=None, scope_head_bones=False):
     """Rebind the saved graph by typed source references and manager identities.
 
     The source indices address bones+lodBones, and sibling PPtrs address
@@ -1137,12 +1140,12 @@ def repair_transplant_physics(out_path, donor_path, target_path, donor_names, *,
     geometry/hierarchy writes so none of those writes can overwrite the repair.
     """
     env = UnityPy.load(out_path)
-    objs, index = _index(env)
-    scripts = _scriptname_map(objs)
+    from graft_game_rules import head_bone_paths, head_game_object_paths
 
     def graph(environment):
         os, ix = _index(environment)
         sn = _scriptname_map(os)
+        head_keys = head_game_object_paths(ix, head_bone_paths(ix)) if scope_head_bones else {}
         manager = _find_swingbone_manager(os, sn)
         mt = manager.read_typetree() if manager else {}
         owners, transforms, swings, colliders, files = {}, {}, {}, {}, {}
@@ -1151,7 +1154,8 @@ def repair_transplant_physics(out_path, donor_path, target_path, donor_names, *,
             if o.type.name not in ("Transform", "MonoBehaviour"):
                 continue
             t = o.read_typetree()
-            name = _go_name(ix, t.get("m_GameObject", {}).get("m_PathID"))
+            gp = t.get("m_GameObject", {}).get("m_PathID")
+            name = head_keys.get(gp, _go_name(ix, gp))
             owners[o.path_id] = name
             if o.type.name == "Transform":
                 transforms[name] = o
@@ -1224,7 +1228,7 @@ def repair_transplant_physics(out_path, donor_path, target_path, donor_names, *,
                 collider, ordinal = out["colliders"].get(owner), collider_indices.get(owner)
                 if collider is not None and ordinal is not None:
                     references.append({"m_FileID": 0, "m_PathID": collider.path_id})
-                    ids.append(_collider_id_for_bone(owner, ordinal))
+                    ids.append(_collider_id_for_bone(owner[-1] if isinstance(owner, tuple) and owner else owner, ordinal))
                     bits |= 1 << ordinal
             for field, value in (("colliders", references), ("colliderIds", ids), ("colliderBits", bits)):
                 if field in tree:

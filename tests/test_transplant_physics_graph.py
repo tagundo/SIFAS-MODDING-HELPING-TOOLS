@@ -14,6 +14,8 @@ import costume_transplant as full
 import costume_part_transplant as part
 from generate_viewer_physics_fixture import fixture_bytes
 from webtools.core import model_edits, viewer_physics
+from test_graft_head_costume import FACE, FREE, HAIR, SIZE, face_bundle, pointer, set_uvs
+from test_graft_shared_assets import add_component
 from test_viewer_transplants import costume_fixture
 
 
@@ -123,7 +125,145 @@ def shared_skirt_and_tail():
     return as_bundle(target.file.save(packer="original")), as_bundle(donor.file.save(packer="original"))
 
 
+def head_swing_costume(*, donor):
+    """Same-named swing chains on distinct branches under the managed head."""
+    environment = UnityPy.load(donor_chain() if donor else fixture_bytes(native=True))
+    _, index = part._index(environment)
+    asset = index[12].assets_file
+    transforms = {pid: obj.read_typetree() for pid, obj in index.items() if obj.type.name == "Transform"}
+
+    def add_node(game_id, transform_id, name, parent):
+        game = index[8].read_typetree()
+        game.update(m_Name=name, m_Component=[{"component": pointer(transform_id)}])
+        transform = index[9].read_typetree()
+        transform.update(m_GameObject=pointer(game_id), m_Father=pointer(parent), m_Children=[],
+                         m_LocalPosition=dict.fromkeys("xyz", 0.))
+        part._make_object(asset, index[8], game_id, game)
+        node = part._make_object(asset, index[9], transform_id, transform)
+        index[transform_id] = node
+        transforms[transform_id] = transform
+        transforms[parent]["m_Children"].append(pointer(transform_id))
+
+    add_node(300, 301, "Head", 5)
+    add_node(302, 303, "Donor head group" if donor else "Wearer head group", 301)
+    add_node(304, 305, "Headdress" if donor else "Other ornament", 303)
+    add_component(environment, 7000, "BodyPartManager",
+                  {"head": pointer(300), "headAll": pointer(302), "headMaterial": pointer(13)},
+                  namespace="LLAS.Components.Members")
+
+    def move_node(node, parent):
+        tree = transforms[node]
+        transforms[tree["m_Father"]["m_PathID"]]["m_Children"].remove(pointer(node))
+        transforms[parent]["m_Children"].append(pointer(node))
+        tree["m_Father"] = pointer(parent)
+
+    move_node(201, 305)
+    move_node(11, 303)
+    for pid, tree in transforms.items():
+        index[pid].save_typetree(tree)
+    for game_id, name in ((10, "Hair"), (200, "Pendant_Dyna"), (210, "Pendant_End")):
+        tree = index[game_id].read_typetree()
+        tree["m_Name"] = name
+        index[game_id].save_typetree(tree)
+    if donor:
+        tree = index[250].read_typetree()
+        tree["m_Name"] = "PendantTip_Dyna"
+        index[250].save_typetree(tree)
+    swing = index[221].read_typetree()
+    swing["stiffnessForce"] = .72 if donor else .12
+    index[221].save_typetree(swing)
+    manager = index[228].read_typetree()
+    manager["enableLod"] = True
+    index[228].save_typetree(manager)
+
+    color = bytes((255, 0, 0, 255) if donor else (0, 0, 255, 255))
+    texture = index[14].read_typetree()
+    texture.update(m_Width=SIZE, m_Height=SIZE, m_CompleteImageSize=SIZE * SIZE * 4,
+                   **{"image data": color * SIZE * SIZE})
+    index[14].save_typetree(texture)
+    mesh = set_uvs(index[1].read_typetree(), FREE if donor else HAIR)
+    if donor:
+        renderer = index[12].read_typetree()
+        renderer["m_Bones"].append(pointer(201))
+        index[12].save_typetree(renderer)
+        mesh["m_BindPose"].append(part._mat_dict(np.eye(4)))
+        if mesh.get("m_BoneNameHashes"):
+            mesh["m_BoneNameHashes"].append(part._bone_name_hash(
+                "SyntheticRig/Move/Head/Donor head group/Headdress/Pendant_Dyna"))
+        count, channels, strides, starts, _ = part.stream_layout(mesh)
+        data = bytearray(mesh["m_VertexData"]["m_DataSize"])
+        weights, bones = part.get_skin(np.frombuffer(data, np.uint8), mesh, channels, strides, starts, count)
+        face = part.submesh_triangles(mesh)[0][0]
+        weights[face] = [1., 0., 0., 0.]
+        bones[face] = [3, 0, 0, 0]
+        part.write_attr(np.frombuffer(data, np.uint8), weights, part.ATTR_BLENDWEIGHT, channels, strides, starts, count)
+        part.write_attr(np.frombuffer(data, np.uint8), bones, part.ATTR_BLENDINDICES, channels, strides, starts, count)
+        mesh["m_VertexData"]["m_DataSize"] = bytes(data)
+    index[1].save_typetree(mesh)
+    return as_bundle(environment.file.save(packer="original"))
+
+
 class TransplantPhysicsGraphTests(unittest.TestCase):
+    def test_head_graft_keeps_same_named_wearer_and_donor_swing_paths_separate(self):
+        donor_raw, wearer_raw = head_swing_costume(donor=True), head_swing_costume(donor=False)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            donor, wearer, face, output = (root / name for name in
+                ("donor.unity", "wearer.unity", "face.unity", "graft.unity"))
+            donor.write_bytes(donor_raw)
+            wearer.write_bytes(wearer_raw)
+            face.write_bytes(face_bundle(FACE))
+            provenance = {}
+            part.transplant_part(str(donor), str(wearer), str(output), donor_renderer=12, target_renderer=12,
+                triangle_indices=[0], restore_collision=False, uv_placement="same_position",
+                face_companions=[face], physics_provenance=provenance, verbose=False)
+            self.assertTrue(part.validate(str(output), verbose=False))
+            saved = UnityPy.load(str(output))
+            self.assertEqual(donor.read_bytes(), donor_raw)
+            self.assertEqual(wearer.read_bytes(), wearer_raw)
+
+        _, index = part._index(saved)
+        manager = index[228].read_typetree()
+        self.assertEqual(manager["bones"], [pointer(221)])
+        self.assertEqual(len(manager["lodBones"]), 2)
+        first, second = [row["m_PathID"] for row in manager["lodBones"]]
+        self.assertNotEqual(first, 221)
+        native, moved, tip = (index[pid].read_typetree() for pid in (221, first, second))
+        self.assertAlmostEqual(native["stiffnessForce"], .12)
+        self.assertAlmostEqual(moved["stiffnessForce"], .72)
+        self.assertEqual(native["child"], pointer(211))
+        self.assertEqual(native["sibling"], pointer(0))
+        self.assertEqual(native["childIndex"], -1)
+        owner = index[moved["m_GameObject"]["m_PathID"]]
+        owner_transform = index[owner.read_typetree()["m_Component"][0]["component"]["m_PathID"]]
+        names = [name for _, name, _ in part._rigid_transform_chain(owner_transform)]
+        self.assertEqual(names[:4], ["Pendant_Dyna", "Headdress", "Wearer head group", "Head"])
+        native_names = [name for _, name, _ in part._rigid_transform_chain(index[201])]
+        self.assertEqual(native_names[:4], ["Pendant_Dyna", "Other ornament", "Wearer head group", "Head"])
+        self.assertEqual(moved["sibling"], pointer(second))
+        self.assertEqual(moved["childIndex"], 2)
+        self.assertEqual(moved["siblingIndex"], 2)
+        self.assertEqual(tip["parentIndex"], 1)
+        self.assertEqual(index[moved["child"]["m_PathID"]].read_typetree()["m_GameObject"], tip["m_GameObject"])
+        endpoint = index[tip["child"]["m_PathID"]]
+        self.assertEqual(part._go_name(index, endpoint.read_typetree()["m_GameObject"]["m_PathID"]), "Pendant_End")
+        self.assertNotEqual(endpoint.path_id, 211)
+        origins = {row["componentId"]: row for row in provenance["components"]}
+        self.assertEqual((origins["221"]["source"], origins["221"]["sourceComponentId"]), ("wearer", "221"))
+        self.assertEqual((origins[str(first)]["source"], origins[str(first)]["sourceComponentId"]), ("donor", "221"))
+        self.assertEqual((origins[str(second)]["source"], origins[str(second)]["sourceComponentId"]), ("donor", "252"))
+
+        renderer = index[12].read_typetree()
+        mesh = index[renderer["m_Mesh"]["m_PathID"]].read_typetree()
+        self.assertEqual(len(mesh["m_SubMeshes"]), 1)
+        self.assertEqual(len(renderer["m_Materials"]), 1)
+        count, channels, strides, starts, _ = part.stream_layout(mesh)
+        weights, bones = part.get_skin(np.frombuffer(bytes(mesh["m_VertexData"]["m_DataSize"]), np.uint8),
+                                      mesh, channels, strides, starts, count)
+        new_faces = part.submesh_triangles(mesh)[0][-1]
+        np.testing.assert_array_equal(weights[new_faces, 0], np.ones(3))
+        self.assertEqual({renderer["m_Bones"][value]["m_PathID"] for value in bones[new_faces, 0]}, {owner_transform.path_id})
+
     def test_shared_native_physics_sync_keeps_pending_injected_chain_bytes_and_siblings(self):
         target_raw, donor_raw = shared_skirt_and_tail()
         donor, target = UnityPy.load(donor_raw), UnityPy.load(target_raw)

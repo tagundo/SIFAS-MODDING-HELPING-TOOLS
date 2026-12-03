@@ -982,11 +982,13 @@ def _transform_goname(id2, tpid):
     return _go_name(id2, t.get("m_GameObject", {}).get("m_PathID")) if t else None
 
 
-def _name2transform(id2):
+def _name2transform(id2, head_paths=None):
     m = {}
     for pid, o in id2.items():
         if o.type.name == "Transform":
             n = _transform_goname(id2, pid)
+            if head_paths is not None:
+                n = head_paths.get(pid, n)
             if n is not None and n not in m:
                 m[n] = pid
     return m
@@ -1020,7 +1022,7 @@ def _local_trs_byname(id2):
     return out
 
 
-def _accumulated_scale_byname(id2):
+def _accumulated_scale_byname(id2, head_paths=None):
     """GO name -> accumulated WORLD (uniform) scale: the product of the averaged local
     scale of every Transform from the bone up to the root.
 
@@ -1040,6 +1042,8 @@ def _accumulated_scale_byname(id2):
         avg = (float(ls.get("x", 1.0)) + float(ls.get("y", 1.0)) + float(ls.get("z", 1.0))) / 3.0
         father = t.get("m_Father", {}).get("m_PathID", 0)
         nm = _go_name(id2, t.get("m_GameObject", {}).get("m_PathID"))
+        if head_paths is not None:
+            nm = head_paths.get(pid, nm)
         tf[pid] = (avg, father, nm)
     out = {}
     for pid, (avg, father, nm) in tf.items():
@@ -1403,6 +1407,10 @@ def _bone_name_hash(path):
     return zlib.crc32(path.encode("utf-8")) & 0xFFFFFFFF
 
 
+def _bone_key_label(key):
+    return "/".join(("Head_All", *key)) if isinstance(key, tuple) else key
+
+
 # SwingColliderId enum from the SIFAS 3.12.0 decompile: a SwingBone's colliderIds
 # entries are a STABLE body-region identity, not a positional index into the
 # manager's collider list. Mapping the owning body-bone name -> this value is
@@ -1425,7 +1433,8 @@ def _collider_id_for_bone(bone, fallback_index):
 
 
 def inject_bone_chain(donor, target, inject_names, name2tf_target,
-                      preserve_physics=True, restore_collision=True, log=lambda *a: None):
+                      preserve_physics=True, restore_collision=True, log=lambda *a: None,
+                      donor_head_paths=None, target_head_paths=None):
     """Recreate donor bone chains (GameObject + Transform, plus SwingBone when the
     donor bone has one and the target has SwingBone infrastructure) inside the
     target. Returns ({donor_bone_name: new_target_transform_path_id}, child_adds).
@@ -1446,24 +1455,25 @@ def inject_bone_chain(donor, target, inject_names, name2tf_target,
     t_bone_to_colpid = {bone: pid for pid, bone in t_cols if bone}
     t_bone_to_colidx = {bone: i for i, (pid, bone) in enumerate(t_cols) if bone}
 
-    d_go_by_name, d_tf_by_go, d_tfpid_to_goname = {}, {}, {}
-    for o in do:
-        if o.type.name == "GameObject":
-            d_go_by_name[o.read().m_Name] = o
+    d_go_by_name, d_tf_by_go, d_tfpid_to_goname, d_go_keys = {}, {}, {}, {}
     for o in do:
         if o.type.name == "Transform":
             t = _safe_tt(o)
             gp = t.get("m_GameObject", {}).get("m_PathID")
             d_tf_by_go[gp] = o
-            d_tfpid_to_goname[o.path_id] = _go_name(did, gp)
+            name = (donor_head_paths or {}).get(o.path_id, _go_name(did, gp))
+            d_tfpid_to_goname[o.path_id] = d_go_keys[gp] = name
+            if gp in did:
+                d_go_by_name[name] = did[gp]
     d_swing_by_goname = {}
     for o in do:
         if o.type.name == "MonoBehaviour" and \
                 d_scripts.get(_safe_tt(o).get("m_Script", {}).get("m_PathID")) == "SwingBone":
             t = _safe_tt(o)
-            gn = _go_name(did, t.get("m_GameObject", {}).get("m_PathID"))
-            if gn:
+            gn = d_go_keys.get(t.get("m_GameObject", {}).get("m_PathID"))
+            if gn is not None:
                 d_swing_by_goname[gn] = t
+                d_tfpid_to_goname[o.path_id] = gn
 
     t_sb_script = _swingbone_script_pid(to, t_scripts)
     t_mgr = _find_swingbone_manager(to, t_scripts)
@@ -1476,22 +1486,26 @@ def inject_bone_chain(donor, target, inject_names, name2tf_target,
     want_phys = preserve_physics and have_phys
 
     used = set(t_sf.objects.keys())
-    d_parent = _transform_parent_byname(did)
+    d_parent = {
+        name: d_tfpid_to_goname.get(_safe_tt(d_tf_by_go[go.path_id]).get("m_Father", {}).get("m_PathID"))
+        for name, go in d_go_by_name.items()
+    }
     # A weighted child often has an unweighted offset/root parent. Omitting it
     # attaches the child to world zero, although every PPtr still validates.
     expanded = set(n for n in inject_names if n in d_go_by_name and n not in name2tf_target)
     for name in list(expanded):
         parent, seen = d_parent.get(name), set()
-        while parent and parent not in name2tf_target:
+        while parent is not None and parent not in name2tf_target:
             if parent in seen: raise ValueError("The donor part hierarchy is circular.")
             seen.add(parent)
             if parent not in d_go_by_name: raise ValueError("A donor part ancestor is unavailable.")
             expanded.add(parent); parent = d_parent.get(parent)
     if preserve_physics:
         from costume_transplant import physics_dependency_names
-        inject_names = physics_dependency_names(do, did, d_scripts, sorted(expanded), name2tf_target)
+        inject_names = physics_dependency_names(do, did, d_scripts, sorted(expanded, key=str),
+                                                name2tf_target, head_paths=donor_head_paths)
     else:
-        inject_names = sorted(expanded)
+        inject_names = sorted(expanded, key=str)
     go_pid = dict(zip(inject_names, _rand_pids(len(inject_names), used)))
     used |= set(go_pid.values())
     tf_pid = dict(zip(inject_names, _rand_pids(len(inject_names), used)))
@@ -1505,7 +1519,6 @@ def inject_bone_chain(donor, target, inject_names, name2tf_target,
             return tf_pid[name]
         return name2tf_target.get(name)
 
-    d_parent = _transform_parent_byname(did)
     new_swing_pids = []
 
     for name in inject_names:
@@ -1540,16 +1553,20 @@ def inject_bone_chain(donor, target, inject_names, name2tf_target,
         d_mgr_tt = _safe_tt(d_mgr) if d_mgr else {"bones": []}
         donor_idx_name = []
         for b in d_mgr_tt.get("bones", []) + d_mgr_tt.get("lodBones", []):
-            co = did.get(b["m_PathID"])
-            donor_idx_name.append(_go_name(did, _safe_tt(co).get("m_GameObject", {}).get("m_PathID")) if co else None)
-        t_existing_bones = _safe_tt(t_mgr).get("bones", [])
+            donor_idx_name.append(d_tfpid_to_goname.get(b["m_PathID"]))
+        target_manager = _safe_tt(t_mgr)
+        t_existing_bones = target_manager.get("bones", [])
         base = len(t_existing_bones)
-        target_name_idx = {}
-        for i, b in enumerate(t_existing_bones):
+        from graft_game_rules import head_game_object_paths
+        t_go_keys = head_game_object_paths(tid, target_head_paths)
+        target_name_idx, target_swing_pids = {}, {}
+        for i, b in enumerate(t_existing_bones + target_manager.get("lodBones", [])):
             co = tid.get(b["m_PathID"])
-            nm = _go_name(tid, _safe_tt(co).get("m_GameObject", {}).get("m_PathID")) if co else None
-            if nm:
-                target_name_idx[nm] = i
+            gp = _safe_tt(co).get("m_GameObject", {}).get("m_PathID") if co else None
+            nm = t_go_keys.get(gp, _go_name(tid, gp))
+            if nm is not None:
+                target_name_idx[nm] = i + (len(swing_owners) if i >= base else 0)
+                target_swing_pids[nm] = b["m_PathID"]
         inj_owner_newidx = {nm: base + k for k, nm in enumerate(swing_owners)}
 
         def remap_idx(idx):
@@ -1561,7 +1578,7 @@ def inject_bone_chain(donor, target, inject_names, name2tf_target,
             return target_name_idx.get(nm, -1)
 
         base_sb_tt = mb_tmpl.read_typetree()
-        _skip = ("m_GameObject", "m_Script", "m_Name", "m_Enabled")
+        _skip = ("m_GameObject", "m_Script", "m_Name")
         for name in swing_owners:
             donor_sb = d_swing_by_goname[name]
             sb = copy.deepcopy(base_sb_tt)
@@ -1573,7 +1590,7 @@ def inject_bone_chain(donor, target, inject_names, name2tf_target,
             child_goname = d_tfpid_to_goname.get(sb.get("child", {}).get("m_PathID"))
             sb["child"] = {"m_FileID": 0, "m_PathID": tf_of(child_goname) or 0}
             sib_goname = d_tfpid_to_goname.get(sb.get("sibling", {}).get("m_PathID"))
-            sb["sibling"] = {"m_FileID": 0, "m_PathID": tf_of(sib_goname) or 0}
+            sb["sibling"] = {"m_FileID": 0, "m_PathID": mb_pid.get(sib_goname, target_swing_pids.get(sib_goname, 0))}
             for key in ("parentIndex", "childIndex", "siblingIndex"):
                 if key in sb:
                     sb[key] = remap_idx(sb[key])
@@ -1604,11 +1621,11 @@ def inject_bone_chain(donor, target, inject_names, name2tf_target,
             continue
         if name2tf_target.get(father_name) is None:
             continue
-        child_adds.setdefault(father_name, []).append(tf_pid[name])
+        child_adds.setdefault(name2tf_target[father_name], []).append(tf_pid[name])
 
     log(f"[ok] injected {len(inject_names)} bone(s)"
         + (f" with {len(new_swing_pids)} swing component(s)" if new_swing_pids else " (no physics)")
-        + f": {', '.join(inject_names)}")
+        + f": {', '.join(_bone_key_label(name) for name in inject_names)}")
     return {n: tf_pid[n] for n in inject_names}, child_adds
 
 
@@ -1623,7 +1640,7 @@ def wire_child_adds(target_id2, child_adds, log=lambda *a: None):
             if n is not None and n not in t_tf:
                 t_tf[n] = o
     for name, cpids in child_adds.items():
-        o = t_tf.get(name)
+        o = target_id2.get(name) if isinstance(name, int) else t_tf.get(name)
         if o is None:
             continue
         tt = o.read_typetree()
@@ -1740,20 +1757,21 @@ def worldspace_normalize(path, verbose=True, body_only=True, *, renderer=None):
     tf = {}
     for o in env.objects:
         if o.type.name == "Transform":
-            t = _safe_tt(o); g = uid.get(t.get("m_GameObject", {}).get("m_PathID"))
-            n = g.read().m_Name if g else None
+            t = _safe_tt(o)
             lp, lr, ls = t["m_LocalPosition"], t["m_LocalRotation"], t["m_LocalScale"]
-            tf[o.path_id] = (n, ([lp['x'], lp['y'], lp['z']], [lr['x'], lr['y'], lr['z'], lr['w']],
+            tf[o.path_id] = (([lp['x'], lp['y'], lp['z']], [lr['x'], lr['y'], lr['z'], lr['w']],
                                  [ls['x'], ls['y'], ls['z']]), t.get('m_Father', {}).get('m_PathID'),
                             [c['m_PathID'] for c in t.get('m_Children', [])])
     world = {}
 
     def cw(pid, P):
-        n, (lp, lr, ls), fa, ch = tf[pid]; M = P @ _trsmat(lp, lr, ls); world[n] = M
+        (lp, lr, ls), _, ch = tf[pid]
+        M = P @ _trsmat(lp, lr, ls)
+        world[pid] = M
         for c in ch:
             if c in tf:
                 cw(c, M)
-    for pid, (n, _, fa, ch) in tf.items():
+    for pid, (_, fa, _) in tf.items():
         if fa not in tf:
             cw(pid, np.eye(4))
 
@@ -1771,18 +1789,11 @@ def worldspace_normalize(path, verbose=True, body_only=True, *, renderer=None):
             continue
         tree = mobj.read_typetree()
 
-        def bname(pid):
-            x = uid.get(pid)
-            if not x:
-                return None
-            g = uid.get(_safe_tt(x).get("m_GameObject", {}).get("m_PathID"))
-            return g.read().m_Name if g else None
-        bnames = [bname(b["m_PathID"]) for b in smr["m_Bones"]]
+        bones = [b["m_PathID"] for b in smr["m_Bones"]]
         BP = tree.get("m_BindPose")
-        if not BP or len(BP) != len(bnames):
+        if not BP or len(BP) != len(bones):
             continue
-        cand = [world[bnames[i]] @ _bp_mat(BP[i]) for i in range(len(bnames))
-                if bnames[i] in world][:4]
+        cand = [world[pid] @ _bp_mat(pose) for pid, pose in zip(bones, BP) if pid in world][:4]
         if not cand:
             continue
         mr = cand[0]
@@ -1821,7 +1832,7 @@ def _is_node_scaling(mb):
     return "targetName" in mb and "scaleValues" in mb and "positionValues" in mb
 
 
-def rebase_node_scaling(path, eps=1e-4, verbose=True):
+def rebase_node_scaling(path, eps=1e-4, verbose=True, *, added_head_bones=()):
     """Re-anchor every LiveCoreMemberNodeScaling position/scale entry whose originValue
     drifted from its bone, preserving the body-shape correction. Adapted from
     costume_transplant.py, including its guard that leaves a bone already at its
@@ -1842,7 +1853,7 @@ def rebase_node_scaling(path, eps=1e-4, verbose=True):
         return (g.read().m_Name if g else None, t)
     name2local = {}
     for o in env.objects:
-        if o.type.name == "Transform":
+        if o.type.name == "Transform" and o.path_id not in added_head_bones:
             t = _safe_tt(o)
             g = uid.get(t.get("m_GameObject", {}).get("m_PathID"))
             n = g.read().m_Name if g else None
@@ -1924,7 +1935,8 @@ def rebase_node_scaling(path, eps=1e-4, verbose=True):
 _SWING_LENGTH_FIELDS = ("radius", "kneeSpaceOffsetFront", "kneeSpaceOffsetOther")
 
 
-def scale_costume_swing_lengths(out_path, donor_path, part_bone_names, verbose=True, *, donor_environment=None):
+def scale_costume_swing_lengths(out_path, donor_path, part_bone_names, verbose=True, *, donor_environment=None,
+                                scope_head_bones=False):
     """Rescale donor-authored SwingBone length tuning on every transplanted part bone by
     the target/donor body-scale ratio, so the part keeps its proportions when the target
     scales the body. Re-opens the written bundle (so it sees the injected part bones) and
@@ -1938,9 +1950,13 @@ def scale_costume_swing_lengths(out_path, donor_path, part_bone_names, verbose=T
     donor = donor_environment if donor_environment is not None else _require_unitypy().load(donor_path)
     do, did = _index(donor)
 
-    t_scale = _accumulated_scale_byname(id2)
-    d_scale = _accumulated_scale_byname(did)
-    names = {n for n in part_bone_names if n}
+    from graft_game_rules import head_bone_paths, head_game_object_paths
+    target_paths = head_bone_paths(id2) if scope_head_bones else None
+    donor_paths = head_bone_paths(did) if scope_head_bones else None
+    target_keys = head_game_object_paths(id2, target_paths)
+    t_scale = _accumulated_scale_byname(id2, target_paths)
+    d_scale = _accumulated_scale_byname(did, donor_paths)
+    names = set(part_bone_names)
 
     n_scaled, ratios = 0, {}
     for o in objs:
@@ -1948,7 +1964,8 @@ def scale_costume_swing_lengths(out_path, donor_path, part_bone_names, verbose=T
                 scripts.get(_safe_tt(o).get("m_Script", {}).get("m_PathID")) != "SwingBone":
             continue
         tt = _safe_tt(o)
-        name = _go_name(id2, tt.get("m_GameObject", {}).get("m_PathID"))
+        go = tt.get("m_GameObject", {}).get("m_PathID")
+        name = target_keys.get(go, _go_name(id2, go))
         if name not in names:
             continue
         ts, ds = t_scale.get(name), d_scale.get(name)
@@ -2429,12 +2446,19 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     # ---- decide which donor bones make up the part ----
     rigid_head = None
     reflected = False
+    donor_paths, target_paths = {}, {}
     if rigid is not None:
         attachment, anchor, delta, rigid_head = _rigid_target_attachment(rigid, t_smr, t_smr_tt, t_mesh_tt)
         reflected = np.linalg.det(delta[:3, :3]) < 0
     else:
+        from graft_game_rules import head_bone_paths
+        donor_paths, target_paths = head_bone_paths(did), head_bone_paths(tid)
+        if not donor_paths or not target_paths:
+            donor_paths, target_paths = {}, {}
         d_names = _smr_bone_names(did, d_smr_tt)
         t_names = _smr_bone_names(tid, t_smr_tt)
+        d_keys = [donor_paths.get(bone["m_PathID"], name) for bone, name in zip(d_smr_tt.get("m_Bones", []), d_names)]
+        t_keys = [target_paths.get(bone["m_PathID"], name) for bone, name in zip(t_smr_tt.get("m_Bones", []), t_names)]
         d_parent = _bone_parent_array(did, d_smr_tt)
         parts, _meta = detect_parts(do, did, target_bone_names=t_names, renderer=d_smr)
     chosen = None
@@ -2514,8 +2538,8 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
         # Malformed unnamed influences fall back to bone zero as before.
         ref_ids = [i for i in referenced_bone_ids(part_W, part_BI)
                    if 0 <= i < len(d_names) and d_names[i] is not None]
-        remap, injected_ids = build_bone_remap(d_names, t_names, ref_ids)
-        inject_names = [d_names[i] for i in injected_ids]
+        remap, injected_ids = build_bone_remap(d_keys, t_keys, ref_ids)
+        inject_names = [d_keys[i] for i in injected_ids]
         new_BI = remap_skin_indices(part_BI, remap, default_idx=0)
         d_bp = d_mesh_tt.get("m_BindPose", [])
         delta = _mesh_root_delta(donor, target, d_smr_tt, t_smr_tt)
@@ -2558,7 +2582,7 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     if dry_run:
         log("\n[dry-run] no file written. Summary:")
         log(f"  part root        : {chosen['root']}")
-        log(f"  bones to inject  : {len(inject_names)} ({', '.join(inject_names) or 'none — all shared'})")
+        log(f"  appended bone slots: {len(inject_names)} ({', '.join(map(_bone_key_label, inject_names)) or 'all shared'})")
         log(f"  vertices added   : {len(used)}")
         log(f"  triangles added  : {len(ptris)}")
         log(f"  new sub-mesh     : {use_new_submesh and not game_atlas}")
@@ -2571,15 +2595,17 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
         return None
 
     # ---- inject the part's bones into the target ----
-    name2tf = _name2transform(tid)
+    name2tf = _name2transform(tid, target_paths)
+    new_map = {}
     child_adds = {}
     if inject_names:
         chain_names = list(inject_names)
         if triangle_indices is None:
-            chain_names += [name for name in chosen["bones"] if name and name not in name2tf]
+            chain_names += [d_keys[i] for i in chosen["bone_ids"] if d_keys[i] is not None and d_keys[i] not in name2tf]
         new_map, child_adds = inject_bone_chain(
             donor, target, chain_names, name2tf,
-            preserve_physics=preserve_physics, restore_collision=restore_collision, log=log)
+            preserve_physics=preserve_physics, restore_collision=restore_collision, log=log,
+            donor_head_paths=donor_paths, target_head_paths=target_paths)
         name2tf.update(new_map)
 
     # ---- splice geometry into the target body mesh ----
@@ -2615,31 +2641,22 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     # ---- extend the target SMR bone list + bind-pose-aligned hashes ----
     new_bone_pids = []
     for di in injected_ids:
-        nm = d_names[di]
-        pid = name2tf.get(nm)
-        new_bone_pids.append({"m_FileID": 0, "m_PathID": pid or 0})
+        new_bone_pids.append({"m_FileID": 0, "m_PathID": name2tf[d_keys[di]]})
     if rigid_head is not None:
         new_bone_pids.append({"m_FileID": 0, "m_PathID": rigid_head[0]})
     t_smr_tt = t_smr.read_typetree()
     original_bone_count = len(t_smr_tt.get("m_Bones", []))
     t_smr_tt["m_Bones"] = t_smr_tt.get("m_Bones", []) + new_bone_pids
     # m_BoneNameHashes must stay aligned with m_BindPose if the mesh uses them.
-    # tid is the pre-injection snapshot (native bones only), so build a parent-name
-    # map that splices in each injected bone's DONOR parentage; otherwise the injected
-    # bones (absent from tid) would resolve to their bare leaf name and hash wrong.
     bnh = t_mesh_tt.get("m_BoneNameHashes")
     if isinstance(bnh, list) and bnh:
-        parents = _transform_parent_byname(tid)   # native child name -> parent name
-        d_parent_byname = _transform_parent_byname(did)
-        injected_set = set(new_map) if inject_names else set()
-        # an injected bone's real target parent mirrors inject_bone_chain's tf_of():
-        # its donor parent if that parent is itself injected or already native, else
-        # the root (father 0) — so the hash path never invents a missing ancestor.
-        for nm in injected_set:
-            p = d_parent_byname.get(nm)
-            parents[nm] = p if (p in injected_set or p in parents) else None
-        for di in injected_ids:
-            bnh.append(_bone_name_hash(_path_of_bone(tid, d_names[di], parents)))
+        from graft_game_rules import _path as transform_path
+        if injected_ids:
+            _, target_file = _serialized_file(target)
+            objects = target_file.objects
+            transforms = {pid: obj.read_typetree() for pid, obj in objects.items() if obj.type.name == "Transform"}
+            for di in injected_ids:
+                bnh.append(_bone_name_hash(transform_path(objects, transforms, name2tf[d_keys[di]])))
         if rigid_head is not None:
             bnh.append(rigid_head[2])
         t_mesh_tt["m_BoneNameHashes"] = bnh
@@ -2720,19 +2737,21 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     # rebase_node_scaling is safe on a board too: its scaledValue guard leaves
     # body-shape-baked bones untouched, so it never double-applies the shape.
     if fix_nodescaling:
-        rebase_node_scaling(out_path, verbose=verbose)
+        added_head_bones = {pid for key, pid in new_map.items() if isinstance(key, tuple)}
+        rebase_node_scaling(out_path, verbose=verbose, added_head_bones=added_head_bones)
     # if the target scales the whole body (e.g. the Rina board's Move ~0.927), rescale
     # the injected part's swing-physics lengths so the wing/tail/cape keeps its
     # proportions instead of splaying. No-op on a standard target (scales match);
     # mesh untouched -> load-safe even on a board.
-    if scale_swing_physics and preserve_physics and inject_names:
-        scale_costume_swing_lengths(out_path, donor_path, inject_names, verbose=verbose,
-                                   donor_environment=donor)
+    if scale_swing_physics and preserve_physics and new_map:
+        scale_costume_swing_lengths(out_path, donor_path, new_map, verbose=verbose,
+                                   donor_environment=donor, scope_head_bones=bool(donor_paths))
     if preserve_physics:
         from costume_transplant import repair_transplant_physics
-        repair_transplant_physics(out_path, donor_path, target_path, new_map if inject_names else (),
+        repair_transplant_physics(out_path, donor_path, target_path, new_map,
                                   restore_collision=restore_collision, verbose=verbose,
-                                  provenance=physics_provenance, donor_environment=donor)
+                                  provenance=physics_provenance, donor_environment=donor,
+                                  scope_head_bones=bool(donor_paths))
     # Keep the atlas output in slot 0 for the live body combiner.
     from graft_game_rules import rebind_head_bones
     rebind_head_bones(out_path, t_smr.path_id, original_bone_count, log=log)

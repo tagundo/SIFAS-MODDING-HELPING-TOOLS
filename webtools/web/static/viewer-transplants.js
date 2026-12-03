@@ -150,12 +150,12 @@
   ];
   Object.assign(TEXT, {
     "Receiving mesh": ["이식받을 메시", "移植先のメッシュ"],
-    "Body and other meshes outside the head: the part keeps following its own bones, so a head accessory stays on the head. Its texture goes into that mesh's own texture, where an atlas is allowed, and the blush is not affected. Body and head meshes draw in the same order with the same outline.": [
-      "Body 등 머리 밖의 메시: 이식한 부분은 원래 본을 그대로 따라가므로 머리 장식은 계속 머리에 붙어 있습니다. 텍스처는 그 메시의 텍스처에 들어가며 아틀라스도 사용할 수 있고, 홍조에는 영향이 없습니다. Body와 머리 메시는 같은 순서와 같은 외곽선으로 그려집니다.",
-      "Bodyなど頭の外のメッシュ：移植したパーツは元のボーンに従うため、頭のアクセサリーは頭に付いたままです。テクスチャはそのメッシュのテクスチャに入り、アトラスも使えます。チークには影響しません。Bodyと頭のメッシュは同じ順序・同じアウトラインで描画されます。"],
-    "Meshes under the head (such as Hair): the game draws every head mesh with the shared head material. The part's texture must fit in free head-texture space outside the face, eyes, mouth and blush; no atlas is made, and the face must be loaded. Body and head meshes draw in the same order with the same outline.": [
-      "머리 아래 메시(Hair 등): 게임은 머리 아래의 모든 메시를 공용 머리 머티리얼로 그립니다. 이식한 부분의 텍스처는 얼굴·눈·입·홍조 영역을 피해 머리 텍스처의 빈 곳에 들어가야 하며, 아틀라스는 만들지 않고 얼굴도 함께 불러와야 합니다. Body와 머리 메시는 같은 순서와 같은 외곽선으로 그려집니다.",
-      "頭の下のメッシュ（Hairなど）：ゲームは頭の下のすべてのメッシュを共通の頭マテリアルで描画します。パーツのテクスチャは顔・目・口・チークの領域を避けて頭テクスチャの空きに収める必要があり、アトラスは作らず、顔も一緒に読み込む必要があります。Bodyと頭のメッシュは同じ順序・同じアウトラインで描画されます。"]
+    "Body and other meshes outside the head use their own textures and support an atlas. Vertices weighted to bones in the head group are fixed to the Head bone and move with it. To keep the accessory’s SwingBone motion, choose Hair or another head mesh.": [
+      "Body 등 머리 그룹 밖의 메시는 자체 텍스처를 사용하고 아틀라스도 지원합니다. 머리 그룹 아래 본의 영향을 받던 정점은 Head 본에 고정되어 머리와 함께 움직입니다. 액세서리의 SwingBone 움직임을 유지하려면 Hair 등 머리 그룹 안의 메시를 선택하세요.",
+      "Bodyなど頭部グループの外にあるメッシュは、それぞれのテクスチャを使い、アトラスも利用できます。頭部グループ内のボーンにウェイトが付いた頂点はHeadボーンに固定され、頭に追従します。アクセサリーのSwingBoneの動きを維持するには、Hairなど頭部グループ内のメッシュを選んでください。"],
+    "Head meshes such as Hair preserve the accessory’s SwingBone motion and use the shared head material. Load the face with the costume. The part’s texture needs free space outside the face, eyes, mouth and blush.": [
+      "Hair 등 머리 그룹 안의 메시는 액세서리의 SwingBone 움직임을 유지하고 공용 머리 머티리얼을 사용합니다. 의상과 얼굴을 함께 불러오세요. 이식할 텍스처는 얼굴·눈·입·홍조 영역을 피해서 빈 공간에 들어가야 합니다.",
+      "Hairなど頭部グループ内のメッシュは、アクセサリーのSwingBoneの動きを維持し、共通の頭部マテリアルを使います。衣装と顔を一緒に読み込んでください。移植するテクスチャは顔・目・口・チークを避けて、空いている領域に収める必要があります。"]
   });
   TEXT[REASONS[0]] = ["머리 메시에는 새 텍스처 아틀라스를 사용할 수 없습니다. 게임은 머리 아래의 모든 메시를 원래 머리 머티리얼로 그리므로 아틀라스는 표시되지 않고 홍조 위치도 틀어집니다. 이식받을 메시로 Body를 고르거나, 원래 UV 위치 또는 빈 UV 영역을 사용하세요.",
     "頭のメッシュには新しいテクスチャアトラスを使えません。ゲームは頭の下のすべてのメッシュを元の頭マテリアルで描画するため、アトラスは表示されず、チークの位置もずれます。移植先のメッシュにBodyを選ぶか、元のUV位置または空きUV領域を使ってください。"];
@@ -320,8 +320,8 @@
     function targetHint(entry) {
       if (!entry.targetHint) return;
       var body = receivingMeshKind(entry.targetMesh.value, entry.targetMesh.selectedOptions && entry.targetMesh.selectedOptions[0]) === "body";
-      var key = body ? "Body and other meshes outside the head: the part keeps following its own bones, so a head accessory stays on the head. Its texture goes into that mesh's own texture, where an atlas is allowed, and the blush is not affected. Body and head meshes draw in the same order with the same outline."
-        : "Meshes under the head (such as Hair): the game draws every head mesh with the shared head material. The part's texture must fit in free head-texture space outside the face, eyes, mouth and blush; no atlas is made, and the face must be loaded. Body and head meshes draw in the same order with the same outline.";
+      var key = body ? "Body and other meshes outside the head use their own textures and support an atlas. Vertices weighted to bones in the head group are fixed to the Head bone and move with it. To keep the accessory’s SwingBone motion, choose Hair or another head mesh."
+        : "Head meshes such as Hair preserve the accessory’s SwingBone motion and use the shared head material. Load the face with the costume. The part’s texture needs free space outside the face, eyes, mouth and blush.";
       entry.targetHint.dataset.transplantLabel = key; entry.targetHint.dataset.targetKind = body ? "body" : "head";
       if (entry.targetHint.textContent !== t(key)) entry.targetHint.textContent = t(key);
     }
