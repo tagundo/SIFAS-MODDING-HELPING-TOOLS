@@ -502,6 +502,58 @@ class ViewerTransplantTests(unittest.TestCase):
         self.assertEqual(indices['BreastSize'], 0)
         self.assertEqual(indices['Move'], 19)
 
+    def test_rigid_accessory_has_exact_preview_and_selectable_source_faces(self):
+        from test_graft_rigid import rigid_fixture
+
+        raw = rigid_fixture().file.save(packer="original")
+        self.donor.write_bytes(raw)
+        cache = self.root / ".viewer-cache"
+        default = viewer_transplants.inspect_donor(str(self.donor), cache_root=cache)
+        self.assertFalse(default["geometry"].get("rigid", False))
+        rows = {row["label"]: row for row in default["renderers"]}
+        accessory = rows["Neutral ornament"]
+        self.assertTrue(accessory["rigid"])
+        self.assertNotIn("reason", accessory)
+        lower = viewer_transplants.inspect_donor(str(self.donor), cache_root=cache, operation="lower")
+        self.assertFalse(any(row.get("rigid") for row in lower["renderers"]))
+
+        selected = viewer_transplants.inspect_donor(str(self.donor), cache_root=cache, renderer=accessory["value"])
+        geometry = selected["geometry"]
+        self.assertTrue(geometry["rigid"])
+        self.assertEqual(geometry["anchor"], "Head")
+        self.assertEqual(geometry["triangles"], [[0, 1, 2]])
+        self.assertEqual(selected["parts"], [])
+        preview = model_viewer.prepare([str(self.donor)], rigged=True, face_context={"enabled": False, "allow_download": False})
+        glb = model_viewer.get_model(preview["id"])
+        length, = struct.unpack_from("<I", glb, 12)
+        document = json.loads(glb[20:20 + length])
+        primitives = [item["extras"]["viewerMesh"] for mesh in document["meshes"] for item in mesh["primitives"]
+                      if item.get("extras", {}).get("viewerMesh", {}).get("renderer") == geometry["renderer"]]
+        self.assertEqual([(mesh["mesh"]["source"], mesh["mesh"]["id"], mesh["firstFace"], mesh["faceCount"])
+                          for mesh in primitives], [(0, geometry["mesh"], 0, 1)])
+
+        request = self.request(operation="part", partSelectionMode="triangles", triangleIndices=[0],
+                               donorSha256=selected["sha256"], donorSelectionFingerprint=selected["selectionFingerprint"],
+                               donorRenderer=geometry["renderer"], donorMesh=geometry["mesh"])
+        verified = viewer_transplants.validate_request(request)
+        self.assertEqual((verified["donorRenderer"], verified["triangleIndices"], verified["partBones"]),
+                         (geometry["renderer"], [0], []))
+        with self.assertRaisesRegex(ValueError, "outside the original donor mesh"):
+            viewer_transplants.validate_request({**request, "triangleIndices": [1]})
+        with self.assertRaisesRegex(ValueError, "variant or mesh changed"):
+            viewer_transplants.validate_request({**request, "donorSelectionFingerprint": "0" * 64})
+        with self.assertRaisesRegex(ValueError, "Select donor faces for a rigid accessory"):
+            viewer_transplants.validate_request({**request, "partSelectionMode": "bones", "partRoot": "Head",
+                                                 "triangleIndices": []})
+        self.assertEqual(self.donor.read_bytes(), raw)
+
+        self.donor.write_bytes(rigid_fixture(attached=False).file.save(packer="original"))
+        unsupported = viewer_transplants.inspect_donor(str(self.donor), cache_root=cache)
+        loose = next(row for row in unsupported["renderers"] if row["value"] == accessory["value"])
+        self.assertIn("bone hierarchy", loose["reason"])
+        with self.assertRaisesRegex(ValueError, "bone hierarchy"):
+            viewer_transplants.inspect_donor(str(self.donor), cache_root=cache, renderer=loose["value"])
+
     def test_multiple_roots_copy_the_union_with_real_children_once(self):
         import costume_part_transplant as part
         request = self.selected_request()

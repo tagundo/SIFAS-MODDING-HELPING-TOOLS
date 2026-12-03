@@ -1280,9 +1280,11 @@ class Handler(BaseHTTPRequestHandler):
         from webtools.core import viewer_transplants
         try:
             if operation == "inspect":
-                params = self._viewer_feature_request({"donor", "variant"}, token=False, optional_fields={"renderer"})
+                params = self._viewer_feature_request({"donor", "variant"}, token=False, optional_fields={"renderer", "operation"})
                 arguments = {"cache_root": self._viewer_feature_output(".viewer-cache")}
-                if "renderer" in params: arguments["renderer"] = params["renderer"]
+                for key in ("renderer", "operation"):
+                    if key in params:
+                        arguments[key] = params[key]
                 return self._send_json(viewer_transplants.inspect_donor(params["donor"], params["variant"], **arguments))
             params = self._viewer_feature_request({"token", "state", "donor", "variant", "operation", "partRoot", "cutLow", "cutHigh", "region"},
                 optional_fields=viewer_transplants.OPTIONAL_FIELDS, max_bytes=32 * 1024 * 1024)

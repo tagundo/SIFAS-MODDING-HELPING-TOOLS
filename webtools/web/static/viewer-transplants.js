@@ -75,6 +75,14 @@
     "Part selection": ["이식 부위 선택", "移植パーツの選択"],
     "Bones": ["본으로 선택", "ボーンで選択"],
     "Model / texture faces": ["모델·텍스처에서 면 선택", "モデル・テクスチャの面を選択"],
+    "Select entire accessory": ["액세서리 전체 선택", "アクセサリー全体を選択"],
+    "The accessory's original faces could not be matched to the donor preview. Choose another donor mesh.": ["액세서리의 원본 면을 도너 미리보기와 대조하지 못했습니다. 다른 도너 메시를 선택하세요.", "アクセサリーの元の面をドナーのプレビューと照合できませんでした。別のドナーメッシュを選択してください。"],
+    "The rigid donor is outside the costume's skinned bone hierarchy.": ["이 메시는 이식에 필요한 의상 본에 연결되어 있지 않습니다.", "このメッシュは移植に必要な衣装のボーンに接続されていません。"],
+    "The game's facial expression geometry cannot be a rigid graft.": ["표정에 쓰이는 메시는 이식할 수 없습니다.", "表情に使うメッシュは移植できません。"],
+    "The rigid donor MeshFilter has no local mesh.": ["이 번들에서 MeshFilter가 참조하는 메시를 찾을 수 없습니다.", "このバンドル内で MeshFilter が参照するメッシュが見つかりません。"],
+    "The rigid donor mesh contains unsupported skin data.": ["이 메시에 지원되지 않는 스킨 데이터가 있습니다.", "このメッシュには未対応のスキンデータが含まれています。"],
+    "The rigid donor has invalid positions or UV coordinates.": ["정점 위치나 UV 좌표가 올바르지 않습니다.", "頂点の位置または UV 座標が不正です。"],
+    "The rigid donor needs one local material for each submesh.": ["서브메시마다 이 번들에 소재가 하나씩 필요합니다.", "サブメッシュごとに、このバンドル内のマテリアルが1つ必要です。"],
     "Add a bone": ["본 추가", "ボーンを追加"],
     "Include child bones": ["하위 본 함께 선택", "子ボーンも選択"],
     "Find a donor bone": ["도너 본 검색", "ドナーボーンを検索"],
@@ -357,6 +365,7 @@
     }
     function updatePartUI(entry) {
       if (entry.operation !== "part") return;
+      if (entry.rigid) entry.selectionMode.value = "triangles";
       var faces = entry.selectionMode.value === "triangles";
       if (entry.placeSelectionHistory) entry.placeSelectionHistory(faces);
       entry.boneControls.hidden = faces; entry.faceControls.hidden = !faces; entry.texturePanel.hidden = !faces || entry.inspecting;
@@ -367,7 +376,8 @@
         var selected = entry.selectedBones.has(row.part.value), descendants = row.part.bones || [row.part.value], covered = descendants.filter(function (name) { return entry.selectedBones.has(name); }).length;
         row.input.checked = selected; row.input.indeterminate = covered > 0 && covered < descendants.length;
       });
-      entry.selectionStatus.textContent = t("Selected bones") + ": " + entry.selectedBones.size + " · " + t("Selected faces") + ": " + entry.selectedTriangles;
+      var faceCount = t("Selected faces") + ": " + entry.selectedTriangles;
+      entry.selectionStatus.textContent = entry.rigid ? faceCount : t("Selected bones") + ": " + entry.selectedBones.size + " · " + faceCount;
       entry.selectionUndo.disabled = !entry.selectionHistory.length || busy; entry.selectionRedo.disabled = !entry.selectionFuture.length || busy;
       if (entry.preview) entry.preview.selectionModeChanged();
     }
@@ -375,6 +385,14 @@
       entry.partOptions = inspected.parts || []; entry.donorSha256 = inspected.sha256; entry.donorSelectionFingerprint = inspected.selectionFingerprint;
       if (entry.operation !== "part") return;
       entry.selectedBones = new Set(); entry.selectedFaces = new Set(); entry.selectionHistory = []; entry.selectionFuture = []; entry.selectionRevision++;
+      var rigid = inspected.geometry.rigid === true;
+      if (rigid && !entry.rigid) entry.skinnedSelectionMode = entry.selectionMode.value;
+      if (!rigid && entry.rigid) entry.selectionMode.value = entry.skinnedSelectionMode || "bones";
+      entry.rigid = rigid; entry.rigidPreviewReady = !rigid;
+      entry.selectionMode.options[0].disabled = rigid;
+      if (rigid) entry.selectedFaces = new Set(inspected.geometry.triangles.keys());
+      entry.fromBones.dataset.transplantLabel = rigid ? "Select entire accessory" : "Start from selected bones";
+      entry.fromBones.textContent = t(entry.fromBones.dataset.transplantLabel);
       entry.parts.replaceChildren(element("option", { value: "", text: "Add a bone" }));
       entry.boneTree.replaceChildren(); entry.boneRows = [];
       entry.partOptions.forEach(function (part) {
@@ -387,6 +405,20 @@
         entry.boneRows.push({ part: part, input: checkbox, row: row });
       });
       entry.boneSearch.value = ""; updatePartUI(entry);
+    }
+    function donorMeshOptions(entry, value) {
+      entry.donorMesh.replaceChildren();
+      (entry.donorRenderers || []).forEach(function (mesh) {
+        var option = element("option", { value: mesh.value });
+        option.textContent = mesh.reason ? mesh.label + " · " + t(mesh.reason) : mesh.label;
+        option.disabled = !!mesh.reason;
+        entry.donorMesh.appendChild(option);
+      });
+      entry.donorMesh.value = value;
+    }
+    function donorPreviewStatus(entry) {
+      var missing = entry.rigid && !entry.rigidPreviewReady;
+      status(entry, missing ? "The accessory's original faces could not be matched to the donor preview. Choose another donor mesh." : "", missing);
     }
     function refresh() {
       if (disposed) return;
@@ -411,14 +443,15 @@
         entry.targetMesh.disabled = locked || entry.inspecting || !ready;
         if (entry.uvPlacement) entry.uvPlacement.disabled = locked || entry.inspecting || !entry.donor;
         if (entry.operation === "part") {
-          var selectionLocked = locked || entry.inspecting || !entry.donor;
+          var selectionLocked = locked || entry.inspecting || !entry.donor || entry.rigid && !entry.rigidPreviewReady;
           [entry.selectionMode, entry.parts, entry.includeChildren, entry.boneSearch, entry.sceneAction, entry.brushRadius, entry.fromBones, entry.textureMaterial, entry.textureZoom, entry.texturePan, entry.textureFit, entry.selectionClear].forEach(function (control) { control.disabled = selectionLocked; });
           (entry.boneRows || []).forEach(function (row) { row.input.disabled = selectionLocked; });
           entry.selectionUndo.disabled = selectionLocked || !entry.selectionHistory.length; entry.selectionRedo.disabled = selectionLocked || !entry.selectionFuture.length;
           if (entry.syncCanvasTools) entry.syncCanvasTools();
           if (entry.modelTools && entry.modelTools.hidden !== (entry.stage.hidden || !entry.donor)) entry.modelTools.hidden = entry.stage.hidden || !entry.donor;
         }
-        var disabled = !!(locked || !ready || !entry.donor || entry.inspecting || entry.operation === "part" && !entry.selectedTriangles);
+        var disabled = !!(locked || !ready || !entry.donor || entry.inspecting || entry.operation === "part" &&
+          (!entry.selectedTriangles || entry.rigid && !entry.rigidPreviewReady));
         if (entry.run.disabled !== disabled) entry.run.disabled = disabled;
         var cancelHidden = !entry.running || !!entry.opening;
         if (entry.cancel.hidden !== cancelHidden) entry.cancel.hidden = cancelHidden;
@@ -503,8 +536,9 @@
       var worldCache = {}, projected = null, projectedRect = "", visibility = {}, stageSize = "", lastMode = "", view = { zoom: 1, x: 0, y: 0 }, cursor = null, textureStroke = null, texturePointers = new Map(), sceneStroke = null, scenePointers = new Map();
       if (entry.operation === "part") { cursor = element("div", { id: "viewer-part-transplant-brush-cursor", className: "viewer-transplant-brush-cursor", hidden: "" }); document.body.appendChild(cursor); }
       function mapping(mesh) { return mesh.geometry.userData.viewerMesh || mesh.userData.viewerMesh || {}; }
-      function isBody(mesh) { var map = mapping(mesh), g = entry.geometry; return !!(g && map.mesh && map.mesh.source === 0 && String(map.mesh.id) === String(g.mesh) && String(map.renderer) === String(g.renderer)); }
-      function editable() { return entry.operation === "part" && !busy && !entry.inspecting && !!entry.donor && !!model; }
+      function isDonorMesh(mesh) { var map = mapping(mesh), g = entry.geometry; return !!(g && map.mesh && map.mesh.source === 0 && String(map.mesh.id) === String(g.mesh) && String(map.renderer) === String(g.renderer)); }
+      function editable() { return entry.operation === "part" && !busy && !entry.inspecting && !!entry.donor && !!model &&
+        (!entry.rigid || entry.rigidPreviewReady); }
       function world(mesh) { return worldCache[mesh.uuid] || (worldCache[mesh.uuid] = new Array(mesh.geometry.attributes.position.count)); }
       function vertex(mesh, index) { var cached = world(mesh); return cached[index] || (cached[index] = global.ViewerMeshRuntime.vertexWorld(mesh, index)); }
       function invalidateProjection() { projected = null; visibility = {}; }
@@ -581,7 +615,7 @@
       }
       function rebind() {
         bindings = []; refs = {}; graph = null; worldCache = {}; invalidateProjection();
-        meshes.filter(isBody).forEach(function (mesh) {
+        meshes.filter(isDonorMesh).forEach(function (mesh) {
           var map = mapping(mesh), geometry = mesh.geometry;
           if (map.vertexOrder !== "identity" || !geometry.index || geometry.index.count / 3 !== map.faceCount || geometry.attributes.position.count !== map.vertexCount) return;
           var material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material, texture = material && material.map;
@@ -589,6 +623,11 @@
           for (var index = 0; index < map.faceCount; index++) refs[map.firstFace + index] = { binding: binding, local: index };
         });
         if (entry.operation === "part") {
+          if (entry.rigid) {
+            var triangles = entry.geometry.triangles;
+            entry.rigidPreviewReady = bindings.reduce(function (count, binding) { return count + binding.map.faceCount; }, 0) === triangles.length &&
+              triangles.every(function (_, index) { return !!refs[index]; });
+          }
           entry.textureMaterial.replaceChildren();
           bindings.forEach(function (binding) { var material = Array.isArray(binding.mesh.material) ? binding.mesh.material[0] : binding.mesh.material; var option = element("option", { value: binding.mesh.uuid }); option.textContent = (material && material.name || t("Material / submesh")) + " · " + (binding.map.submesh + 1); entry.textureMaterial.appendChild(option); });
           view = { zoom: 1, x: 0, y: 0 }; updatePartUI(entry);
@@ -599,7 +638,7 @@
         var hit = null; meshes.forEach(function (mesh) { if (!mesh.geometry || !mesh.geometry.attributes.position) return; var next = global.ViewerMeshRuntime.raycastMesh(ray, mesh, { vertices: world(mesh) }); if (next && (!hit || next.distance < hit.distance)) hit = next; }); return hit;
       }
       function rayAt(x, y) { var rect = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2((x - rect.left) / rect.width * 2 - 1, -(y - rect.top) / rect.height * 2 + 1), camera); return ray; }
-      function sourceHit(x, y) { var hit = nearestRay(rayAt(x, y).ray); return hit && isBody(hit.object) ? hit : null; }
+      function sourceHit(x, y) { var hit = nearestRay(rayAt(x, y).ray); return hit && isDonorMesh(hit.object) ? hit : null; }
       function connect(seeds, binding, erase) {
         if (!global.ViewerMeshTools || !entry.geometry) return;
         if (!graph) graph = global.ViewerMeshTools.buildFaceConnectivity(entry.geometry, false);
@@ -753,12 +792,11 @@
       entry.inspecting = true; entry.stage.hidden = true; if (entry.operation === "part") entry.texturePanel.hidden = true; status(entry, "Preparing donor…"); refresh();
       var stage = "Donor inspection";
       try {
-        var inspected = await json("/api/viewer/transplant/inspect", { donor: entry.donor, variant: entry.variant }, controller.signal, entry, stage);
+        var inspected = await json("/api/viewer/transplant/inspect", { donor: entry.donor, variant: entry.variant, operation: entry.operation }, controller.signal, entry, stage);
         if (token !== entry.generation || disposed) return;
         entry.geometry = inspected.geometry; fillPartChoices(entry, inspected);
-        entry.donorMesh.replaceChildren();
-        (inspected.renderers || []).forEach(function (mesh) { entry.donorMesh.appendChild(element("option", { value: mesh.value, text: mesh.label })); });
-        entry.donorMesh.value = inspected.geometry.renderer;
+        entry.donorRenderers = inspected.renderers;
+        donorMeshOptions(entry, inspected.geometry.renderer);
         var payload = { paths: [entry.donor], rigged: true, auto_face: true, preview_only: true };
         if (entry.variant === "unmasked") payload.archive_variants = { 0: entry.variant };
         stage = "Donor preview preparation";
@@ -780,7 +818,7 @@
           });
         });
         stage = "Donor preview display";
-        preview(entry).set(gltf.scene); entry.stage.hidden = false; status(entry, "");
+        preview(entry).set(gltf.scene); entry.stage.hidden = false; donorPreviewStatus(entry);
       } catch (error) {
         if (token === entry.generation && error.name !== "AbortError") { status(entry, diagnostic(error, entry, stage).message, true); entry.donor = ""; }
       } finally { if (token === entry.generation) { entry.inspecting = false; entry.request = null; if (entry.operation === "part") updatePartUI(entry); refresh(); } }
@@ -904,6 +942,7 @@
       move(entry.sceneAction, inspector); move(entry.fromBones, inspector);
       var quick = [], zoomButtons = [];
       function choose(mode, scene) {
+        if (mode === 'bones' && entry.rigid) return;
         var next = scene && mode === 'bones' ? 'bones' : 'triangles';
         if (entry.selectionMode.value !== next) { entry.selectionMode.value = next; entry.selectionMode.dispatchEvent(new Event('change', { bubbles: true })); }
         if (mode !== 'bones' && mode !== 'pan') entry.sceneAction.value = mode;
@@ -947,7 +986,9 @@
         entry.placeSelectionHistory(entry.selectionMode.value === 'triangles');
         var locked = entry.sceneAction.disabled, sceneMode = entry.selectionMode.value === 'bones' ? 'bones' : entry.sceneAction.value;
         quick.forEach(function (item) { var selected = item.scene ? sceneMode : entry.texturePan.checked ? 'pan' : sceneMode;
-          var value = String(item.mode === selected); if (item.button.getAttribute('aria-pressed') !== value) item.button.setAttribute('aria-pressed', value); if (item.button.disabled !== locked) item.button.disabled = locked;
+          var value = String(item.mode === selected), disabled = locked || (item.mode === 'bones' && entry.rigid);
+          if (item.button.getAttribute('aria-pressed') !== value) item.button.setAttribute('aria-pressed', value);
+          item.button.disabled = !!disabled;
         });
         zoomButtons.forEach(function (button) { if (button.disabled !== entry.textureZoom.disabled) button.disabled = entry.textureZoom.disabled; });
       };
@@ -1013,7 +1054,12 @@
         entry.selectionClear.addEventListener("click", function () { mutateSelection(entry, function () { entry.selectedBones.clear(); entry.selectedFaces.clear(); }); });
         entry.selectionUndo.addEventListener("click", function () { restoreSelection(entry, false); }); entry.selectionRedo.addEventListener("click", function () { restoreSelection(entry, true); });
         entry.sceneAction.addEventListener("change", function () { if (entry.preview) entry.preview.selectionModeChanged(); });
-        entry.fromBones.addEventListener("click", function () { mutateSelection(entry, function () { entry.selectedFaces = boneFaces(entry); entry.selectionMode.value = "triangles"; }); });
+        entry.fromBones.addEventListener("click", function () {
+          mutateSelection(entry, function () {
+            entry.selectedFaces = entry.rigid ? new Set(entry.geometry.triangles.keys()) : boneFaces(entry);
+            entry.selectionMode.value = "triangles";
+          });
+        });
       } else { var partLabel = label("Part root bone", entry.parts); partLabel.hidden = true; entry.panel.appendChild(partLabel); }
       entry.matchSkin = element("input", { type: "checkbox" });
       entry.skinOnly = element("input", { type: "checkbox", checked: "" }); entry.skinOnly.disabled = true;
@@ -1094,9 +1140,18 @@
         entry.inspecting = true; refresh();
         try {
           var donor = entry.donor, mesh = entry.donorMesh.value;
-          var result = await json("/api/viewer/transplant/inspect", { donor: donor, variant: entry.variant, renderer: mesh }, controller.signal, entry, "Donor inspection");
-          if (!disposed && generation === entry.generation && donor === entry.donor && mesh === entry.donorMesh.value) { entry.geometry = result.geometry; fillPartChoices(entry, result); if (entry.preview) entry.preview.rebind(); }
-        } catch (error) { if (!disposed && generation === entry.generation && error.name !== "AbortError") status(entry, diagnostic(error, entry, "Donor inspection").message, true); }
+          var result = await json("/api/viewer/transplant/inspect", { donor: donor, variant: entry.variant, renderer: mesh, operation: entry.operation }, controller.signal, entry, "Donor inspection");
+          if (!disposed && generation === entry.generation && donor === entry.donor && mesh === entry.donorMesh.value) {
+            entry.geometry = result.geometry; fillPartChoices(entry, result);
+            if (entry.preview) entry.preview.rebind();
+            donorPreviewStatus(entry);
+          }
+        } catch (error) {
+          if (!disposed && generation === entry.generation && error.name !== "AbortError") {
+            entry.donorMesh.value = entry.geometry.renderer;
+            status(entry, diagnostic(error, entry, "Donor inspection").message, true);
+          }
+        }
         finally { if (!disposed && generation === entry.generation) { if (entry.request === controller) entry.request = null; entry.inspecting = false; refresh(); } }
       });
       entry.result.addEventListener("click", function () { openResult(entry).catch(function (error) { status(entry, error.message, true); }); });
@@ -1119,7 +1174,7 @@
       refresh: refresh,
       getEditHistory: function () { return undoHistory.map(function (entry) { return entry.title; }); },
       updateLanguage: function () {
-        entries.forEach(function (entry) { entry.panel.querySelectorAll("[data-transplant-label]").forEach(function (node) { node.textContent = t(node.dataset.transplantLabel); }); if (entry.donor && entry.file) entry.file.value = donorLabel(entry.donor); if (entry.uvColor) entry.uvColor.updateLanguage(); if (entry.operation === "part") updatePartUI(entry); status(entry, entry.statusKey || ""); }); refresh();
+        entries.forEach(function (entry) { entry.panel.querySelectorAll("[data-transplant-label]").forEach(function (node) { node.textContent = t(node.dataset.transplantLabel); }); if (entry.donor && entry.file) entry.file.value = donorLabel(entry.donor); if (entry.donorRenderers) donorMeshOptions(entry, entry.donorMesh.value); if (entry.uvColor) entry.uvColor.updateLanguage(); if (entry.operation === "part") updatePartUI(entry); status(entry, entry.statusKey || ""); }); refresh();
       },
       getState: function () { return { busy: busy, jobId: jobId, undoCount: undoHistory.length, redoCount: redoHistory.length, historyLimit: MAX_HISTORY, donors: entries.map(function (entry) { var manifest = selectedBoneManifest(entry.partOptions, entry.selectedBones), result = { operation: entry.operation, donor: entry.donor, part: entry.parts.value, cutLow: Number(entry.low.value), cutHigh: Number(entry.high.value), matchSkin: entry.matchSkin.checked, skinOnly: entry.skinOnly.checked, selectionScope: entry.scope.value, excludeAccessories: entry.exclude.checked, selectedTriangles: entry.selectedTriangles || 0 };
         if (entry.uvPlacement) result.uvPlacement = entry.uvPlacement.value;

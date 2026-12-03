@@ -37,7 +37,14 @@ def _geometry(model, renderer=None, *, environment=None):
     import UnityPy
     import numpy as np
     import lower_body_swap as lower
-    body = lower.BodyMesh(environment if environment is not None else UnityPy.load(model), model, renderer)
+    environment = environment if environment is not None else UnityPy.load(model)
+    if renderer is not None and any(obj.path_id == int(renderer) and obj.type.name == "MeshRenderer"
+                                    for obj in environment.objects):
+        import costume_part_transplant as cpt
+        rigid = cpt.rigid_donor_geometry(environment, renderer)
+        return {"renderer": str(rigid["renderer"].path_id), "mesh": str(rigid["mesh"].path_id),
+                "rigid": True, "anchor": rigid["anchor"], "triangles": rigid["triangles"].tolist()}
+    body = lower.BodyMesh(environment, model, renderer)
     if body.n > 100000 or len(body.tris()) > 200000:
         raise ValueError("The donor mesh exceeds the transplant preview limits.")
     _, positions = lower.band_selection(body, -10, 10, "central", False, "mesh")
@@ -129,10 +136,38 @@ def _selection_fingerprint(model, donor_sha256, variant, geometry):
     return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
 
 
-def inspect_donor(path, variant="primary", *, cache_root, renderer=None):
-    """Return verified part-root choices; inspection never writes to a model."""
+def _donor_renderers(environment, *, allow_rigid):
+    import costume_part_transplant as cpt
+    renderers = []
+    for obj in environment.objects:
+        kind = obj.type.name
+        if kind == "SkinnedMeshRenderer":
+            tree = obj.read_typetree()
+            if not tree.get("m_Bones"):
+                continue
+            pointer = tree.get("m_Mesh", {})
+            mesh = obj.assets_file.objects.get(pointer.get("m_PathID")) if pointer.get("m_FileID", 0) == 0 else None
+            if mesh is not None and mesh.type.name == "Mesh":
+                renderers.append({"value": str(obj.path_id), "label": mesh.read_typetree().get("m_Name", "Mesh")})
+        elif allow_rigid and kind == "MeshRenderer":
+            row = {"value": str(obj.path_id), "rigid": True}
+            try:
+                row["label"] = cpt.rigid_donor_geometry(environment, obj)["name"]
+            except ValueError as error:
+                pointer = obj.read_typetree().get("m_GameObject", {})
+                owner = obj.assets_file.objects.get(pointer.get("m_PathID")) if pointer.get("m_FileID", 0) == 0 else None
+                row["label"] = owner.read_typetree().get("m_Name", "Mesh") if owner is not None and owner.type.name == "GameObject" else "Mesh"
+                row["reason"] = str(error)
+            renderers.append(row)
+    return renderers
+
+
+def inspect_donor(path, variant="primary", *, cache_root, renderer=None, operation="part"):
+    """Return verified donor meshes and part choices without editing the model."""
     if variant not in ("primary", "unmasked"):
         raise ValueError("Choose a valid donor costume variant.")
+    if operation not in OPERATIONS:
+        raise ValueError("Choose a costume transplant operation.")
     donor, raw = _read_donor(path)
     root = model_edits._safe_root(cache_root)
     with tempfile.TemporaryDirectory(prefix="transplant-inspect-", dir=root) as directory:
@@ -144,18 +179,15 @@ def inspect_donor(path, variant="primary", *, cache_root, renderer=None):
             model = _donor_model(expanded, environments=environments)
             import costume_part_transplant as cpt
             env = environments[model]
-            renderers = []
-            for obj in env.objects:
-                if obj.type.name != "SkinnedMeshRenderer": continue
-                tree = obj.read_typetree()
-                if not tree.get("m_Bones", []): continue
-                mesh = obj.assets_file.objects.get(tree.get("m_Mesh", {}).get("m_PathID"))
-                if mesh is not None:
-                    renderers.append({"value": str(obj.path_id), "label": mesh.read_typetree().get("m_Name", "Mesh")})
-            if renderer is not None and renderer not in {row["value"] for row in renderers}:
-                raise ValueError("Choose a valid skinned donor mesh.")
+            renderers = _donor_renderers(env, allow_rigid=operation == "part")
+            if renderer is not None:
+                options = [row for row in renderers if row["value"] == renderer]
+                if len(options) != 1:
+                    raise ValueError("Choose a valid donor mesh.")
+                if options[0].get("reason"):
+                    raise ValueError(options[0]["reason"])
             geometry = _geometry(model, renderer, environment=env)
-            parts = cpt.part_hierarchy(model, renderer=geometry["renderer"], environment=env)
+            parts = [] if geometry.get("rigid") else cpt.part_hierarchy(model, renderer=geometry["renderer"], environment=env)
             digest = hashlib.sha256(raw).hexdigest()
             return {"name": donor.name, "parts": parts, "platform": _platform(model, environment=env), "geometry": geometry,
                     "renderers": renderers,
@@ -185,6 +217,8 @@ def _part_selection(model, params):
         if any(index >= len(geometry["triangles"]) for index in params["triangleIndices"]):
             raise ValueError("A selected triangle is outside the original donor mesh.")
         return {**selected, "partBones": [], "triangleIndices": params["triangleIndices"]}
+    if geometry.get("rigid"):
+        raise ValueError("Select donor faces for a rigid accessory.")
     choices = cpt.part_hierarchy(model, renderer=geometry["renderer"], environment=environment)
     available = {item["value"]: item for item in choices}
     roots = params["partRoots"] or [params["partRoot"]]
