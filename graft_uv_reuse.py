@@ -659,8 +659,6 @@ def _prepare_relocated_uv(sources, mesh_tree, original_group_count, *, image_dec
                     output_bytes += chain_size
             if any((key[3] > 1) != (row[0][3] > 1) for key in row):
                 return decline(slot + " mipmapping policies differ")
-            if any(key[3] > row[0][3] for key in row):
-                return decline(slot + " donor authored mip chain is longer than the unchanged receiver texture can hold")
         # Include the integral search table and copied destination arrays in the
         # working budget before decoding any original texture.
         working = output_bytes * 2 + decoded_bytes + (target_width + 1) * (target_height + 1) * 4

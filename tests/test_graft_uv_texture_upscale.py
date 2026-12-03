@@ -492,6 +492,55 @@ class ExplicitUVPlacementPixelTests(unittest.TestCase):
 
 
 class ExplicitUVPlacementUnitySaveTests(unittest.TestCase):
+    def test_mixed_mip_policies_relocate_and_keep_receiver_map_settings(self):
+        main_receiver, main_donor = (10, 20, 30, 255), (180, 150, 120, 255)
+        rim_receiver, rim_donor = (7, 27, 47, 255), (190, 13, 83, 255)
+        target, renderer, mesh_object, material = native_fixture(64, 16, main_receiver, rim_receiver)
+        donor, _, _, donor_material = native_fixture(64, 16, main_donor, rim_donor)
+
+        def add_mips(environment, owner, slot, color):
+            pointer = dict(owner.read_typetree()['m_SavedProperties']['m_TexEnvs'])[slot]['m_Texture']
+            obj = next(obj for obj in environment.objects if obj.path_id == pointer['m_PathID'])
+            tree = obj.read_typetree()
+            side = tree['m_Width']
+            count = side.bit_length()
+            payload = b''.join(bytes(color) * (side >> level) ** 2 for level in range(count))
+            tree.update(m_MipCount=count, m_CompleteImageSize=len(payload), **{'image data': payload})
+            if 'm_MipMap' in tree:
+                tree['m_MipMap'] = True
+            obj.save_typetree(tree)
+
+        add_mips(target, material, '_MainTex', main_receiver)
+        add_mips(donor, donor_material, '_RimlightTex', rim_donor)
+        target = UnityPy.load(target.file.save(packer='original'))
+        donor = UnityPy.load(donor.file.save(packer='original'))
+        target_objects = {obj.path_id: obj for obj in target.objects}
+        renderer, mesh_object, material = (target_objects[obj.path_id] for obj in (renderer, mesh_object, material))
+        donor_before = raw_objects(donor)
+        tree, uv = two_native_groups(mesh_object, receiver=RECEIVER, donor=RECEIVER)
+        stats = bake_renderer_for_game(target, renderer, mesh_object, mesh_tree=tree,
+            additional_sources=[(donor, donor_material.path_id)], uv_placement='move_to_empty')
+        self.assertEqual(stats['texture_mode'], 'relocate_empty_uv', stats['diagnostics'])
+        saved = UnityPy.load(target.file.save(packer='original'))
+        objects = {obj.path_id: obj for obj in saved.objects}
+        geometry = objects[mesh_object.path_id].read_typetree()
+        count, channels, strides, starts, _ = cpt.stream_layout(geometry)
+        moved = cpt.read_attr(np.frombuffer(geometry['m_VertexData']['m_DataSize'], np.uint8),
+                              cpt.ATTR_UV0, channels, strides, starts, count)
+        np.testing.assert_array_equal(moved[:3], uv[:3])
+        self.assertFalse(np.array_equal(moved[3:6], uv[3:6]))
+        slots = dict(objects[material.path_id].read_typetree()['m_SavedProperties']['m_TexEnvs'])
+        for slot, side, mip_count, background, inserted in (
+                ('_MainTex', 64, 7, main_receiver, main_donor),
+                ('_RimlightTex', 16, 1, rim_receiver, rim_donor)):
+            texture = objects[slots[slot]['m_Texture']['m_PathID']].read()
+            self.assertEqual((texture.m_Width, texture.m_Height, texture.m_MipCount), (side, side, mip_count))
+            with texture.image as pixels:
+                for triangle, expected in ((moved[:3], background), (moved[3:6], inserted)):
+                    u, v = triangle.mean(axis=0)
+                    self.assertEqual(pixels.getpixel((int(u * side), side - 1 - int(v * side))), expected)
+        self.assertEqual(raw_objects(donor), donor_before)
+
     def test_shrinking_the_donor_makes_an_oversized_island_fit(self):
         target = source('receiver', [image((32, 32), 'red')], rim=[image((16, 16), 'white')])
         donor = source('donor', [image((64, 64), 'blue')], rim=[image((32, 32), 'black')])

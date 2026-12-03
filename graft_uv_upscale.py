@@ -102,7 +102,9 @@ def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_by
 
     With ``preserve_main``, Main images stay native and auxiliary maps are
     enlarged only enough to share the same texel-density ratio to Main across
-    sources. This allows native Main pixels to move together with their maps.
+    sources. Each relocated map also uses the receiver's mipmapping policy:
+    missing donor mips are built from its base image, and unneeded levels are
+    omitted from the detached view.
     With ``fixed_receiver`` the receiver (source 0) keeps every map at its own
     size; only smaller donor maps are enlarged to match it, and a donor map
     that needs more texels raises ReceiverMapsLocked (nothing is downscaled).
@@ -160,14 +162,15 @@ def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_by
         for key in keys:
             if key[4:6] != keys[0][4:6] or key[5][1] > 1:
                 raise AtlasCompatibilityError(slot + " sampler/color-space settings are incompatible")
-            if (key[3] > 1) != (keys[0][3] > 1):
+            if not preserve_main and (key[3] > 1) != (keys[0][3] > 1):
                 raise AtlasCompatibilityError(slot + " mipmapping policies differ")
             if key[3] not in (1, max(key[:2]).bit_length()):
                 raise AtlasCompatibilityError(slot + " has an unsupported partial authored mip chain")
         for index, (obj, key, (width, height)) in enumerate(zip(objects, keys, sizes)):
             if width > 4096 or height > 4096 or width * height > max_pixels:
                 raise AtlasCompatibilityError(slot + " enlargement exceeds the configured pixel budget or dimension limit")
-            count = max(width, height).bit_length() if key[3] > 1 else 1
+            mipmapped = (keys[0] if preserve_main else key)[3] > 1
+            count = max(width, height).bit_length() if mipmapped else 1
             size_bytes = _chain_bytes(width, height, count)
             first_use = (id(obj), width, height) not in counted
             counted.add((id(obj), width, height))
@@ -177,11 +180,11 @@ def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_by
                 receiver_bytes += size_bytes
             old_width, old_height, _, old_count = key[:4]
             largest_original = max(largest_original, _chain_bytes(old_width, old_height, old_count))
-            if (old_width, old_height) == (width, height):
+            if (old_width, old_height, old_count) == (width, height, count):
                 continue
             shift = 0
-            if count > 1:
-                shift = count - old_count
+            if count > 1 and old_count > 1:
+                shift = max(width, height).bit_length() - max(old_width, old_height).bit_length()
                 expected = tuple(axis << shift if shift >= 0 else max(1, axis >> -shift)
                                  for axis in (old_width, old_height))
                 if (width, height) != expected:
@@ -206,7 +209,9 @@ def prepare_upscaled_sources(sources, *, image_decoder, max_pixels, max_total_by
             lowest -= 1
             view_ids[identity] = (lowest, _ResizedTexture(obj, size, count, shift, decoder))
             old = obj.read()
-            if size[0] < old.m_Width or size[1] < old.m_Height:
+            if size == (old.m_Width, old.m_Height):
+                messages.append(f"{source.name}: matched {slot} to the receiver's mipmapping policy at its original resolution.")
+            elif size[0] < old.m_Width or size[1] < old.m_Height:
                 use = "to match receiving texels" if fit_receiver else "before UV relocation"
                 messages.append(f"{source.name}: reduced {slot} from {old.m_Width}x{old.m_Height} to {size[0]}x{size[1]} {use}.")
             else:
