@@ -3,6 +3,16 @@
   'use strict';
   var DEFAULT_BRUSH_RADIUS = 15;
   var WORDS = {
+    'Rotate vertices': ['정점 회전', '頂点を回転'],
+    'Rotate selected vertices': ['선택한 정점 회전', '選択した頂点を回転'],
+    'Transform selected vertices': ['선택한 정점 변형', '選択した頂点を変形'],
+    'Apply rotation': ['회전 적용', '回転を適用'],
+    'Rotation axis': ['회전축', '回転軸'],
+    'Angle (°)': ['각도 (°)', '角度（°）'],
+    'Rotation uses a mesh-local axis through the center of the selected vertices’ bounds.': ['메시의 로컬 축을 기준으로 선택한 정점 영역의 중심에서 회전합니다.', '選択した頂点の外接範囲の中心を通るメッシュのローカル軸で回転します。'],
+    'This mesh does not support vertex rotation.': ['이 메시는 정점 회전을 지원하지 않습니다.', 'このメッシュは頂点の回転に対応していません。'],
+    'The rotated positions exceed the mesh editing range.': ['회전한 정점 위치가 메시 편집 범위를 넘습니다.', '回転後の頂点位置がメッシュ編集の範囲を超えています。'],
+    'Rotated vertices': ['회전한 정점', '回転した頂点'],
     'Mesh deleter': ['메시 삭제 도구', 'メッシュ削除'], 'Mesh modify': ['메시 수정 도구', 'メッシュ編集'],
     'Load meshes': ['메시 목록 불러오기', 'メッシュ一覧を読み込む'], 'Mesh': ['메시', 'メッシュ'], 'Material / submesh': ['머티리얼 / 서브메시', 'マテリアル / サブメッシュ'],
     'Choose a mesh': ['메시 선택', 'メッシュを選択'], 'Brush radius': ['브러시 반경', 'ブラシ半径'],
@@ -77,6 +87,29 @@
   };
   function translated(key, external) { var text = external ? external(key) : key, lang = (document.documentElement.lang || 'en').slice(0, 2); return text !== key ? text : WORDS[key] && (lang === 'ko' || lang === 'ja') ? WORDS[key][lang === 'ko' ? 0 : 1] : key; }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function normalizedRotation(value) {
+    var length = Math.hypot.apply(null, value);
+    if (!Number.isFinite(length) || length < 1e-12) return null;
+    var scale = (value[3] < 0 ? -1 : 1) / length;
+    return value.map(function (part) { return part * scale; });
+  }
+  function composeRotation(turn, previous) {
+    if (!previous) return turn;
+    var x = turn[0], y = turn[1], z = turn[2], w = turn[3];
+    var a = previous[0], b = previous[1], c = previous[2], d = previous[3];
+    return normalizedRotation([w * a + x * d + y * c - z * b,
+      w * b - x * c + y * d + z * a, w * c + x * b - y * a + z * d, w * d - x * a - y * b - z * c]);
+  }
+  function selectionPivot(vertices, positionOf) {
+    var low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+    vertices.forEach(function (vertex) {
+      positionOf(vertex).forEach(function (value, axis) {
+        low[axis] = Math.min(low[axis], value); high[axis] = Math.max(high[axis], value);
+      });
+    });
+    return low.map(function (value, axis) { return (value + high[axis]) / 2; });
+  }
+  function samePoint(a, b) { return a.every(function (value, axis) { return Math.abs(value - b[axis]) <= 1e-12; }); }
   function normalize(values, locks, old) {
     var merged = {}, fixed = {}, slots = 4, fixedTotal = 0;
     (values || []).forEach(function (v) { if (v[1] > 0) merged[v[0]] = (merged[v[0]] || 0) + v[1]; });
@@ -348,7 +381,7 @@
     }
     function key(mesh) { return JSON.stringify({ source: mesh.source, file: mesh.file, id: mesh.id }); }
     function current(panel) { return cache[panel.mesh.value] || null; }
-    function snapshot() { var out = {}; Object.keys(cache).forEach(function (k) { var m = cache[k]; out[k] = { deleted: Array.from(m.deleted), marked: Array.from(m.marked || []), selected: Array.from(m.selected), positions: clone(m.positions), weights: clone(m.weights) }; }); return out; }
+    function snapshot() { var out = {}; Object.keys(cache).forEach(function (k) { var m = cache[k]; out[k] = { deleted: Array.from(m.deleted), marked: Array.from(m.marked || []), selected: Array.from(m.selected), positions: clone(m.positions), weights: clone(m.weights), rotations: clone(m.rotations) }; }); return out; }
     function remember(value) { value = typeof value === 'string' ? value : JSON.stringify(snapshot()); history.push(value); historyBytes += value.length; while (history.length > 24 || historyBytes > 8 * 1024 * 1024) historyBytes -= history.shift().length; future = []; }
     function geometryChanged(m) { m.geometryRevision = (m.geometryRevision || 0) + 1; }
     // Counts writes of current positions only (not weights, deleted faces or
@@ -399,7 +432,7 @@
       var vertices = Array.from(m.selected), together = samePosition(panel, m);
       return together ? vertices.concat(together.partners) : vertices;
     }
-    function restore(value) { var state = JSON.parse(value); Object.keys(cache).forEach(function (k) { var row = state[k] || { deleted: [], marked: [], selected: [], positions: {}, weights: {} }, m = cache[k]; if (!samePositions(m, m.positions, row.positions)) positionsChanged(m); m.deleted = new Set(row.deleted); m.marked = new Set(row.marked || []); m.selected = selectionSet(row.selected); m.positions = row.positions; m.weights = row.weights; m.weightRevision = (m.weightRevision || 0) + 1; geometryChanged(m); }); panels.forEach(function (p) { p.positionDraft = false; }); changed(); }
+    function restore(value) { var state = JSON.parse(value); Object.keys(cache).forEach(function (k) { var row = state[k] || { deleted: [], marked: [], selected: [], positions: {}, weights: {}, rotations: {} }, m = cache[k]; if (!samePositions(m, m.positions, row.positions)) positionsChanged(m); m.deleted = new Set(row.deleted); m.marked = new Set(row.marked || []); m.selected = selectionSet(row.selected); m.positions = row.positions; m.weights = row.weights; m.rotations = row.rotations; m.weightRevision = (m.weightRevision || 0) + 1; geometryChanged(m); }); panels.forEach(function (p) { p.positionDraft = false; }); changed(); }
     function undo() { if (busy || runtimeGesture || !interactive() || !history.length) return; future.push(JSON.stringify(snapshot())); var value = history.pop(); historyBytes -= value.length; restore(value); }
     function redo() { if (busy || runtimeGesture || !interactive() || !future.length) return; var value = JSON.stringify(snapshot()); history.push(value); historyBytes += value.length; restore(future.pop()); }
     function renderStatus(panel) {
@@ -410,7 +443,7 @@
       panel.statusKey = key; panel.statusCount = count; renderStatus(panel);
       panel.status.classList.toggle('mesh-error', !!error);
     }
-    function changed() { editRevision++; Object.keys(cache).forEach(function (id) { var m = cache[id]; m.positionCount = Object.keys(m.positions).length; m.weightCount = Object.keys(m.weights).length; }); redraw(); if (options.onChange) options.onChange(); }
+    function changed() { editRevision++; Object.keys(cache).forEach(function (id) { var m = cache[id]; m.positionCount = Object.keys(m.positions).length; m.weightCount = Object.keys(m.weights).length; m.rotationCount = Object.keys(m.rotations).length; }); redraw(); if (options.onChange) options.onChange(); }
     function fillMeshes() {
       panels.forEach(function (p) { var previous = p.mesh.value; p.mesh.textContent = ''; var empty = el('option', p.mesh); empty.textContent = t('Choose a mesh'); empty.value = ''; records.forEach(function (r) { var o = el('option', p.mesh); o.value = key(r.mesh); var source = options.sourceLabel && r.mesh && typeof r.mesh.source === 'number' ? options.sourceLabel(r.mesh.source) : ''; o.textContent = r.name + ' · ' + (source || r.sourceName) + ' (' + r.vertices + ')'; o.disabled = !r.available; o.title = [r.reason ? t(r.reason) : '', r.sourceName || ''].filter(Boolean).join('\n'); }); if (Array.from(p.mesh.options).some(function (o) { return o.value === previous; })) p.mesh.value = previous; });
     }
@@ -426,7 +459,7 @@
       finally { if (ticket === request) { busy = false; redraw(); if (options.onChange) options.onChange(); } }
     }
     function makeMesh(data) {
-        var m = { data: data, deleted: new Set(), marked: new Set(), selected: selectionSet(), positions: {}, weights: {}, adjacency: [], connectivity: {}, image: null, weightRevision: 0, geometryRevision: 0, positionRevision: 0, imageRevision: 0, grid: null, positionCount: 0, weightCount: 0, images: [] };
+        var m = { data: data, deleted: new Set(), marked: new Set(), selected: selectionSet(), positions: {}, weights: {}, rotations: {}, adjacency: [], connectivity: {}, image: null, weightRevision: 0, geometryRevision: 0, positionRevision: 0, imageRevision: 0, grid: null, positionCount: 0, weightCount: 0, rotationCount: 0, images: [] };
         if (data.uv) {
           var grid = {}, cells = 0; data.triangles.forEach(function (face, index) {
             if (cells > 500000) return; var points = face.map(function (v) { return data.uv[v]; });
@@ -465,16 +498,16 @@
       if (state.version !== 1 || !Array.isArray(state.meshes) || state.meshes.length > 128) fail();
       var seen = new Set();
       state.meshes.forEach(function (operation) {
-        keys(operation, ['mesh', 'deleteFaces', 'positions', 'weights'], ['mesh']);
+        keys(operation, ['mesh', 'deleteFaces', 'positions', 'weights', 'rotations'], ['mesh']);
         var mesh = operation.mesh; keys(mesh, ['source', 'file', 'id']);
         if (!Number.isInteger(mesh.source) || mesh.source < 0 || !Number.isInteger(mesh.file) || mesh.file < 0 ||
             typeof mesh.id !== 'string' || !/^-?[0-9]{1,20}$/.test(mesh.id) || seen.has(key(mesh))) fail();
         seen.add(key(mesh));
-        ['deleteFaces', 'positions', 'weights'].forEach(function (field) {
+        ['deleteFaces', 'positions', 'weights', 'rotations'].forEach(function (field) {
           if (operation[field] === undefined) operation[field] = [];
           if (!Array.isArray(operation[field]) || operation[field].length > (field === 'deleteFaces' ? 200000 : 60000)) fail();
         });
-        if (!operation.deleteFaces.length && !operation.positions.length && !operation.weights.length) fail();
+        if (!operation.deleteFaces.length && !operation.positions.length && !operation.weights.length && !operation.rotations.length) fail();
       });
       return state;
     }
@@ -484,10 +517,11 @@
       function number(value) { if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1000000) fail(); return value; }
       function row(value, names) { if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== names.length || names.some(function (name) { return !Object.prototype.hasOwnProperty.call(value, name); })) fail(); }
       if (!data || key(data.mesh || {}) !== key(operation.mesh) || !Array.isArray(data.positions) || !Array.isArray(data.triangles) || !Array.isArray(data.bones)) fail();
-      var deleted = new Set(), positions = {}, weights = {}, count = data.positions.length;
+      var deleted = new Set(), positions = {}, weights = {}, rotations = {}, count = data.positions.length;
       if (operation.deleteFaces.length > data.triangles.length) fail();
       operation.deleteFaces.forEach(function (face) { index(face, data.triangles.length); if (deleted.has(face)) fail(); deleted.add(face); });
-      if (operation.positions.length && !data.positionWritable || operation.weights.length && !data.skinWritable) fail();
+      if (operation.positions.length && !data.positionWritable || operation.weights.length && !data.skinWritable ||
+          operation.rotations.length && !data.rotationWritable) fail();
       operation.positions.forEach(function (value) {
         row(value, ['vertex', 'position']); var vertex = index(value.vertex, count);
         if (Object.prototype.hasOwnProperty.call(positions, vertex) || !Array.isArray(value.position) || value.position.length !== 3) fail();
@@ -500,7 +534,14 @@
         var normalized = normalize(influences);
         if (!normalized.length) fail(); weights[vertex] = normalized;
       });
-      return { deleted: deleted, positions: positions, weights: weights };
+      operation.rotations.forEach(function (value) {
+        row(value, ['vertex', 'quaternion']); var vertex = index(value.vertex, count);
+        if (Object.prototype.hasOwnProperty.call(rotations, vertex) || !Array.isArray(value.quaternion) || value.quaternion.length !== 4) fail();
+        var rotation = normalizedRotation(value.quaternion.map(number));
+        if (!rotation) fail();
+        rotations[vertex] = rotation;
+      });
+      return { deleted: deleted, positions: positions, weights: weights, rotations: rotations };
     }
     async function restoreEdits(state) {
       if (disposed) throw new Error(t('The model changed while restoring mesh edits.'));
@@ -529,8 +570,8 @@
         Object.keys(cache).forEach(function (id) { previous.values[id] = Object.assign({}, cache[id]); });
         var panelState = panels.map(function (p) { return { mesh: p.mesh.value, submesh: p.submesh.value, bone: p.bone && p.bone.value, sourceBone: p.sourceBone && p.sourceBone.value }; });
         var next = {};
-        Object.keys(cache).forEach(function (id) { var old = cache[id]; next[id] = Object.assign({}, old, { deleted: new Set(), marked: new Set(), selected: selectionSet(), positions: {}, weights: {}, positionCount: 0, weightCount: 0, weightRevision: old.weightRevision + 1, geometryRevision: (old.geometryRevision || 0) + 1, positionRevision: (old.positionRevision || 0) + 1 }); });
-        Object.keys(prepared).forEach(function (id) { var item = prepared[id], mesh = next[id] || makeMesh(item.data); mesh.deleted = item.edits.deleted; mesh.positions = item.edits.positions; mesh.weights = item.edits.weights; geometryChanged(mesh); next[id] = mesh; });
+        Object.keys(cache).forEach(function (id) { var old = cache[id]; next[id] = Object.assign({}, old, { deleted: new Set(), marked: new Set(), selected: selectionSet(), positions: {}, weights: {}, rotations: {}, positionCount: 0, weightCount: 0, rotationCount: 0, weightRevision: old.weightRevision + 1, geometryRevision: (old.geometryRevision || 0) + 1, positionRevision: (old.positionRevision || 0) + 1 }); });
+        Object.keys(prepared).forEach(function (id) { var item = prepared[id], mesh = next[id] || makeMesh(item.data); mesh.deleted = item.edits.deleted; mesh.positions = item.edits.positions; mesh.weights = item.edits.weights; mesh.rotations = item.edits.rotations; geometryChanged(mesh); next[id] = mesh; });
         function restorePanels(values, fallback) {
           fillMeshes(); panels.forEach(function (p, index) {
             var value = values[index]; p.mesh.value = cache[value.mesh] ? value.mesh : fallback || '';
@@ -623,10 +664,18 @@
     }
     function operationState() {
       var result = [];
-      Object.keys(cache).forEach(function (id) { var m = cache[id], positions = Object.keys(m.positions).map(function (i) { return { vertex: +i, position: m.positions[i] }; }), weights = Object.keys(m.weights).map(function (i) { return { vertex: +i, influences: m.weights[i] }; }); if (m.deleted.size || positions.length || weights.length) result.push({ mesh: m.data.mesh, deleteFaces: Array.from(m.deleted).sort(function (a, b) { return a - b; }), positions: positions, weights: weights }); });
+      Object.keys(cache).forEach(function (id) {
+        var m = cache[id], positions = Object.keys(m.positions).map(function (i) { return { vertex: +i, position: m.positions[i] }; }),
+          weights = Object.keys(m.weights).map(function (i) { return { vertex: +i, influences: m.weights[i] }; }),
+          rotations = Object.keys(m.rotations).map(function (i) { return { vertex: +i, quaternion: m.rotations[i] }; });
+        if (!m.deleted.size && !positions.length && !weights.length && !rotations.length) return;
+        var operation = { mesh: m.data.mesh, deleteFaces: Array.from(m.deleted).sort(function (a, b) { return a - b; }), positions: positions, weights: weights };
+        if (rotations.length) operation.rotations = rotations;
+        result.push(operation);
+      });
       return { version: 1, meshes: result };
     }
-    function quickStatus() { var count = 0, marked = false; Object.keys(cache).forEach(function (id) { var m = cache[id]; if (m.marked.size) marked = true; if (m.deleted.size || m.marked.size || m.positionCount || m.weightCount) count++; }); return { busy: busy, dirty: count > 0, dirtyCount: count, hasUnappliedSelection: marked, canSave: canSaveCopy(), hasHistory: history.length > 0, redoAvailable: future.length > 0, active: !!activePanel };  }
+    function quickStatus() { var count = 0, marked = false; Object.keys(cache).forEach(function (id) { var m = cache[id]; if (m.marked.size) marked = true; if (m.deleted.size || m.marked.size || m.positionCount || m.weightCount || m.rotationCount) count++; }); return { busy: busy, dirty: count > 0, dirtyCount: count, hasUnappliedSelection: marked, canSave: canSaveCopy(), hasHistory: history.length > 0, redoAvailable: future.length > 0, active: !!activePanel };  }
     function redraw(skipRuntime) {
       var changes = quickStatus().dirtyCount;
       panels.forEach(function (p) {
@@ -635,7 +684,8 @@
         if (p.deleteFaces) p.deleteFaces.disabled = busy || !m || !m.marked.size || !interactive();
         p.canvas.style.opacity = busy ? '.5' : '1';
         var together = p.modify ? samePosition(p, m) : null, partnerText = together && together.partners.length ? ' ' + t('(+{count} at the same position)').replace('{count}', together.partners.length) : '';
-        p.count.textContent = p.modify ? t('Selected vertices') + ': ' + (m ? m.selected.size : 0) + partnerText + ' · ' + t('Position and weight edits') + ': ' + (m ? Object.keys(m.positions).length + Object.keys(m.weights).length : 0) : t('Selected faces') + ': ' + (m ? m.marked.size : 0) + ' · ' + t('Deleted faces') + ': ' + (m ? m.deleted.size : 0);
+        var rotationsText = m && m.rotationCount ? ' · ' + t('Rotated vertices') + ': ' + m.rotationCount : '';
+        p.count.textContent = p.modify ? t('Selected vertices') + ': ' + (m ? m.selected.size : 0) + partnerText + ' · ' + t('Position and weight edits') + ': ' + (m ? m.positionCount + m.weightCount : 0) + rotationsText : t('Selected faces') + ': ' + (m ? m.marked.size : 0) + ' · ' + t('Deleted faces') + ': ' + (m ? m.deleted.size : 0);
         p.actions.forEach(function (b) { b.disabled = busy || !m || !interactive(); });
         if (p.connected) p.connected.disabled = busy || !m || !(p.modify ? m.selected.size : m.marked.size) || !interactive();
         if (p.zoom) { p.zoom.value = p.view.zoom; p.zoomText.textContent = Math.round(p.view.zoom * 100) + '%'; p.zoom.disabled = busy || !m || !m.data.uv; }
@@ -699,10 +749,11 @@
       }
     }
     function setMovementMode(panel, mode) {
-      if (busy || runtimeGesture || !interactive() || panel.sceneMode.disabled) return;
+      if (busy || runtimeGesture || !interactive() || mode !== 'rotate' && panel.sceneMode.disabled) return;
       if (window.TexturePanelExpand && window.TexturePanelExpand.getState().expanded === panel.root.id) window.TexturePanelExpand.collapse({ restoreFocus: false });
       activePanel = panel; panel.sceneMode.value = mode; panel.sceneMode.dispatchEvent(new Event('change', { bubbles: true }));
-      var runtime = options.getRuntime && options.getRuntime(); if (runtime && runtime.domElement) runtime.domElement.focus({ preventScroll: true });
+      if (mode === 'rotate') panel.rotateAngle.focus({ preventScroll: true });
+      else { var runtime = options.getRuntime && options.getRuntime(); if (runtime && runtime.domElement) runtime.domElement.focus({ preventScroll: true }); }
     }
     function nudgeSelection(panel, axis, sign) {
       var m = current(panel), amount = +panel.moveStep.value;
@@ -717,6 +768,33 @@
       if (!valid) return;
       activePanel = panel; panel.positionDraft = false; remember();
       Object.keys(updates).forEach(function (vertex) { m.positions[vertex] = updates[vertex]; }); geometryChanged(m); positionsChanged(m); changed();
+    }
+    function rotationAngle(panel) {
+      if (!panel.rotateAngle.value.trim() || !panel.rotateAngle.checkValidity()) return NaN;
+      var angle = Number(panel.rotateAngle.value) % 360;
+      return Math.abs(angle) > 1e-10 ? angle : NaN;
+    }
+    function rotateSelection(panel) {
+      var m = current(panel), axis = 'xyz'.indexOf(panel.rotateAxis.value), angle = rotationAngle(panel);
+      if (!m || !m.data.rotationWritable || !m.selected.size || busy || runtimeGesture || !interactive() ||
+          axis < 0 || !Number.isFinite(angle) || !angle) return;
+      var radians = angle * Math.PI / 180, sine = Math.sin(radians), cosine = Math.cos(radians);
+      var turn = [0, 0, 0, Math.cos(radians / 2)]; turn[axis] = Math.sin(radians / 2); turn = normalizedRotation(turn);
+      var pivot = selectionPivot(m.selected, function (vertex) { return currentPosition(m, vertex); });
+      var u = (axis + 1) % 3, v = (axis + 2) % 3, updates = {}, turns = {}, valid = true;
+      movingVertices(panel, m).forEach(function (vertex) {
+        var old = currentPosition(m, vertex), value = old.slice(), x = old[u] - pivot[u], y = old[v] - pivot[v];
+        value[u] = pivot[u] + cosine * x - sine * y; value[v] = pivot[v] + sine * x + cosine * y;
+        if (value.some(function (part) { return !Number.isFinite(part) || Math.abs(part) > 1000000; })) valid = false;
+        if (!samePoint(value, old)) updates[vertex] = samePoint(value, m.data.positions[vertex]) ? null : value;
+        var rotation = composeRotation(turn, m.rotations[vertex]);
+        turns[vertex] = Math.hypot(rotation[0], rotation[1], rotation[2]) <= 1e-12 ? null : rotation;
+      });
+      if (!valid) return status(panel, 'The rotated positions exceed the mesh editing range.', true);
+      activePanel = panel; panel.positionDraft = false; remember();
+      Object.keys(updates).forEach(function (vertex) { if (updates[vertex]) m.positions[vertex] = updates[vertex]; else delete m.positions[vertex]; });
+      Object.keys(turns).forEach(function (vertex) { if (turns[vertex]) m.rotations[vertex] = turns[vertex]; else delete m.rotations[vertex]; });
+      geometryChanged(m); if (Object.keys(updates).length) positionsChanged(m); changed();
     }
     function togetherBox(panel, parent, id) {
       var label = el('label', parent), input = el('input', label); label.className = 'mesh-together-label'; input.type = 'checkbox'; input.id = id; input.checked = panel.moveTogether;
@@ -737,15 +815,23 @@
       if (panel.samePosition.disabled !== locked) panel.samePosition.disabled = locked;
       if (panel.samePositionSettings && panel.samePositionSettings.disabled !== locked) panel.samePositionSettings.disabled = locked;
       panel.moveModeButtons.forEach(function (button) {
-        var disabled = locked || !m || panel.sceneMode.disabled, pressed = String(panel.sceneMode.value === button.dataset.meshSceneMode);
+        var rotation = button.dataset.meshSceneMode === 'rotate';
+        var disabled = locked || !m || (rotation ? !m.data.rotationWritable : panel.sceneMode.disabled), pressed = String(panel.sceneMode.value === button.dataset.meshSceneMode);
         if (button.disabled !== disabled) button.disabled = disabled; if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+        var title = m && !m.data.rotationWritable ? t('This mesh does not support vertex rotation.') : t('Rotate selected vertices');
+        if (rotation && button.title !== title) button.title = title;
       });
       if (panel.moveAxis.disabled !== locked) panel.moveAxis.disabled = locked;
       if (panel.moveStep.disabled !== locked) panel.moveStep.disabled = locked;
-      var moving = panel.sceneMode.value === 'drag';
+      var moving = panel.sceneMode.value === 'drag', rotating = panel.sceneMode.value === 'rotate';
       if (panel.moveAxis.parentElement.hidden !== !moving) panel.moveAxis.parentElement.hidden = !moving;
       if (panel.moveNudges.hidden !== !(moving && count)) panel.moveNudges.hidden = !(moving && count);
-      if (panel.moveTogetherRow.hidden !== !moving) panel.moveTogetherRow.hidden = !moving;
+      if (panel.moveTogetherRow.hidden === (moving || rotating)) panel.moveTogetherRow.hidden = !(moving || rotating);
+      if (panel.rotateRow.hidden === rotating) panel.rotateRow.hidden = !rotating;
+      var rotationDisabled = locked || !m || !m.data.rotationWritable, applyDisabled = rotationDisabled || !count || !rotationAngle(panel);
+      if (panel.rotateAxis.disabled !== rotationDisabled) panel.rotateAxis.disabled = rotationDisabled;
+      if (panel.rotateAngle.disabled !== rotationDisabled) panel.rotateAngle.disabled = rotationDisabled;
+      if (panel.rotateApply.disabled !== applyDisabled) panel.rotateApply.disabled = applyDisabled;
       var invalidStep = !panel.moveStep.value.trim() || !panel.moveStep.checkValidity() || !Number.isFinite(+panel.moveStep.value) || +panel.moveStep.value <= 0;
       var axis = 'xyz'.indexOf(panel.moveAxis.value), name = axis < 0 ? '' : 'XYZ'[axis];
       panel.moveNudgeButtons.forEach(function (button) {
@@ -894,10 +980,10 @@
       var main = el('div', workspace); main.className = 'uv-edit-main';
       var source = el('div', main); source.className = 'uv-edit-source';
       if (p.modify) {
-        p.moveTools = el('div', main); p.moveTools.className = 'mesh-transform-tools'; p.moveTools.setAttribute('role', 'group'); ariaLabel(p.moveTools, 'Move selected vertices');
+        p.moveTools = el('div', main); p.moveTools.className = 'mesh-transform-tools'; p.moveTools.setAttribute('role', 'group'); ariaLabel(p.moveTools, 'Transform selected vertices');
         var moveRow = el('div', p.moveTools); moveRow.className = 'mesh-transform-row'; p.moveModeButtons = [];
-        [['pick', 'Pick'], ['drag', 'Move']].forEach(function (entry) {
-          var quick = button(moveRow, entry[1], function () { setMovementMode(p, entry[0]); }); quick.dataset.meshSceneMode = entry[0]; quick.id = p.root.id + '-quick-' + entry[0]; quick.setAttribute('aria-pressed', 'false'); ariaLabel(quick, entry[0] === 'pick' ? 'Pick vertices' : 'Move vertices in 3D'); p.moveModeButtons.push(quick);
+        [['pick', 'Pick', 'Pick vertices'], ['drag', 'Move', 'Move vertices in 3D'], ['rotate', 'Rotate vertices', 'Rotate selected vertices']].forEach(function (entry) {
+          var quick = button(moveRow, entry[1], function () { setMovementMode(p, entry[0]); }); quick.dataset.meshSceneMode = entry[0]; quick.id = p.root.id + '-quick-' + entry[0]; quick.setAttribute('aria-pressed', 'false'); ariaLabel(quick, entry[2]); p.moveModeButtons.push(quick);
         });
         p.moveAxis = select(moveRow, 'Move axis', [['screen', 'Screen plane'], ['x', 'X'], ['y', 'Y'], ['z', 'Z']]); p.moveAxis.id = p.root.id + '-move-axis';
         p.moveAxis.parentElement.classList.add('mesh-transform-axis-label'); p.moveAxis.parentElement.hidden = true; ariaLabel(p.moveAxis, 'Move axis');
@@ -912,6 +998,13 @@
         });
         p.moveTogetherRow = el('div', p.moveTools); p.moveTogetherRow.className = 'mesh-transform-row mesh-transform-together'; p.moveTogetherRow.hidden = true;
         p.samePosition = togetherBox(p, p.moveTogetherRow, p.root.id + '-same-position');
+        p.rotateRow = el('div', p.moveTools); p.rotateRow.className = 'mesh-transform-row'; p.rotateRow.hidden = true;
+        p.rotateAxis = select(p.rotateRow, 'Rotation axis', [['x', 'X'], ['y', 'Y'], ['z', 'Z']]); p.rotateAxis.id = p.root.id + '-rotate-axis';
+        p.rotateAxis.parentElement.classList.add('mesh-transform-axis-label'); ariaLabel(p.rotateAxis, 'Rotation axis');
+        p.rotateAngle = numeric(p.rotateRow, 'Angle (°)', 0, -1000000, 1000000, 'any'); p.rotateAngle.id = p.root.id + '-rotate-angle';
+        on(p.rotateAngle, 'input', function () { syncMovementTools(p, current(p)); });
+        p.rotateApply = button(p.rotateRow, 'Apply rotation', function () { rotateSelection(p); }); p.rotateApply.id = p.root.id + '-rotate-apply';
+        titled(p.rotateApply, 'Rotation uses a mesh-local axis through the center of the selected vertices’ bounds.');
         titled(p.moveTools, 'Drag an axis arrow, or use the step buttons. Axis values use the source mesh coordinates.');
       }
       var tools = el('div', main); tools.className = 'uv-edit-toolbar'; tools.setAttribute('role', 'toolbar'); ariaLabel(tools, 'Texture interaction');
@@ -965,7 +1058,7 @@
       row = el('div', box); row.className = 'mesh-row'; p.mode = select(row, 'Paint', [['paint', 'Paint'], ['erase', 'Erase']]); p.radius = numeric(row, 'Brush radius', DEFAULT_BRUSH_RADIUS, 2, 200, 1);
       row = el('div', box); row.className = 'mesh-row';
       var sceneModes = [['orbit', 'Orbit model'], ['paint', 'Paint on model'], ['connected', 'Connected faces'], ['uv-island', 'UV island']];
-      if (modify) sceneModes.push(['pick', 'Pick vertices'], ['drag', 'Move vertices in 3D']);
+      if (modify) sceneModes.push(['pick', 'Pick vertices'], ['drag', 'Move vertices in 3D'], ['rotate', 'Rotate vertices']);
       p.sceneMode = select(row, '3D editing', sceneModes);
       on(p.sceneMode, 'change', function () { activePanel = p; if (options.onSceneModeChange) options.onSceneModeChange(p.sceneMode.value); changed(); });
       on(p.sceneMode, 'focus', function () { if (p.sceneMode.value !== 'orbit' && options.onSceneModeChange) options.onSceneModeChange(p.sceneMode.value); });
@@ -1015,7 +1108,7 @@
         var lock = el('details', weight); el('summary', lock, 'Lock bone weights'); p.locks = el('div', lock); p.locks.className = 'mesh-weights';
         el('p', weight, 'Locked bones retain their current weights. Remaining weights normalize to a total of 1, with at most four influences.').className = 'viewer-render-note';
       }
-      p.reset = button(box, 'Restore mesh changes', function () { var m = current(p); if (!m) return; remember(); if (Object.keys(m.positions).length) positionsChanged(m); m.deleted.clear(); m.marked.clear(); m.selected.clear(); m.positions = {}; m.weights = {}; m.weightRevision++; geometryChanged(m); changed(); }); p.reset.className = 'mesh-reset'; p.actions.push(p.reset);
+      p.reset = button(box, 'Restore mesh changes', function () { var m = current(p); if (!m) return; remember(); if (Object.keys(m.positions).length) positionsChanged(m); m.deleted.clear(); m.marked.clear(); m.selected.clear(); m.positions = {}; m.weights = {}; m.rotations = {}; m.weightRevision++; geometryChanged(m); changed(); }); p.reset.className = 'mesh-reset'; p.actions.push(p.reset);
       p.save = button(box, 'Save mesh copy', function () { save(p); }); p.save.className = 'mesh-save'; el('p', box, 'Saved copies keep their version. Undo restores the live mesh; save again to create a restored copy.').className = 'viewer-render-note'; p.result = el('ul', box);
       p.status = el('p', box); status(p, 'Open a model first.'); p.status.className = 'viewer-render-note'; p.status.setAttribute('role', 'status'); p.status.setAttribute('aria-live', 'polite');
       var prefix = box.id;
@@ -1029,12 +1122,12 @@
       canvasWorkspace(p);
       panels.push(p); attachCanvas(p);
     }
-    function persistentChangeCount() { var count = 0; Object.keys(cache).forEach(function (id) { var m = cache[id]; if (m.deleted.size || m.positionCount || m.weightCount) count++; }); return count; }
+    function persistentChangeCount() { var count = 0; Object.keys(cache).forEach(function (id) { var m = cache[id]; if (m.deleted.size || m.positionCount || m.weightCount || m.rotationCount) count++; }); return count; }
     function canSaveCopy() { return !runtimeGesture && (persistentChangeCount() > 0 || savedToken === token && !!savedFingerprint); }
     function deleteMarked(panel) { var m = current(panel); if (!m || !m.marked.size || busy) return; activePanel = panel; remember(); m.marked.forEach(function (face) { m.deleted.add(face); }); m.marked.clear(); geometryChanged(m); changed(); }
     function runtimeContext() {
       var p = activePanel, m = p && current(p); if (!p || !m || p.root.hidden) return null;
-      return { mesh: m, modify: p.modify, mode: p.sceneMode.value, submesh: +p.submesh.value || 0,
+      return { mesh: m, modify: p.modify, mode: p.sceneMode.value === 'rotate' ? 'pick' : p.sceneMode.value, submesh: +p.submesh.value || 0,
         dragAxis: p.moveAxis ? p.moveAxis.value : 'screen',
         // Called once when a drag starts; the drag keeps these groups to its end.
         moveGroups: function () { var value = samePosition(p, m); if (value && runtimeGesture) runtimeGesture.together = { mesh: m, value: value }; return value; },
@@ -1050,7 +1143,12 @@
         islandOption.disabled = !m || !m.data.uv;
         if (islandOption.disabled && p.sceneMode.value === 'uv-island') p.sceneMode.value = 'orbit';
         p.liveStatus.textContent = m && !mapped ? t('3D mapping unavailable for this mesh. UV editing remains available.') : '';
-        if (p.modify) syncMovementTools(p, m);
+        if (p.modify) {
+          var rotate = p.sceneMode.querySelector('option[value="rotate"]');
+          rotate.disabled = !m || !m.data.rotationWritable;
+          if (rotate.disabled && p.sceneMode.value === 'rotate') p.sceneMode.value = 'orbit';
+          syncMovementTools(p, m);
+        }
       });
     }
     function chooseVertex(vertex, additive, dragging) {

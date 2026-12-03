@@ -64,7 +64,8 @@ async function integration(browser,url,touch,result) {
   assert.equal(await page.locator('[data-physics-field="radius"]').first().locator('..').locator('.viewer-number-sign').count(),0,'Unsigned radius keeps its original compact input');
   assert.equal(await page.locator('#viewer-node-fields input[data-viewer-signed-number][inputmode="text"]').count(),9,'Advanced signed vectors retain full input width');
   assert.equal(await page.locator('#viewer-node-fields .viewer-number-sign').count(),0);
-  assert.equal(await page.locator('#viewer-mesh-modify input[data-viewer-signed-number][inputmode="text"]').count(),6,'Mesh position and delta fields share signed entry');
+  assert.equal(await page.locator('#viewer-mesh-modify input[data-viewer-signed-number][inputmode="text"]:not(#viewer-mesh-modify-rotate-angle)').count(),6,'Mesh position and delta fields share signed entry');
+  assert.equal(await page.locator('#viewer-mesh-modify-rotate-angle').getAttribute('inputmode'),'text','Mesh rotation uses the signed angle entry');
   await input.fill('0.125');const camera=await page.evaluate(()=>ModelViewer.getState().camera);
   if(touch)await button.tap();else await button.click();
   assert.equal(await input.inputValue(),'-0.125');
@@ -99,7 +100,7 @@ async function integration(browser,url,touch,result) {
   if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
   await (await show(page.locator('#viewer-mesh-modify-select-vertex'))).click();
   const meshBefore=await page.evaluate(()=>ModelViewer.getState().meshTools);
-  const meshX=await show(page.locator('#viewer-mesh-modify input[data-viewer-signed-number]').first());
+  const meshX=await show(page.locator('#viewer-mesh-modify input[data-mesh-position-axis="X"]'));
   await meshX.fill('0.123456789');const meshSign=meshX.locator('..').locator('.viewer-number-sign');
   if(touch)await meshSign.tap();else await meshSign.click();
   assert.equal(await meshX.inputValue(),'-0.123456789','Signed mesh entry preserves arbitrary source coordinate precision');

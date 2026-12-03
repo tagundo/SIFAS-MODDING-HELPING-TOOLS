@@ -467,16 +467,60 @@ async function desktop(url) {
     result.cases.push('Recipe restore applies the partner edits with no server change; one Undo step');
     // Language switch: labels, the count line and the tooltips follow (ja).
     await pick(page, data, 2); await page.locator('#viewer-mesh-modify-quick-drag').click();
-    await page.evaluate(() => { localStorage.setItem('sifas_lang', 'ja'); window.__meshTool.updateLanguage(); });
+    await page.locator('#lang-select').selectOption('ja');
+    await page.waitForFunction(() => document.documentElement.lang.startsWith('ja'));
+    await page.evaluate(() => window.__meshTool.updateLanguage());
     const together = page.locator('#viewer-mesh-modify .mesh-transform-together label');
     assert.equal((await together.textContent()).trim(), '同じ位置の頂点も一緒に移動');
     assert.match(await together.getAttribute('title'), /^UV境界やマテリアル境界では/, 'the tooltip is translated too');
     assert.match(await page.locator('#viewer-mesh-modify .mesh-transform-tools').getAttribute('title'), /^軸の矢印をドラッグ/);
     assert.match(await page.locator('#viewer-mesh-modify-count').textContent(), /\(同じ位置の頂点 \+1\)/);
     await page.screenshot({ path: path.join(evidence, 'desktop-ja.png') });
-    await page.evaluate(() => { localStorage.setItem('sifas_lang', 'en'); window.__meshTool.updateLanguage(); });
+    await page.locator('#lang-select').selectOption('en');
+    await page.waitForFunction(() => document.documentElement.lang.startsWith('en'));
+    await page.evaluate(() => window.__meshTool.updateLanguage());
     assert.match(await together.getAttribute('title'), /^UV seams and material borders .* including copies in other materials or on deleted faces/);
     result.cases.push('Language switch to ja and back: checkbox label, count line and tooltips follow');
+    // Rotating a selected edge keeps its split vertices together and leaves the camera alone.
+    await open(page, source);
+    await pick(page, data, 2); await pick(page, data, 3, true);
+    const beforeRotation = await snapshot(page);
+    assert.deepEqual(beforeRotation.mesh.selectedVertices.slice().sort(), [2, 3]);
+    assert.deepEqual(beforeRotation.mesh.samePosition.partners, [6, 7]);
+    await page.locator('#viewer-mesh-modify-quick-rotate').click();
+    await page.locator('#viewer-mesh-modify-rotate-axis').selectOption('z');
+    await page.locator('#viewer-mesh-modify-rotate-angle').fill('90');
+    assert.equal((await snapshot(page)).mesh.history, beforeRotation.mesh.history);
+    await page.locator('#viewer-mesh-modify-rotate-apply').click();
+    const rotated = await snapshot(page), rotatedMesh = rotated.mesh.edits.meshes[0];
+    assert.equal(rotated.mesh.history, beforeRotation.mesh.history + 1);
+    assert.deepEqual(rotated.camera, beforeRotation.camera);
+    assert.deepEqual(rotatedMesh.rotations.map(row => row.vertex), [2, 3, 6, 7]);
+    const [px, py] = data.positions[2].map((value, axis) => (value + data.positions[3][axis]) / 2);
+    for (const row of rotatedMesh.rotations) {
+      const [x, y, z] = data.positions[row.vertex], actual = position(rotated, row.vertex, data);
+      near(actual[0], px - (y - py), 'source +90° Z rotates local X');
+      near(actual[1], py + (x - px), 'source +90° Z rotates local Y');
+      near(actual[2], z, 'source +90° Z keeps local Z');
+      row.quaternion.forEach((part, index) => near(part, index < 2 ? 0 : Math.SQRT1_2, 'source quaternion'));
+    }
+    await page.locator('#viewer-mesh-modify-undo').click();
+    assert.deepEqual((await snapshot(page)).mesh.edits, beforeRotation.mesh.edits);
+    await page.locator('#viewer-mesh-modify-redo').click();
+    assert.deepEqual((await snapshot(page)).mesh.edits, rotated.mesh.edits);
+    const rotationResponse = page.waitForResponse(response => response.url().endsWith('/api/viewer/mesh/export'));
+    await page.locator('#viewer-mesh-modify-save').click();
+    const rotationSave = await (await rotationResponse).json();
+    const bakedRotation = await reopen(page, rotationSave.preview_paths);
+    rotatedMesh.positions.forEach(row => assert.deepEqual(bakedRotation.positions[row.vertex], stored(row.position)));
+    await open(page, source);
+    const rotationRecipe = await page.evaluate(state => window.__meshTool.restoreEdits(state), rotationSave.recipe.state);
+    const restoredRotation = await snapshot(page);
+    assert.deepEqual(rotationRecipe.meshes[0].positions, rotatedMesh.positions);
+    assert.deepEqual(rotationRecipe.meshes[0].rotations.map(row => row.vertex), rotatedMesh.rotations.map(row => row.vertex));
+    assert.deepEqual(restoredRotation.mesh.runtime.bindings[0].samplePositions, rotated.mesh.runtime.bindings[0].samplePositions);
+    assert.equal(sha(fs.readFileSync(source)), sha(original), 'rotation preserves the original Unity bundle');
+    result.cases.push('Source +90° Z: exact midpoint rotation and seam partners, one Undo, unchanged camera, saved/reopened positions and recipe preview');
     await stage(page); await page.screenshot({ path: path.join(evidence, 'desktop.png') }); result.status = 'PASS';
   } finally { await context.close(); }
 }

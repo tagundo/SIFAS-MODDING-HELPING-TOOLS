@@ -145,7 +145,7 @@
     var poseSignature = '', projectionValidated = false, currentSurfaces = [], helperSelectionKey = '', attributeIds = new WeakMap(), attributeGeneration = 0;
     var gizmoRoot = null, gizmoAxes = [], gizmoState = { visible: false, handles: [] }, gizmoSignature = '';
     var performanceState = { worldInvalidations: 0, worldVertices: 0, projectionBuilds: 0, projectionHits: 0, geometryApplications: 0, overlayUpdates: 0 };
-    var raycaster = new T.Raycaster(), scratch = new T.Vector3(), v4 = new T.Vector4();
+    var raycaster = new T.Raycaster(), scratch = new T.Vector3(), v4 = new T.Vector4(), turn = new T.Quaternion();
     function sourceContext() { return options.getContext ? options.getContext() : null; }
     function request() { var r = options.getRuntime(); if (r && r.requestRender) r.requestRender(); }
     function notify() { if (options.onRuntimeChange) options.onRuntimeChange(); }
@@ -193,18 +193,44 @@
         var binding = { mesh: mesh, map: map, original: original, geometry: geometry, data: m,
           positionMatrix: new T.Matrix4().fromArray(map.positionMatrix), baseIndex: Array.from(geometry.index.array),
           basePosition: geometry.attributes.position.array.slice(), baseNormal: geometry.attributes.normal && geometry.attributes.normal.array.slice(),
+          baseTangent: geometry.attributes.tangent && geometry.attributes.tangent.array.slice(),
           baseWeight: geometry.attributes.skinWeight && geometry.attributes.skinWeight.array.slice(),
           baseSkinIndex: geometry.attributes.skinIndex && geometry.attributes.skinIndex.array.slice(), faceMap: [] };
         bindings.push(binding); found.push(binding);
       });
       boundKeys[id] = found; updateVersion++;
     }
+    function applyDirectionRotations(binding, rotations, vertices) {
+      var geometry = binding.geometry, normal = geometry.attributes.normal, tangent = geometry.attributes.tangent;
+      if (tangent && binding.baseTangent && (vertices.length || binding.hadRotations)) {
+        tangent.array.set(binding.baseTangent); tangent.needsUpdate = true;
+      }
+      binding.hadRotations = vertices.length > 0;
+      if (!vertices.length) return;
+      // Rotate in authored local coordinates, then reapply the GLB basis
+      // (including the Unity X reflection and a flattened renderer transform).
+      var linear = new T.Matrix3().setFromMatrix4(binding.positionMatrix), inverse = linear.clone().invert();
+      var normalToSource = linear.clone().transpose(), normalToPreview = inverse.clone().transpose();
+      vertices.forEach(function (id) {
+        var quaternion = rotations[id]; turn.set(quaternion[0], quaternion[1], quaternion[2], quaternion[3]);
+        if (normal && binding.baseNormal) {
+          scratch.fromArray(binding.baseNormal, id * 3).applyMatrix3(normalToSource).applyQuaternion(turn).applyMatrix3(normalToPreview).normalize();
+          normal.setXYZ(+id, scratch.x, scratch.y, scratch.z);
+        }
+        if (tangent && binding.baseTangent) {
+          scratch.fromArray(binding.baseTangent, id * 4).applyMatrix3(inverse).applyQuaternion(turn).applyMatrix3(linear).normalize();
+          tangent.setXYZW(+id, scratch.x, scratch.y, scratch.z, binding.baseTangent[id * 4 + 3]);
+        }
+      });
+      if (normal) normal.needsUpdate = true;
+    }
     function apply(binding) {
       var m = binding.data, geometry = binding.geometry, position = geometry.attributes.position;
       // Selection and UV navigation do not change the source geometry. Keep
       // attribute versions and the index object stable for exact pick caching.
       // The JSON fallback retains the standalone runtime's mutation contract.
-      var revision = typeof m.geometryRevision === 'number' ? m.geometryRevision : JSON.stringify([Array.from(m.deleted), m.positions, m.weights]);
+      var rotations = m.rotations || {};
+      var revision = typeof m.geometryRevision === 'number' ? m.geometryRevision : JSON.stringify([Array.from(m.deleted), m.positions, m.weights, rotations]);
       if (binding.appliedRevision === revision) return;
       position.array.set(binding.basePosition);
       Object.keys(m.positions).forEach(function (id) { scratch.fromArray(m.positions[id]).applyMatrix4(binding.positionMatrix); position.setXYZ(+id, scratch.x, scratch.y, scratch.z); });
@@ -222,8 +248,10 @@
         index.push(binding.baseIndex[i], binding.baseIndex[i + 1], binding.baseIndex[i + 2]); faceMap.push(sourceFace);
       }
       geometry.setIndex(index); binding.faceMap = faceMap;
-      if (Object.keys(m.positions).length) geometry.computeVertexNormals();
+      var moved = Object.keys(m.positions);
+      if (moved.length && (!binding.baseNormal || moved.some(function (vertex) { return !rotations[vertex]; }))) geometry.computeVertexNormals();
       else if (binding.baseNormal && geometry.attributes.normal) { geometry.attributes.normal.array.set(binding.baseNormal); geometry.attributes.normal.needsUpdate = true; }
+      applyDirectionRotations(binding, rotations, Object.keys(rotations));
       geometry.boundingBox = null; geometry.boundingSphere = null;
       binding.appliedRevision = revision; performanceState.geometryApplications++;
     }
