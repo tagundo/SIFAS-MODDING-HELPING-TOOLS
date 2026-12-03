@@ -435,7 +435,7 @@
     var useLayoutHeight = visual && useAndroidLayoutViewportHeight && visual.scale === 1;
     return { width: visual && visual.width || window.innerWidth,
       height: useLayoutHeight ? window.innerHeight : visual && visual.height || window.innerHeight,
-      top: useLayoutHeight ? 0 : visual && visual.offsetTop || 0, left: visual && visual.offsetLeft || 0 };
+      top: visual && visual.offsetTop || 0, left: visual && visual.offsetLeft || 0 };
   }
 
   function setAndroidViewport(useLayoutHeight) {
@@ -446,7 +446,8 @@
   }
 
   function updatePageScrollLock() {
-    document.documentElement.classList.toggle("viewer-lock-page-scroll", active && !minimized);
+    var sideBySide = minimized ? minimizeDirection === "width" : window.innerWidth >= 720;
+    document.documentElement.classList.toggle("viewer-lock-page-scroll", active && (sideBySide || expanded || shortHeight));
   }
 
   function scheduleResize() {
@@ -985,6 +986,14 @@
   function resize() {
     if (!active || destroyed) return;
     var viewport = viewportRect();
+    var root = document.documentElement;
+    if (root.classList.contains("elichika-android")) {
+      // WebView can pan its visual viewport on focus even with no document
+      // scroll range. At reduced app scales its reported height is also too
+      // short; keep the layout height but follow the real viewport origin.
+      root.style.setProperty("--viewer-visual-top", viewport.top + "px");
+      root.style.setProperty("--viewer-visual-height", viewport.height + "px");
+    }
     updateShortLayout(viewport);
     updateCompactControls(viewport);
     updateFilesWidth();
@@ -2135,6 +2144,7 @@
     var width = Math.max(1, viewport.width - safeInsets.left - safeInsets.right);
     var height = Math.max(1, viewport.top + viewport.height - headerBottom - safeInsets.top - safeInsets.bottom);
     minimizeDirection = width > height ? "width" : "height";
+    updatePageScrollLock();
     var tab = node("tab-viewer"), inspect = tab.querySelector(".viewer-inspect-layout");
     tab.dataset.viewerMinimizeDirection = minimizeDirection;
     tab.classList.toggle("viewer-minimize-width", minimized && minimizeDirection === "width");

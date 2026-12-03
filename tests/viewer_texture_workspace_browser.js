@@ -150,6 +150,7 @@ async function embeddedInspectorLayout() {
       localStorage.setItem('elichika.viewer.panel-width.v1', '450');
       // Simulate the shorter visual viewport reported by scaled Android WebViews.
       Object.defineProperty(visualViewport, 'height', { get: () => Math.floor(innerHeight * .8) });
+      Object.defineProperty(visualViewport, 'offsetTop', { get: () => window.__reportedViewportTop || 0 });
     });
     await page.goto(server.url + '/?embedded=1&lang=en#viewer');
     await page.waitForFunction(() => window.ModelViewer && ModelViewer.getState().layout.stage);
@@ -169,6 +170,48 @@ async function embeddedInspectorLayout() {
     assert(layout.bottomGap >= 0 && layout.bottomGap <= 12 && layout.aligned <= 2, JSON.stringify(layout));
     assert(layout.bodyGap >= 0 && layout.bodyGap <= 2, 'the body card fills the right panel: ' + JSON.stringify(layout));
     assert(layout.targetHeights.every(height => height >= 44), 'compact Android panels keep usable touch targets');
+    const viewerBounds = () => page.evaluate(() => {
+      const top = visualViewport.offsetTop;
+      const bounds = id => {
+        const rect = document.getElementById(id).getBoundingClientRect();
+        return { top: rect.top - top, bottom: rect.bottom - top };
+      };
+      return { files: bounds('viewer-files-panel'), stage: bounds('viewer-stage'), scroll: scrollY };
+    });
+    const anchored = await viewerBounds();
+    await page.locator('#viewer-display-options > summary').evaluate(element => {
+      element.addEventListener('click', () => {
+        // WebView can pan its shorter compositor viewport while focusing a
+        // newly opened control, without changing the document scroll offset.
+        window.__reportedViewportTop = innerHeight - visualViewport.height;
+        visualViewport.dispatchEvent(new Event('scroll'));
+      }, { once: true });
+    });
+    await page.locator('#viewer-display-options > summary').tap();
+    await frames(page);
+    assert(await page.locator('#viewer-display-options').evaluate(element => element.open));
+    assert.deepEqual(await viewerBounds(), anchored, 'A visual viewport pan on menu open keeps the toolbar and the model in place');
+    await page.locator('#viewer-add').tap();
+    await page.locator('#picker').waitFor({ state: 'visible' });
+    const picker = await page.locator('#picker').evaluate(element => {
+      const box = element.getBoundingClientRect(), dialog = element.querySelector('.modal-box').getBoundingClientRect();
+      return { start: box.top - visualViewport.offsetTop, height: box.height,
+        fits: dialog.top >= box.top && dialog.bottom <= box.bottom };
+    });
+    assert.deepEqual(picker, { start: 0, height: 850, fits: true }, 'The file chooser uses the same screen bounds as the workspace');
+    await page.locator('#picker-cancel').tap();
+    await page.locator('#viewer-game-assets').tap();
+    const assets = page.locator('#viewer-game-assets-dialog[open]');
+    await assets.waitFor({ state: 'visible' });
+    assert(await assets.evaluate(dialog => {
+      const box = dialog.getBoundingClientRect(), centre = (box.top + box.bottom) / 2 - visualViewport.offsetTop;
+      return Math.abs(centre - innerHeight / 2) <= 1 && box.height <= innerHeight - 24;
+    }), 'The game asset menu is centred in the same viewport');
+    await page.keyboard.press('Escape');
+    await assets.waitFor({ state: 'hidden' });
+    await page.evaluate(() => { window.__reportedViewportTop = 0; visualViewport.dispatchEvent(new Event('scroll')); });
+    await frames(page);
+    assert.deepEqual(await viewerBounds(), anchored, 'Closing the chooser preserves the initial viewport');
     // When IME is visible, the host asks the viewer to respect the visual viewport.
     await page.evaluate(() => ModelViewer.setAndroidViewport(false)); await frames(page);
     assert(await page.evaluate(() => ModelViewer.getState().layout.viewport.height === visualViewport.height));
@@ -203,7 +246,7 @@ async function embeddedInspectorLayout() {
     await page.locator('#viewer-texture-expand').tap(); await frames(page);
     const expandedGap = await page.locator('#viewer-texture-tools').evaluate(e => innerHeight - e.getBoundingClientRect().bottom);
     assert(expandedGap >= 0 && expandedGap <= 14, 'expanded texture tools fill the corrected viewport');
-    report.cases.push({ name: 'scaled Android viewport and narrow texture inspector layout', layout, header, expandedGap });
+    report.cases.push({ name: 'scaled Android viewport and narrow texture inspector layout', layout, header, expandedGap, picker });
   } finally { await context.close(); }
 }
 async function embeddedInspectorScroll() {

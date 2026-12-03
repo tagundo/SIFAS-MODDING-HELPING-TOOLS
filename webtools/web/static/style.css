@@ -994,16 +994,26 @@ body.viewer-active-page > main, body.viewer-active-page > .tools-console-layout 
 .elichika-android #tab-viewer #viewer-breast-preset { max-width: none; }
 .elichika-android.elichika-embedded:has(> body.viewer-active-page) { overscroll-behavior-y: none; }
 
-@media (min-width: 720px) {
-  /* The Android split viewer owns its viewport. A swipe in the gutter or a
-     focus scroll must not move the model and file controls with the page. */
-  .elichika-android.elichika-embedded.viewer-lock-page-scroll { overflow: hidden; overscroll-behavior-y: none; }
-  .elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) {
-    position: fixed;
-    inset: 0;
-    padding: 6px;
-    overflow: clip;
-  }
+/* Only the inspector owns a scroll range in the Android split workspace.
+   Fixing the document as well as the tab prevents focus from scrolling it. */
+.elichika-android.elichika-embedded.viewer-lock-page-scroll { overflow: hidden; overscroll-behavior-y: none; }
+.elichika-android.elichika-embedded.viewer-lock-page-scroll > body { position: fixed; inset: 0; overflow: clip; }
+.elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active {
+  position: fixed; inset: var(--viewer-visual-top, 0px) 0 auto;
+  height: var(--viewer-visual-height, 100%);
+  overflow: clip;
+}
+.elichika-android.elichika-embedded.viewer-lock-page-scroll #tab-viewer.active:not(.viewer-expanded):not(.viewer-fullscreen):not(.viewer-short-height) { padding: 6px; }
+.elichika-android.elichika-embedded .viewer-active-page #picker {
+  top: var(--viewer-visual-top, 0px); bottom: auto; height: var(--viewer-visual-height, 100%);
+}
+.elichika-android.elichika-embedded .viewer-active-page:not(.viewer-short-workspace) #picker .modal-box {
+  max-height: min(760px, 100%);
+}
+.elichika-android.elichika-embedded .viewer-active-page #viewer-game-assets-dialog {
+  position: fixed; inset: calc(var(--viewer-visual-top, 0px) + var(--viewer-visual-height, 100dvh) / 2) 0 auto;
+  max-height: calc(var(--viewer-visual-height, 100dvh) - 24px);
+  margin: 0 auto; transform: translateY(-50%);
 }
 
 /* Native mouse/trackpad controls can be denser without reducing touch targets. */

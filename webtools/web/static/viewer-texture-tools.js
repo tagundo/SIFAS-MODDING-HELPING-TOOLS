@@ -1490,7 +1490,8 @@
       section.open = true;
       selectCanvasTool(); syncBrush();
       var target = active && !active.standalone && active.canvas ? active.canvas : textureSelect;
-      target.focus();
+      revealTextureControl(target);
+      target.focus({ preventScroll: true });
     }
     async function moveUVSelection() {
       if (uvMoveApply.disabled || !active || !canEdit(active)) return;
@@ -1560,7 +1561,7 @@
         var result = active.engine[method]();
         if (floating(active)) { paintTool.value = "move"; selectCanvasTool(); }
         active.strokePreview = !!floating(active); upload(active); refreshButtons();
-        if (active.canvas) active.canvas.focus(); return result;
+        if (active.canvas) active.canvas.focus({ preventScroll: true }); return result;
       } catch (err) { say("", err.message); refreshButtons(); return false; }
     }
     function touchEntry(entry) {
@@ -1718,6 +1719,22 @@
       if (activeTab === "skin" && samplingSkin()) setSceneMode("orbit"); else selectCanvasTool();
     }
     function selectCanvasTool() { if (active && active.engine) active.engine.setTool(activeTab === "paint" ? paintTool.value : activeTab === "blush" ? "pan" : activeTab === "skin" && samplingSkin() ? "picker" : selectTool.value); refreshToolstrip(); }
+    function revealTextureControl(element) {
+      if (!document.documentElement.matches(".elichika-android.elichika-embedded.viewer-lock-page-scroll")) {
+        element.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      // A native visual viewport can pan even though the document is fixed.
+      // Reveal texture controls inside their own scroll areas.
+      for (var parent = element.parentElement; parent && parent.id !== "tab-viewer"; parent = parent.parentElement) {
+        if (parent.scrollHeight <= parent.clientHeight || !/^(auto|scroll)$/.test(global.getComputedStyle(parent).overflowY)) continue;
+        var item = element.getBoundingClientRect(), container = parent.getBoundingClientRect();
+        var top = container.top + parent.clientTop, bottom = top + parent.clientHeight;
+        var taller = item.height > parent.clientHeight;
+        if (item.top < top && item.bottom <= bottom) parent.scrollTop += taller ? item.bottom - bottom : item.top - top;
+        else if (item.bottom > bottom && item.top >= top) parent.scrollTop += taller ? item.top - top : item.bottom - bottom;
+      }
+    }
     function setTab(tab) {
       if (["costume", "skin", "paint", "blush"].indexOf(tab) < 0) return;
       if (floating(active) && tab !== activeTab) { say("Apply or cancel moved pixels first."); return; }
@@ -1732,7 +1749,7 @@
         // from its top (status, levels and Apply) and bring it into view.
         var column = workspace.properties && workspace.properties.contains(blushPanel) ? workspace.properties : blushPanel;
         if (column !== blushPanel) column.scrollTop = 0;
-        if (column.scrollIntoView && section.open) column.scrollIntoView({ block: "nearest" });
+        if (section.open) revealTextureControl(column);
       }
       if (tab === "blush") focusBlushTexture();
       if (active) upload(active); else syncBlushCanvas();
@@ -1998,7 +2015,7 @@
       if (sameBlush(entry.blush, next)) { blushPending = false; blushBefore = false; settleBlushChoice(); upload(entry); refreshButtons(); return false; }
       try { entry.engine.recordState("Bake blush", blushStep(entry, entry.blush, next)); } catch (err) { say("", err.message); return false; }
       setEntryBlush(entry, next); say("Blush applied. Save model edits or a Mod ZIP to export.");
-      if (blushStatus.scrollIntoView) blushStatus.scrollIntoView({ block: "nearest" });
+      revealTextureControl(blushStatus);
       return true;
     }
     function removeBlush() {
@@ -2095,7 +2112,7 @@
       blushAlertLink.hidden = !alerts.length; if (blushAlertLink.textContent !== count) blushAlertLink.textContent = count;
     }
     function showBlushAlerts() {
-      if (blushAlerts.scrollIntoView) blushAlerts.scrollIntoView({ block: "nearest" });
+      revealTextureControl(blushAlerts);
       blushAlerts.focus({ preventScroll: true });
     }
     function blushState() {
