@@ -25,6 +25,7 @@ MAX_MESH_VERTICES = 60000
 MAX_TRIANGLES = 200000
 MAX_CHANGES = 60000
 MAX_REQUEST_BYTES = 12 * 1024 * 1024
+VERTEX_EDITS = ('deleteFaces', 'positions', 'weights', 'rotations')
 
 
 class MeshToolError(ValueError):
@@ -42,7 +43,7 @@ def _integer(value, maximum, label):
 
 
 def _number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or abs(value) > 1000000:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or abs(value) > 1000000 or not math.isfinite(value):
         _fail('Mesh values must be finite numbers within the supported range.')
     return float(value)
 
@@ -283,6 +284,100 @@ def _arrays(obj, tree):
     return positions, uv, weights, indices
 
 
+def _position_writable(channels):
+    return bool(channels and channels[0].get('dimension') == 3 and channels[0].get('format') == 0)
+
+
+def _rotation_views(tree, raw):
+    """View the XYZ channels without including tangent handedness."""
+    import numpy as np
+    from .repo import ensure_repo_on_path
+    ensure_repo_on_path()
+    from sifas_mesh_baker import ATTR_NORMAL, ATTR_TANGENT, FMT_BYTES, stream_layout
+
+    try:
+        compressed = tree.get('m_CompressedMesh') or {}
+        for key in ('m_Normals', 'm_Tangents'):
+            if tree.get(key) or compressed.get(key, {}).get('m_NumItems'):
+                return None
+        count, channels, stride, start, _ = stream_layout(tree)
+        if not _position_writable(channels):
+            return None
+        position = channels[0]
+        stream = position['stream']
+        if position['offset'] < 0 or start[stream] + count * stride[stream] > len(raw):
+            return None
+        views = []
+        for attr, dimension in ((ATTR_NORMAL, 3), (ATTR_TANGENT, 4)):
+            channel = channels[attr] if attr < len(channels) else {}
+            if not channel.get('dimension'):
+                continue
+            fmt = channel.get('format')
+            if fmt not in (0, 1) or channel['dimension'] != dimension:
+                return None
+            size = FMT_BYTES[fmt]
+            dtype = '<f4' if fmt == 0 else '<f2'
+            stream, offset = channel['stream'], channel['offset']
+            end = offset + dimension * size
+            if offset < 0 or end > stride[stream]:
+                return None
+            for index, other in enumerate(channels):
+                if index == attr or other.get('stream') != stream or not other.get('dimension'):
+                    continue
+                first = other['offset']
+                last = first + other['dimension'] * FMT_BYTES[other['format']]
+                if offset < last and end > first:
+                    return None
+            direction = np.ndarray((count, 3), dtype=dtype, buffer=raw, offset=start[stream] + offset,
+                                   strides=(stride[stream], size))
+            if not np.isfinite(direction).all():
+                return None
+            views.append(direction)
+        return views
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _normalize_rotations(rows, count):
+    seen, normalized = set(), []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'vertex', 'quaternion'}:
+            _fail('Invalid vertex rotation change.')
+        vertex = _integer(row['vertex'], count, 'vertex index')
+        if vertex in seen:
+            _fail('Duplicate vertex rotation change.')
+        seen.add(vertex)
+        value = row['quaternion']
+        if not isinstance(value, list) or len(value) != 4:
+            _fail('A vertex rotation needs a four-component quaternion.')
+        quaternion = [_number(component) for component in value]
+        length = math.hypot(*quaternion)
+        if length <= 1e-12:
+            _fail('A vertex rotation quaternion cannot be zero.')
+        if abs(length - 1.) > 1e-12:
+            quaternion = [component / length for component in quaternion]
+        normalized.append({'vertex': vertex, 'quaternion': quaternion})
+    return normalized
+
+
+def _rotate_directions(tree, raw, rotations):
+    import numpy as np
+    views = _rotation_views(tree, raw)
+    if views is None:
+        _fail('This mesh does not have writable vertex positions and authored direction channels for rotation.')
+    vertices = [row['vertex'] for row in rotations]
+    quaternion = np.asarray([row['quaternion'] for row in rotations], dtype=float)
+    xyz, w = quaternion[:, :3], quaternion[:, 3:4]
+    for view in views:
+        source = view[vertices].astype(float)
+        cross = 2. * np.cross(xyz, source)
+        turned = source + w * cross + np.cross(xyz, cross)
+        if (np.abs(turned) > np.finfo(view.dtype).max).any():
+            _fail('The rotated vertex directions exceed the supported range.')
+        # The view excludes tangent W and all other channels.
+        view[vertices] = turned
+
+
 def _texture(linked, objects, file_index, material_index=0):
     from . import decode
     if not linked:
@@ -318,7 +413,8 @@ def data(token, mesh):
     positions, uv, weights, indices = _arrays(obj, tree)
     faces, spans, _ = _triangles(tree, len(positions))
     channels = tree['m_VertexData'].get('m_Channels', [])
-    position_writable = bool(channels and channels[0].get('dimension') == 3 and channels[0].get('format') == 0)
+    position_writable = _position_writable(channels)
+    rotation_writable = _rotation_views(tree, tree['m_VertexData']['m_DataSize']) is not None
     skin = []
     if bones and weights is not None and indices is not None:
         try:
@@ -348,7 +444,7 @@ def data(token, mesh):
     first_texture = textures[submeshes[0]['textureIndex']] if submeshes and submeshes[0]['textureIndex'] is not None else None
     return {'mesh': identity, 'name': tree.get('m_Name', 'Mesh'), 'positions': positions.tolist(),
         'uv': uv.tolist() if uv is not None else None, 'triangles': faces, 'bones': bones, 'skin': skin,
-        'positionWritable': position_writable, 'skinWritable': skin_writable,
+        'positionWritable': position_writable, 'rotationWritable': rotation_writable, 'skinWritable': skin_writable,
         'texture': first_texture, 'textures': textures, 'submeshes': submeshes, 'coordinates': 'Unity mesh local XYZ',
         'note': 'UV overlaps select every face sharing those texture pixels.'}
 
@@ -373,8 +469,8 @@ def _write_mesh(obj, tree, bones, operation):
                 for index in face:
                     buffer.extend(struct.pack('<I' if width == 4 else '<H', index - base))
         tree['m_IndexBuffer'] = bytes(buffer)
-    positions, weights = operation.get('positions', []), operation.get('weights', [])
-    if not isinstance(positions, list) or not isinstance(weights, list) or len(positions) > MAX_CHANGES or len(weights) > MAX_CHANGES:
+    positions, weights, rotations = (operation.get(name, []) for name in ('positions', 'weights', 'rotations'))
+    if any(not isinstance(rows, list) or len(rows) > MAX_CHANGES for rows in (positions, weights, rotations)):
         _fail('Too many vertex changes.')
     raw = bytearray(tree['m_VertexData']['m_DataSize'])
     if positions or weights:
@@ -382,7 +478,7 @@ def _write_mesh(obj, tree, bones, operation):
         buf = np.frombuffer(raw, np.uint8)
     seen = set()
     if positions:
-        if channels[0].get('format') != 0 or channels[0].get('dimension') != 3:
+        if not _position_writable(channels):
             _fail('Position editing requires Float32 vertex positions.')
         from sifas_mesh_baker import read_attr
         values = read_attr(buf, 0, channels, stride, start, count)
@@ -440,9 +536,18 @@ def _write_mesh(obj, tree, bones, operation):
                     tree['m_Skin'][vertex]['weight[' + str(slot) + ']'] = weight
         else:
             _fail('This mesh has no writable four-influence skin channel.')
+    rotations = _normalize_rotations(rotations, count)
+    if rotations:
+        _rotate_directions(tree, raw, rotations)
     tree['m_VertexData']['m_DataSize'] = bytes(raw)
     obj.save_typetree(tree)
-    return {'deletedFaces': len(removed), 'positions': len(positions), 'weights': len(weights)}
+    summary = {'deletedFaces': len(removed), 'positions': len(positions), 'weights': len(weights)}
+    if rotations:
+        operation['rotations'] = rotations
+        summary['rotations'] = len(rotations)
+    else:
+        operation.pop('rotations', None)
+    return summary
 
 
 
@@ -491,9 +596,9 @@ def export(token, state, output_dir, *, body_state=None):
     if size > MAX_REQUEST_BYTES or not isinstance(state['meshes'], list) or not 0 <= len(state['meshes']) <= 128:
         _fail('The mesh edit request exceeds the supported limit.')
     _check_archive_scope(session)
-    operations, seen = {}, set()
+    operations, recipe_operations, seen = {}, [], set()
     for operation in state['meshes']:
-        if not isinstance(operation, dict) or set(operation) - {'mesh', 'deleteFaces', 'positions', 'weights', 'uvMove'}:
+        if not isinstance(operation, dict) or set(operation) - {'mesh', 'uvMove', *VERTEX_EDITS}:
             _fail('Unsupported mesh edit property.')
         source = _identity(operation.get('mesh'), session)
         key = (source, operation['mesh']['file'], operation['mesh']['id'])
@@ -513,8 +618,10 @@ def export(token, state, output_dir, *, body_state=None):
                 _fail('Invalid UV enlargement selection.')
             if move['upscale'] == 'waifu2x' and not waifu_available():
                 _fail('Local Waifu2x is unavailable.')
-        elif not any(operation.get(name) for name in ('deleteFaces', 'positions', 'weights')):
+        elif not any(operation.get(name) for name in VERTEX_EDITS):
             _fail('Paint or change at least one vertex before saving.')
+        operation = dict(operation)
+        recipe_operations.append(operation)
         operations.setdefault(source, []).append(operation)
     validated_body = None
     if body_state is not None:
@@ -570,7 +677,7 @@ def export(token, state, output_dir, *, body_state=None):
             if moving_uv and len(changed) > model_edits.MAX_SOURCE_BYTES:
                 _fail('The UV copy exceeds the supported model size.')
             if validated_body and not moving_uv:
-                # Vertex positions and weights are source-local inputs to the
+                # Vertex positions, directions and weights are source-local inputs to the
                 # body bake. Apply them before evaluating the body transforms,
                 # matching the live skinning preview and avoiding overwriting
                 # baked positions with unscaled source-local coordinates.
@@ -609,7 +716,8 @@ def export(token, state, output_dir, *, body_state=None):
                         _fail('A mesh source is missing from its original costume archive.')
             else:
                 output.write_bytes(container['raw'])
-        recipe = {'version': 1, 'tool': 'mesh-tools', 'sources': [c['sha256'] for c in session['containers']], 'state': state, 'bodyState': validated_body}
+        recipe = {'version': 1, 'tool': 'mesh-tools', 'sources': [c['sha256'] for c in session['containers']],
+                  'state': {'version': 1, 'meshes': recipe_operations}, 'bodyState': validated_body}
         (temporary / 'mesh-recipe.json').write_text(json.dumps(recipe, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
         for container in session['containers']:
             if hashlib.sha256(model_edits._read(container['path'])).hexdigest() != container['sha256']:

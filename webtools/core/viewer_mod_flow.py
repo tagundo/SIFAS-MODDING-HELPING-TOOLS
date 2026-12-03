@@ -949,12 +949,12 @@ def restore_current(token, recipe):
     viewer_mesh_tools._check_archive_scope(session)
     seen = set()
     for operation in mesh["meshes"]:
-        if not isinstance(operation, dict) or set(operation) - {"mesh", "deleteFaces", "positions", "weights"}:
+        if not isinstance(operation, dict) or set(operation) - {"mesh", *viewer_mesh_tools.VERTEX_EDITS}:
             raise ValueError("Unsupported mesh edit property.")
         identity = operation.get("mesh")
         source = viewer_mesh_tools._identity(identity, session)
         key = (source, identity["file"], identity["id"])
-        if key in seen or not any(operation.get(name) for name in ("deleteFaces", "positions", "weights")):
+        if key in seen or not any(operation.get(name) for name in viewer_mesh_tools.VERTEX_EDITS):
             raise ValueError("The combined mesh recipe contains empty or duplicate operations.")
         seen.add(key)
         _, record = viewer_mesh_tools._record(session, identity)

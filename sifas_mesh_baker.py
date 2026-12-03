@@ -498,8 +498,9 @@ def read_attr(buf_u8, attr, chans, stride, start, vc):
     s, off, dim, fmt = ch["stream"], ch["offset"], ch["dimension"], ch["format"]
     block = _stream_view(buf_u8, s, stride, start, vc)
     raw = block[:, off:off + dim * FMT_BYTES[fmt]]
-    if fmt == 0:
-        return raw.copy().view("<f4").reshape(vc, dim).astype(np.float64)
+    if fmt in (0, 1):
+        float_format = "<f4" if fmt == 0 else "<f2"
+        return raw.copy().view(float_format).reshape(vc, dim).astype(np.float64)
     if fmt == 11:
         return raw.copy().view("<i4").reshape(vc, dim).astype(np.int64)
     if fmt == 10:
@@ -515,9 +516,11 @@ def write_attr(buf_u8, arr, attr, chans, stride, start, vc):
     ch = chans[attr]
     s, off, dim, fmt = ch["stream"], ch["offset"], ch["dimension"], ch["format"]
     block = _stream_view(buf_u8, s, stride, start, vc)
-    if fmt == 0:
-        packed = np.ascontiguousarray(arr[:, :dim], dtype="<f4").view(np.uint8)
-        block[:, off:off + dim * 4] = packed.reshape(vc, dim * 4)
+    if fmt in (0, 1):
+        float_format = "<f4" if fmt == 0 else "<f2"
+        size = dim * FMT_BYTES[fmt]
+        packed = np.ascontiguousarray(arr[:, :dim], dtype=float_format).view(np.uint8)
+        block[:, off:off + size] = packed.reshape(vc, size)
     elif fmt == 2:
         clamped = np.clip(arr[:, :dim] * 255.0 + 0.5, 0, 255).astype(np.uint8)
         block[:, off:off + dim] = clamped

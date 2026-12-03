@@ -49,6 +49,37 @@ class MeshRoundtripTests(unittest.TestCase):
         _, records = mesh._mesh_records(raw, 0)
         return records[0]
 
+    def open_with_tangents(self, tangent_format=0):
+        import numpy as np
+        from sifas_mesh_baker import stream_layout, write_attr
+        env, records = mesh._mesh_records(self.raw, 0)
+        tree = records[0][2]
+        count, channels, stride, start, _ = stream_layout(tree)
+        vertex_data = tree['m_VertexData']
+        raw = bytearray(vertex_data['m_DataSize'])
+        normals = np.tile([0., 1., 0.], (count, 1))
+        write_attr(np.frombuffer(raw, np.uint8), normals, 1, channels, stride, start, count)
+        channel = {'stream': max(stride) + 1, 'offset': 0, 'format': tangent_format, 'dimension': 4}
+        channels[2] = channel
+        _, _, _, starts, total = stream_layout(tree)
+        data = np.zeros((count, 4), dtype={0: '<f4', 1: '<f2', 3: 'i1'}[tangent_format])
+        magnitude = 127 if tangent_format == 3 else 1
+        data[:, 0] = magnitude
+        data[:, 3] = [-magnitude, magnitude] * (count // 2)
+        raw.extend(bytes(total - len(raw)))
+        offset = starts[channel['stream']]
+        raw[offset:offset + data.nbytes] = data.tobytes()
+        vertex_data['m_DataSize'] = bytes(raw)
+        records[0][1].save_typetree(tree)
+        original = env.file.save(packer='original')
+        self.source.write_bytes(original)
+        rig = model_viewer.prepare([str(self.source)], rigged=True,
+            face_context={'enabled': False, 'allow_download': False})['rig']
+        self.token = secrets.token_hex(16)
+        model_edits.register_session(self.token, [str(self.source)], rig)
+        self.ident = mesh.inspect(self.token)['meshes'][0]['mesh']
+        return original
+
     def test_data_has_original_uv_texture_bones_and_not_generated_coordinates(self):
         data = mesh.data(self.token, self.ident)
         self.assertEqual(len(data['positions']), 6)
@@ -57,6 +88,7 @@ class MeshRoundtripTests(unittest.TestCase):
         self.assertEqual(data['bones'], ['Move', 'LeftUpLeg', 'BreastSize'])
         self.assertTrue(data['texture'].startswith('data:image/png;base64,'))
         self.assertTrue(data['skinWritable']); self.assertTrue(data['positionWritable'])
+        self.assertTrue(data['rotationWritable'])
 
     def test_visible_static_mesh_without_textures_has_its_own_editing_capability(self):
         raw = (self.fixture.parent / 'viewer_triangle.unity').read_bytes()
@@ -124,6 +156,80 @@ class MeshRoundtripTests(unittest.TestCase):
         self.assertAlmostEqual(weights[2][1], 1 / 3, places=6)
         self.assertAlmostEqual(sum(weights[2]), 1., places=6)
         self.assertEqual(list(weights[0]), [1, 0, 0, 0])
+
+    def test_position_and_rotation_save_preserve_other_channels_and_tangent_handedness(self):
+        import numpy as np
+        from sifas_mesh_baker import stream_layout, read_attr
+
+        def attributes(tree):
+            count, channels, strides, starts, _ = stream_layout(tree)
+            raw = np.frombuffer(tree['m_VertexData']['m_DataSize'], np.uint8)
+            return [read_attr(raw, i, channels, strides, starts, count) for i in (0, 1, 2, 4, 12, 13)]
+
+        original = self.open_with_tangents()
+        self.assertTrue(mesh.data(self.token, self.ident)['rotationWritable'])
+        state = self.state(positions=[{'vertex': 2, 'position': [3., 2., -1.]}],
+                           rotations=[{'vertex': 2, 'quaternion': [0, 0, 1, 1]}])
+        result = self.save(state)
+        baked = self.output(result)[2]
+        after = attributes(baked)
+        _, original_records = mesh._mesh_records(original, 0)
+        before = attributes(original_records[0][2])
+        np.testing.assert_allclose(after[0][2], [3., 2., -1.])
+        np.testing.assert_allclose(after[1][2], [-1., 0., 0.], atol=1e-6)
+        np.testing.assert_allclose(after[2][2], [0., 1., 0., -1.], atol=1e-6)
+        others = [0, 1, 3, 4, 5]
+        for channel in (0, 1, 2):
+            np.testing.assert_array_equal(after[channel][others], before[channel][others])
+        for channel in (3, 4, 5):
+            np.testing.assert_array_equal(after[channel], before[channel])
+        self.assertEqual(baked['m_IndexBuffer'], original_records[0][2]['m_IndexBuffer'])
+        self.assertEqual(len(baked['m_SubMeshes']), len(original_records[0][2]['m_SubMeshes']))
+        self.assertGreaterEqual(baked['m_LocalAABB']['m_Center']['x'] + baked['m_LocalAABB']['m_Extent']['x'], 3.)
+        self.assertEqual(result['summary'][0]['rotations'], 1)
+        quaternion = result['recipe']['state']['meshes'][0]['rotations'][0]['quaternion']
+        self.assertAlmostEqual(sum(component ** 2 for component in quaternion), 1.)
+        self.assertEqual(state['meshes'][0]['rotations'][0]['quaternion'], [0, 0, 1, 1])
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_half_float_tangent_rotation_preserves_handedness_and_quantizes_once(self):
+        import math
+        import numpy as np
+        from sifas_mesh_baker import read_attr, stream_layout, write_attr
+        original = self.open_with_tangents(tangent_format=1)
+        self.assertTrue(mesh.data(self.token, self.ident)['rotationWritable'])
+        state = self.state(rotations=[{'vertex': 0, 'quaternion': [0, 0, math.sin(math.pi / 8), math.cos(math.pi / 8)]}])
+        result = self.save(state)
+        tree = self.output(result)[2]
+        count, channels, strides, starts, _ = stream_layout(tree)
+        raw = np.frombuffer(bytes(tree['m_VertexData']['m_DataSize']), np.uint8)
+        tangents = read_attr(raw, 2, channels, strides, starts, count)
+        expected = float(np.float16(math.sqrt(.5)))
+        np.testing.assert_array_equal(tangents[0], [expected, expected, 0., -1.])
+        self.assertLess(abs(tangents[0][0] - math.sqrt(.5)), 0.00025)
+        np.testing.assert_array_equal(tangents[1:], [[1., 0., 0., w] for w in [1., -1., 1., -1., 1.]])
+        # Mesh baking shares the Float16 writer and keeps these serialized values.
+        roundtrip = raw.copy()
+        write_attr(roundtrip, tangents, 2, channels, strides, starts, count)
+        np.testing.assert_array_equal(roundtrip, raw)
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_invalid_and_unsupported_rotations_publish_nothing(self):
+        rotation = {'vertex': 2, 'quaternion': [0, 0, 1, 1]}
+        for invalid in ([dict(rotation, vertex=6)], [dict(rotation, quaternion=[0, 0, 0, 0])],
+                        [dict(rotation, quaternion=[0, False, 0, 1])],
+                        [dict(rotation, quaternion=[0, 0, 10 ** 400, 1])],
+                        [dict(rotation, quaternion=[0, 0, 1])], [rotation, rotation]):
+            with self.subTest(invalid=invalid), self.assertRaises(mesh.MeshToolError):
+                self.save(self.state(rotations=invalid))
+        original = self.open_with_tangents(tangent_format=3)
+        capability = mesh.data(self.token, self.ident)
+        self.assertTrue(capability['positionWritable'])
+        self.assertFalse(capability['rotationWritable'])
+        with self.assertRaisesRegex(mesh.MeshToolError, 'writable.*direction channels'):
+            self.save(self.state(rotations=[rotation]))
+        self.assertFalse((self.base / 'out').exists())
+        self.assertEqual(self.source.read_bytes(), original)
 
     def test_body_edits_are_preserved_in_same_mesh_export(self):
         breast = next(r for r in self.editing['nodes'] if r['name'] == 'BreastSize')

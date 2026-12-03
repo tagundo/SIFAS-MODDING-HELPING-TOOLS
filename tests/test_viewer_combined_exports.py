@@ -117,6 +117,17 @@ class CombinedExportTests(unittest.TestCase):
         self.assertEqual(restored['state']['outlines'], [row])
         self.assertEqual(session['heldFaceOutlines'], [])
 
+    def test_rotation_only_recipe_restores_and_replays_exactly_once(self):
+        operations = self.mesh_state(rotations=[{'vertex': 0, 'quaternion': [1, 0, 0, 1]}])
+        first = self.export(self.empty, mesh_state=operations)
+        recipe = json.loads(Path(first['recipe_path']).read_text())
+        restored = flow.restore_current(self.token, recipe)
+        rotation = restored['mesh_state']['meshes'][0]['rotations'][0]
+        self.assertAlmostEqual(sum(value * value for value in rotation['quaternion']), 1.)
+        replay = self.export(restored['state'], mesh_state=restored['mesh_state'])
+        self.assertEqual(Path(first['preview_paths'][0]).read_bytes(), Path(replay['preview_paths'][0]).read_bytes())
+        self.assertEqual(Path(first['original_paths'][0]).read_bytes(), self.source.read_bytes())
+
     def test_mesh_body_physics_and_outline_share_one_real_serialized_export(self):
         breast = next(row for row in self.metadata['nodes'] if row['name'] == 'BreastSize')
         bone = next(row for row in self.metadata['physics']['components'] if row['kind'] == 'bone')
