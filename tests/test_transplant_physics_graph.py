@@ -182,14 +182,13 @@ def head_swing_costume(*, donor):
                    **{"image data": color * SIZE * SIZE})
     index[14].save_typetree(texture)
     mesh = set_uvs(index[1].read_typetree(), FREE if donor else HAIR)
+    renderer = index[12].read_typetree()
+    mesh["m_BoneNameHashes"] = [part._bone_name_hash(name) for name in part._smr_bone_names(index, renderer)]
     if donor:
-        renderer = index[12].read_typetree()
         renderer["m_Bones"].append(pointer(201))
         index[12].save_typetree(renderer)
         mesh["m_BindPose"].append(part._mat_dict(np.eye(4)))
-        if mesh.get("m_BoneNameHashes"):
-            mesh["m_BoneNameHashes"].append(part._bone_name_hash(
-                "SyntheticRig/Move/Head/Donor head group/Headdress/Pendant_Dyna"))
+        mesh["m_BoneNameHashes"].append(part._bone_name_hash("Headdress/Pendant_Dyna"))
         count, channels, strides, starts, _ = part.stream_layout(mesh)
         data = bytearray(mesh["m_VertexData"]["m_DataSize"])
         weights, bones = part.get_skin(np.frombuffer(data, np.uint8), mesh, channels, strides, starts, count)
@@ -263,6 +262,8 @@ class TransplantPhysicsGraphTests(unittest.TestCase):
         new_faces = part.submesh_triangles(mesh)[0][-1]
         np.testing.assert_array_equal(weights[new_faces, 0], np.ones(3))
         self.assertEqual({renderer["m_Bones"][value]["m_PathID"] for value in bones[new_faces, 0]}, {owner_transform.path_id})
+        self.assertEqual(mesh["m_BoneNameHashes"][bones[new_faces[0], 0]],
+                         part._bone_name_hash("Headdress/Pendant_Dyna"))
 
     def test_shared_native_physics_sync_keeps_pending_injected_chain_bytes_and_siblings(self):
         target_raw, donor_raw = shared_skirt_and_tail()

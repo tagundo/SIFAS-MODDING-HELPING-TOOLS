@@ -2650,13 +2650,20 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     # m_BoneNameHashes must stay aligned with m_BindPose if the mesh uses them.
     bnh = t_mesh_tt.get("m_BoneNameHashes")
     if isinstance(bnh, list) and bnh:
-        from graft_game_rules import _path as transform_path
+        from graft_game_rules import _path as transform_path, head_game_object_paths
         if injected_ids:
             _, target_file = _serialized_file(target)
             objects = target_file.objects
             transforms = {pid: obj.read_typetree() for pid, obj in objects.items() if obj.type.name == "Transform"}
+            head_mesh = t_smr_tt["m_GameObject"]["m_PathID"] in head_game_object_paths(tid, target_paths)
             for di in injected_ids:
-                bnh.append(_bone_name_hash(transform_path(objects, transforms, name2tf[d_keys[di]])))
+                key = d_keys[di]
+                # Hair mesh hashes start below Head_All, as in the stock skin palette.
+                if head_mesh and isinstance(key, tuple):
+                    path = "/".join(key)
+                else:
+                    path = transform_path(objects, transforms, name2tf[key])
+                bnh.append(_bone_name_hash(path))
         if rigid_head is not None:
             bnh.append(rigid_head[2])
         t_mesh_tt["m_BoneNameHashes"] = bnh
