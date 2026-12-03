@@ -102,6 +102,8 @@
   var statusError = false;
   var statusDetail = "";
   var destroyed = false;
+  var swingSubdividing = false;
+  var swingMessage = null;
   var renderedFrames = 0;
   var framingState = null;
   // Fitting is explicit, never a render-loop task. Bound the optional precise
@@ -111,7 +113,7 @@
 
   function node(id) { return document.getElementById(id); }
   function workbenchBusy() {
-    return !!(meshToolsController && (meshToolsController.getStatus ? meshToolsController.getStatus() : meshToolsController.getState()).busy ||
+    return !!(swingSubdividing || meshToolsController && (meshToolsController.getStatus ? meshToolsController.getStatus() : meshToolsController.getState()).busy ||
       transplantController && transplantController.getState().busy);
   }
   function meshDraftPending() { return !!(meshToolsController && (meshToolsController.getStatus ? meshToolsController.getStatus() : meshToolsController.getState()).dirty); }
@@ -146,9 +148,86 @@
     if (transplantController) transplantController.refresh();
     if (outlineController) outlineController.refresh();
     refreshMotionLibrary();
+    refreshSwingSubdivision();
     if (interactionController) interactionController.refresh();
   }
   function t(key) { return config && config.translate ? config.translate(key) : key; }
+  function swingChoices() {
+    var editing = metadata && metadata.editing;
+    return editing && editing.swingSubdivision || [];
+  }
+  function swingChoiceKey(choice) { return choice.source + "/" + choice.group; }
+  function selectedSwingChoice() {
+    var select = node("viewer-swing-garment");
+    return swingChoices().find(function (choice) { return swingChoiceKey(choice) === select.value; });
+  }
+  function refreshSwingSubdivision() {
+    var garment = node("viewer-swing-garment");
+    if (!garment) return;
+    var choices = swingChoices(), previous = garment.value;
+    var labels = choices.map(function (choice) {
+      var garmentName = t(choice.group === "skirt" ? "Skirt" : "Cape");
+      return choices.length > 1 ? garmentName + " · " +
+        (sourceLabel(choice.source) || modelLabel(loadedPaths[choice.source] || loadedPaths[0]) || String(choice.source + 1)) : garmentName;
+    });
+    if (garment.options.length !== choices.length || choices.some(function (choice, index) {
+      return garment.options[index].value !== swingChoiceKey(choice) || garment.options[index].textContent !== labels[index];
+    })) {
+      garment.replaceChildren();
+      choices.forEach(function (choice, index) { garment.appendChild(new Option(labels[index], swingChoiceKey(choice))); });
+      if (choices.some(function (choice) { return swingChoiceKey(choice) === previous; })) garment.value = previous;
+    }
+    var choice = selectedSwingChoice(), segments = node("viewer-swing-segments"), radius = node("viewer-swing-radius");
+    var saved = persistenceController && persistenceController.getState();
+    var disabled = !choice || !model || loading || lost || workbenchBusy() ||
+      saved && (saved.busy || saved.reviewingSaved) || !sameSelection(loadedPaths, loadedAutoFace, loadedVariants);
+    var blocked = textureToolsController && textureToolsController.hasPending() ?
+      "Apply or cancel the texture preview before saving." : meshSelectionPending() ? "Apply selected face deletions before saving." : "";
+    garment.disabled = segments.disabled = radius.disabled = !!disabled;
+    node("viewer-swing-hip-label").hidden = !choice || !choice.hip;
+    node("viewer-swing-hip").disabled = !!disabled || !choice || !choice.hip;
+    node("viewer-swing-save").disabled = !!disabled || !!blocked;
+    var count = node("viewer-swing-count");
+    var text = choice ? t("Adds {bones} swing bones across {links} upper links.")
+      .replace("{bones}", choice.links * (Number(segments.value) - 1)).replace("{links}", choice.links) :
+      t(model ? "No upper skirt or cape swing links are available to split." : "Open a model first.");
+    if (count.textContent !== text) count.textContent = text;
+    var status = node("viewer-swing-status");
+    text = swingMessage ? t(swingMessage.key).replace("{bones}", swingMessage.bones || "")
+      .replace("{path}", function () { return swingMessage.path || ""; }) + (swingMessage.detail ? " " + t(swingMessage.detail) : "") : t(blocked);
+    if (status.textContent !== text) status.textContent = text;
+    status.classList.toggle("error", !!(swingMessage && swingMessage.error));
+    status.hidden = !text;
+  }
+  async function saveSwingSubdivision() {
+    var choice = selectedSwingChoice();
+    if (!choice || node("viewer-swing-save").disabled) return;
+    var result, copyPath;
+    try {
+      var before = captureViewerCheckpoint();
+      var subdivision = { source: choice.source, group: choice.group, segments: Number(node("viewer-swing-segments").value),
+        radius: Number(node("viewer-swing-radius").value), hip: choice.hip && node("viewer-swing-hip").checked };
+      swingSubdividing = true;
+      swingMessage = { key: "Saving the subdivided costume…" };
+      workbenchChanged();
+      var response = await window.fetch("/api/viewer/mesh/swing-subdivision", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: metadata.editing.token, state: before.meshState || { version: 1, meshes: [] },
+          bodyState: before.authoring, subdivision: subdivision }) });
+      result = await response.json();
+      if (!response.ok || result.error) throw new Error(result.error || response.statusText);
+      copyPath = result.subdivided_path;
+      var opened = await openTransplantFiles(result.preview_paths, result.preview_variants, before);
+      swingMessage = opened ? { key: "Opened a copy with {bones} new swing bones.", bones: result.summary.find(function (row) {
+        return row.addedBones;
+      }).addedBones } : { key: "Saved subdivided copy at {path}.", path: copyPath };
+    } catch (error) {
+      swingMessage = copyPath ? { key: "Saved subdivided copy at {path}.", path: copyPath, detail: error.message, error: true } :
+        { key: "The garment swing bones could not be subdivided.", detail: error.message, error: true };
+    } finally {
+      swingSubdividing = false;
+      if (!destroyed) workbenchChanged();
+    }
+  }
   function interactionSources() {
     var uvMoveTitle = node("viewer-texture-uv-move-toggle");
     return [
@@ -709,6 +788,7 @@
     if (textureToolsController) textureToolsController.refresh();
     if (transplantController) transplantController.refresh();
     if (accessoryController) accessoryController.refresh();
+    refreshSwingSubdivision();
     if (interactionController) interactionController.refresh();
   }
 
@@ -730,6 +810,7 @@
     if (outlineController) outlineController.refresh();
     refreshMinimizeButton();
     refreshMotionLibrary();
+    refreshSwingSubdivision();
     if (interactionController) interactionController.refresh();
   }
 
@@ -1835,6 +1916,7 @@
     retain = retain && retain.preserveMotionInputs ? retain : null;
     if (!paths.length) { setStatus("Choose a costume file to begin.", true); return; }
     if (!ensureRenderer()) return;
+    if (!swingSubdividing) swingMessage = null;
     var current = ++generation;
     if (controller) controller.abort();
     if (discardPendingPreview) discardPendingPreview();
@@ -2386,7 +2468,7 @@
         var saved = persistenceController && persistenceController.getState();
         return { modelId: metadata && metadata.id, editing: bodyEditingMetadata(), rig: rigController,
           busy: !!(saved && saved.busy), reviewingSaved: !!(saved && saved.reviewingSaved),
-          current: !!model && !loading && !lost && sameSelection(loadedPaths, loadedAutoFace, loadedVariants) };
+          current: !!model && !loading && !lost && !swingSubdividing && sameSelection(loadedPaths, loadedAutoFace, loadedVariants) };
       },
       onChange: function () { requestRender(); if (persistenceController) persistenceController.refresh(); }
     });
@@ -2406,6 +2488,7 @@
         if (textureToolsController) textureToolsController.refresh();
         if (accessoryController) accessoryController.refresh();
         if (outlineController) outlineController.refresh();
+        refreshSwingSubdivision();
         if (interactionController) interactionController.refresh();
       },
       restoreTextureState: function (rows) { return restoreTextureState({ textures: rows }); },
@@ -2476,7 +2559,7 @@
       getRuntime: function () { return { model: model, scene: scene, renderer: renderer, camera: camera,
         controls: controls, rig: rigController, stage: node("viewer-stage"),
         domElement: renderer && renderer.domElement, requestRender: requestRender }; },
-      isInteractive: function () { return !!model && !loading && !lost &&
+      isInteractive: function () { return !!model && !loading && !lost && !swingSubdividing &&
         !(persistenceController && persistenceController.getState().busy) &&
         !(textureToolsController && textureToolsController.hasPending()) &&
         !(transplantController && transplantController.getState().busy) && sameSelection(loadedPaths, loadedAutoFace, loadedVariants); },
@@ -2526,7 +2609,7 @@
       getRuntime: function () { return { model: model, scene: scene, renderer: renderer, camera: camera,
         controls: controls, rig: rigController, materialController: materialController, metadata: metadata,
         domElement: renderer && renderer.domElement, requestRender: requestRender }; },
-      isInteractive: function () { return !loading && !lost && !(persistenceController && persistenceController.getState().busy) &&
+      isInteractive: function () { return !loading && !lost && !swingSubdividing && !(persistenceController && persistenceController.getState().busy) &&
         !(transplantController && transplantController.getState().busy); },
       isReadOnly: function () { return !!(persistenceController && persistenceController.getState().reviewingSaved); },
       isSceneInteractive: function () { return !loading && !lost && !!model; },
@@ -2557,7 +2640,7 @@
         getMeshEdits: function () { return meshToolsController && meshToolsController.getEdits ? meshToolsController.getEdits() : null; },
         meshTools: meshToolsController && (meshToolsController.getStatus ? meshToolsController.getStatus() : meshToolsController.getState()),
         texturePending: !!(textureToolsController && textureToolsController.hasPending()),
-        current: !!model && !loading && !lost && sameSelection(loadedPaths, loadedAutoFace, loadedVariants) }; },
+        current: !!model && !loading && !lost && !swingSubdividing && sameSelection(loadedPaths, loadedAutoFace, loadedVariants) }; },
       pickFile: function (callback) { containViewerPicker(); config.pickFile(callback); },
       busyChanged: workbenchChanged,
       captureCheckpoint: captureViewerCheckpoint,
@@ -2565,6 +2648,10 @@
       openFiles: openTransplantFiles
     });
     ensureInteractionTools();
+    ["viewer-swing-garment", "viewer-swing-segments"].forEach(function (id) {
+      listenLayout(node(id), "change", function () { swingMessage = null; refreshSwingSubdivision(); });
+    });
+    listenLayout(node("viewer-swing-save"), "click", saveSwingSubdivision);
     function pickCompanion() {
       if (paths.length >= MAX_FILES) return;
       containViewerPicker();
@@ -2757,6 +2844,7 @@
     showFaceStatus();
     if (rigController) rigController.updateLanguage();
     refreshMotionLibrary();
+    refreshSwingSubdivision();
     if (persistenceController) persistenceController.updateLanguage();
     if (meshToolsController) meshToolsController.updateLanguage();
     if (textureToolsController) textureToolsController.updateLanguage();

@@ -480,7 +480,7 @@ def _check_archive_scope(session):
                             raise
 
 
-def export(token, state, output_dir, *, body_state=None):
+def export(token, state, output_dir, *, body_state=None, subdivision=None):
     session = _session(token)
     if not isinstance(state, dict) or set(state) != {'version', 'meshes'} or type(state.get('version')) is not int or state['version'] != 1:
         _fail('Invalid mesh edit state.')
@@ -491,6 +491,13 @@ def export(token, state, output_dir, *, body_state=None):
     if size > MAX_REQUEST_BYTES or not isinstance(state['meshes'], list) or not 0 <= len(state['meshes']) <= 128:
         _fail('The mesh edit request exceeds the supported limit.')
     _check_archive_scope(session)
+    if subdivision is not None:
+        from . import viewer_swing_segments
+        subdivision = viewer_swing_segments.validate(subdivision)
+        choice = next((row for row in session.get('swingSubdivision', [])
+                       if row['source'] == subdivision['source'] and row['group'] == subdivision['group']), None)
+        if choice is None or (subdivision['hip'] and not choice['hip']):
+            _fail('This model has no matching upper swing links or Hips collider.')
     operations, seen = {}, set()
     for operation in state['meshes']:
         if not isinstance(operation, dict) or set(operation) - {'mesh', 'deleteFaces', 'positions', 'weights', 'uvMove'}:
@@ -529,11 +536,22 @@ def export(token, state, output_dir, *, body_state=None):
             if hashlib.sha256(model_edits._read(container['path'])).hexdigest() != container['sha256']:
                 _fail('An original model changed after opening. Reopen it before saving.')
         replacements, summary = {}, []
+
+        def subdivide_source(index, raw):
+            if subdivision is None or subdivision['source'] != index:
+                return raw
+            refined, result = viewer_swing_segments.refine(raw, subdivision)
+            if len(refined) > model_edits.MAX_SOURCE_BYTES:
+                _fail('The subdivided costume exceeds the supported model size.')
+            summary.append(result)
+            return refined
+
         for index, source in enumerate(session['sources']):
             raw = source['raw']
             if index not in operations:
                 if validated_body:
                     raw, _ = model_edits.edit_source_state(session, index, validated_body)
+                raw = subdivide_source(index, raw)
                 if raw != source['raw']:
                     replacements[(source['container'], source['member'])] = raw
                 continue
@@ -585,7 +603,7 @@ def export(token, state, output_dir, *, body_state=None):
             for operation in operations[index]:
                 ident = operation['mesh']; record = checked[(ident['file'], ident['id'])]
                 _triangles(record[2], record[2]['m_VertexData']['m_VertexCount'])
-            replacements[(source['container'], source['member'])] = changed
+            replacements[(source['container'], source['member'])] = subdivide_source(index, changed)
         root = model_edits._safe_root(output_dir)
         temporary = Path(tempfile.mkdtemp(prefix='.mesh-edit-', dir=root))
         (temporary / 'models').mkdir(); (temporary / 'originals').mkdir()
@@ -610,18 +628,28 @@ def export(token, state, output_dir, *, body_state=None):
             else:
                 output.write_bytes(container['raw'])
         recipe = {'version': 1, 'tool': 'mesh-tools', 'sources': [c['sha256'] for c in session['containers']], 'state': state, 'bodyState': validated_body}
-        (temporary / 'mesh-recipe.json').write_text(json.dumps(recipe, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
+        recipe_name = 'mesh-recipe.json'
+        directory_prefix = 'mesh-edit-'
+        if subdivision is not None:
+            recipe.update(tool='swing-subdivision', subdivision=subdivision)
+            recipe_name = 'swing-subdivision.json'
+            directory_prefix = 'swing-subdivision-'
+        (temporary / recipe_name).write_text(json.dumps(recipe, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
         for container in session['containers']:
             if hashlib.sha256(model_edits._read(container['path'])).hexdigest() != container['sha256']:
                 _fail('An original model changed while saving. No output was published.')
-        final = root / ('mesh-edit-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(4))
+        final = root / (directory_prefix + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(4))
         temporary.rename(final); temporary = None
-        return {'recipe': recipe, 'recipe_path': str(final / 'mesh-recipe.json'),
+        result = {'recipe': recipe, 'recipe_path': str(final / recipe_name),
             'preview_paths': [str(final / 'models' / n) for n in names],
-            'output_paths': [str(final / 'models' / n) for n in names] + [str(final / 'mesh-recipe.json')],
+            'output_paths': [str(final / 'models' / n) for n in names] + [str(final / recipe_name)],
             'original_paths': [str(final / 'originals' / n) for n in names],
             'preview_variants': dict(session['variants']), 'original_variants': dict(session['variants']),
             'summary': summary, 'originals_preserved': True}
+        if subdivision is not None:
+            container = session['sources'][subdivision['source']]['container']
+            result['subdivided_path'] = result['preview_paths'][container]
+        return result
     finally:
         if temporary is not None:
             shutil.rmtree(temporary, ignore_errors=True)

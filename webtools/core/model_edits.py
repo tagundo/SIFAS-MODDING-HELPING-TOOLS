@@ -215,7 +215,7 @@ def _inspect(raw, *, saved_scaling=True):
     if len(transforms) > MAX_EDITS:
         _fail("This model has too many transforms for persistent editing.")
     if not saved_scaling:
-        return {"objects": objects, "transforms": transforms, "names": names, "parents": parents}
+        return {"env": env, "objects": objects, "transforms": transforms, "names": names, "parents": parents}
     effective = copy.deepcopy(authored)
     conflicts = set()
     for obj in all_objects:
@@ -421,12 +421,15 @@ def register_session(model_id, paths, rig, *, originals=None, origins=None,
     body_editing_reason = ("" if body_editing_available else "This model has no editable rig." if not editable_rig else
                            "No original writable body nodes were found.")
     physics = viewer_physics.make_catalog(physics_records, physics_managers)
+    from .viewer_swing_segments import choices as swing_choices
+    swing_subdivision = swing_choices(
+        [row for row in physics_records if row["sourceIndex"] < selected_count], physics_managers)
     session = {"expires": time.monotonic() + SESSION_SECONDS, "bytes": captured_bytes,
                "containers": containers, "sources": sources, "targets": targets,
                "outlineOnlySources": set(range(selected_count, len(paths))),
                "bodyEditingAvailable": body_editing_available,
                "meshEditKeys": mesh_keys,
-               "physics": physics, "outlines": outlines, "textures": textures,
+               "physics": physics, "swingSubdivision": swing_subdivision, "outlines": outlines, "textures": textures,
                "variants": {str(container_ids[path]): choice for path, choice in variants.items()},
                "readOnlySkinJoints": {node for node in rig.get("readOnlySkinJoints", []) if node in targets},
                "busy": threading.Lock()}
@@ -453,6 +456,7 @@ def register_session(model_id, paths, rig, *, originals=None, origins=None,
             }, sort_keys=True, separators=(",", ":")).encode()),
             "scope": "Observed MV tracks guide recommendations; other songs may differ.",
             "physics": copy.deepcopy(physics),
+            "swingSubdivision": copy.deepcopy(swing_subdivision),
             "outlines": copy.deepcopy(outlines),
             "textures": copy.deepcopy(textures),
             "originalsPreserved": True, "supported": supported}

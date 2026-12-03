@@ -243,6 +243,22 @@
             <div id="viewer-pose-gaze"></div>
             <p id="viewer-rig-status" class="viewer-render-note" role="status"></p>
           </details>
+          <details id="viewer-swing-subdivision" class="viewer-adjustments" data-panel-setting="true" data-panel-title="Subdivide garment swing bones">
+            <summary data-i18n="Subdivide garment swing bones">Subdivide garment swing bones</summary>
+            <div class="viewer-swing-fields">
+              <label class="viewer-swing-garment"><span data-i18n="Garment">Garment</span><select id="viewer-swing-garment" disabled></select></label>
+              <label><span data-i18n="Segments per upper link">Segments per upper link</span><select id="viewer-swing-segments" disabled>
+                <option value="2" selected>2</option><option value="3">3</option>
+              </select></label>
+              <label><span data-i18n="New contact radius (% of original)">New contact radius (% of original)</span><select id="viewer-swing-radius" disabled>
+                <option value="50">50%</option><option value="75" selected>75%</option><option value="100">100%</option>
+              </select></label>
+              <label id="viewer-swing-hip-label" class="viewer-swing-hip" hidden><input id="viewer-swing-hip" type="checkbox" checked disabled><span data-i18n="Use the existing Hips collider near the waist">Use the existing Hips collider near the waist</span></label>
+            </div>
+            <p class="viewer-render-note" id="viewer-swing-count"></p>
+            <button type="button" id="viewer-swing-save" data-i18n="Save copy and open" disabled>Save copy and open</button>
+            <p class="viewer-render-note" id="viewer-swing-status" role="status"></p>
+          </details>
           <div id="viewer-texture-tool-slot" data-panel-setting="true" data-panel-title="Texture editor" aria-label="Texture editor" data-i18n-aria-label="Texture editor"></div>
           <details id="viewer-expression-adjustments" class="viewer-adjustments viewer-expression-adjustments">
             <summary><span id="viewer-expression-title" data-i18n="Facial expression">Facial expression</span></summary>
