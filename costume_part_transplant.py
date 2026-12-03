@@ -72,6 +72,7 @@ import json as _json
 import argparse
 import importlib
 import subprocess
+import tempfile
 
 
 # --------------------------------------------------------------------------
@@ -781,7 +782,7 @@ def assemble_appended_buffer(tree, target_u8, append_attrs, new_vc):
 
 
 def collect_append_attrs(donor_tree, donor_u8, used, new_BI, new_W,
-                         target_tree, mesh_root_delta=None):
+                         target_tree, mesh_root_delta=None, reflected=False):
     """Gather the per-channel values for the appended (part) vertices, sampled from
     the donor mesh at the `used` vertices. Skin channels (12/13) use the remapped
     new_BI / new_W. Positions/normals/tangents are moved by `mesh_root_delta`
@@ -826,13 +827,15 @@ def collect_append_attrs(donor_tree, donor_u8, used, new_BI, new_W,
             n = np.linalg.norm(v[:, :3], axis=1, keepdims=True)
             n[n == 0] = 1.0
             v[:, :3] = v[:, :3] / n
+            if reflected and attr == ATTR_TANGENT and v.shape[1] == 4:
+                v[:, 3] *= -1
             vals = v
         out[attr] = vals
     return out
 
 
 def splice_mesh(target_tree, donor_tree, part_tris_donor, used, new_BI, new_W,
-                appended_bindposes, mesh_root_delta=None, new_submesh=False):
+                appended_bindposes, mesh_root_delta=None, new_submesh=False, reflected=False):
     """In-place splice of the part geometry into target_tree. Returns stats dict.
 
     target_tree / donor_tree are Unity Mesh typetrees. part_tris_donor are donor
@@ -854,7 +857,7 @@ def splice_mesh(target_tree, donor_tree, part_tris_donor, used, new_BI, new_W,
     target_u8 = np.frombuffer(bytearray(target_tree["m_VertexData"]["m_DataSize"]), np.uint8)
     append_attrs = collect_append_attrs(donor_tree, np.frombuffer(
         bytearray(donor_tree["m_VertexData"]["m_DataSize"]), np.uint8),
-        used, new_BI, new_W, target_tree, mesh_root_delta)
+        used, new_BI, new_W, target_tree, mesh_root_delta, reflected)
     new_buf = assemble_appended_buffer(target_tree, target_u8, append_attrs, new_vc)
     target_tree["m_VertexData"]["m_VertexCount"] = new_vc
     target_tree["m_VertexData"]["m_DataSize"] = new_buf
@@ -2110,6 +2113,241 @@ def part_hierarchy(bundle_path, renderer=None, *, environment=None):
     return output
 
 
+def _rigid_reference(owner, pointer, kind):
+    if not isinstance(pointer, dict) or pointer.get("m_FileID", 0):
+        return None
+    obj = owner.assets_file.objects.get(pointer.get("m_PathID"))
+    return obj if obj is not None and obj.type.name == kind else None
+
+
+def _rigid_component(game_object, kind):
+    tree = game_object.read_typetree()
+    matches = [_rigid_reference(game_object, row.get("component"), kind)
+               for row in tree.get("m_Component", [])]
+    matches = [obj for obj in matches if obj is not None]
+    if len(matches) != 1:
+        raise ValueError(f"The rigid donor or receiver has no unique local {kind} component.")
+    return matches[0]
+
+
+def _rigid_transform_chain(transform):
+    chain, visited = [], set()
+    while transform is not None:
+        if transform.path_id in visited or len(chain) >= 512:
+            raise ValueError("The rigid attachment has an invalid Transform hierarchy.")
+        visited.add(transform.path_id)
+        tree = transform.read_typetree()
+        game_object = _rigid_reference(transform, tree.get("m_GameObject"), "GameObject")
+        if game_object is None:
+            raise ValueError("The rigid attachment has a Transform without a local GameObject.")
+        name = game_object.read_typetree().get("m_Name")
+        t, q, s = (tree.get(key, {}) for key in ("m_LocalPosition", "m_LocalRotation", "m_LocalScale"))
+        try:
+            translation = np.asarray([t[k] for k in "xyz"], float)
+            rotation = np.asarray([q[k] for k in "xyzw"], float)
+            scale = np.asarray([s[k] for k in "xyz"], float)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("The rigid attachment has an invalid local Transform.") from error
+        length = np.linalg.norm(rotation)
+        if (not np.isfinite(np.r_[translation, rotation, scale, length]).all()
+                or length < 1e-8 or np.any(np.abs(scale) < 1e-8)):
+            raise ValueError("The rigid attachment has an invalid local Transform.")
+        chain.append((transform, name, _trs(translation, rotation / length, scale)))
+        parent = tree.get("m_Father", {})
+        if not parent.get("m_PathID") and not parent.get("m_FileID"):
+            break
+        transform = _rigid_reference(transform, parent, "Transform")
+        if transform is None:
+            raise ValueError("The rigid attachment has a nonlocal or missing parent Transform.")
+    return chain
+
+
+def _rigid_chain_matrix(chain):
+    matrix = np.eye(4)
+    for _, _, local in chain:
+        matrix = local @ matrix
+    return matrix
+
+
+def _rigid_head_rigs(renderer):
+    from graft_game_compat import _script_identity
+    objects = renderer.assets_file.objects
+    for obj in objects.values():
+        if obj.type.name != "MonoBehaviour":
+            continue
+        tree = _safe_tt(obj) or {}
+        if "head" not in tree or "headAll" not in tree:
+            continue
+        if _script_identity(objects, obj, tree) != ("LLAS.Components.Members", "BodyPartManager", "Assembly-CSharp"):
+            continue
+        head = _rigid_reference(obj, tree["head"], "GameObject")
+        group = _rigid_reference(obj, tree["headAll"], "GameObject")
+        if head is None or group is None:
+            raise ValueError("The costume's head rig has a nonlocal or missing attachment.")
+        yield _rigid_component(head, "Transform"), _rigid_component(group, "Transform")
+
+
+def rigid_donor_geometry(environment, renderer):
+    """Exact rigid MeshFilter geometry and its authored rig attachment.
+
+    Triangles are returned in renderer material order. Their row IDs are the
+    same in the donor picker and the transplant. No Unity objects are written.
+    """
+    from graft_game_compat import _script_identity
+    try:
+        renderer_id = int(getattr(renderer, "path_id", renderer))
+    except (TypeError, ValueError) as error:
+        raise ValueError("Choose a valid rigid donor renderer ID.") from error
+    matches = [obj for obj in environment.objects if obj.path_id == renderer_id]
+    if len(matches) != 1 or matches[0].type.name != "MeshRenderer":
+        raise ValueError("Choose an unambiguous rigid donor renderer in the costume file.")
+    renderer = matches[0]
+    tree = renderer.read_typetree()
+    game_object = _rigid_reference(renderer, tree.get("m_GameObject"), "GameObject")
+    if game_object is None:
+        raise ValueError("The rigid donor renderer has no local GameObject.")
+    if _rigid_component(game_object, "MeshRenderer") is not renderer:
+        raise ValueError("The rigid donor renderer and its GameObject disagree.")
+    chain = _rigid_transform_chain(_rigid_component(game_object, "Transform"))
+    if any(name in ("mesh_face", "mesh_facedots") for _, name, _ in chain):
+        raise ValueError("The game's facial expression geometry cannot be a rigid graft.")
+
+    transforms = {obj.path_id for obj, _, _ in chain}
+    ancestors = {obj.read_typetree()["m_GameObject"]["m_PathID"] for obj, _, _ in chain}
+    objects = renderer.assets_file.objects
+    for obj in objects.values():
+        if obj.type.name != "MonoBehaviour":
+            continue
+        behaviour = _safe_tt(obj) or {}
+        owner = _rigid_reference(obj, behaviour.get("m_GameObject"), "GameObject")
+        if (owner is not None and owner.path_id in ancestors
+                and _script_identity(objects, obj, behaviour) == ("LLAS.Components.Members", "MemberFace", "Assembly-CSharp")):
+            raise ValueError("The game's facial expression geometry cannot be a rigid graft.")
+
+    head_ids = {head.path_id for head, group in _rigid_head_rigs(renderer)
+                if head.path_id in transforms or group.path_id in transforms}
+    if len(head_ids) > 1 or not head_ids.issubset(transforms):
+        raise ValueError("The rigid donor's head attachment is ambiguous.")
+    skin_bones = set()
+    for obj in renderer.assets_file.objects.values():
+        if obj.type.name == "SkinnedMeshRenderer":
+            skin_bones.update(ref["m_PathID"] for ref in obj.read_typetree().get("m_Bones", [])
+                              if not ref.get("m_FileID", 0))
+    eligible = [i for i, (obj, name, _) in enumerate(chain) if name and obj.path_id in (head_ids or skin_bones)]
+    if not eligible:
+        raise ValueError("The rigid donor is outside the costume's skinned bone hierarchy.")
+    # Intermediate ancestors under a proven rig may be unweighted in the
+    # donor. Match them when the receiving renderer actually skins to them.
+    anchors = (eligible if head_ids else
+               [i for i, (_, name, _) in enumerate(chain) if name and (i in eligible or 0 < i < eligible[-1])])
+
+    mesh_filter = _rigid_component(game_object, "MeshFilter")
+    filter_tree = mesh_filter.read_typetree()
+    if _rigid_reference(mesh_filter, filter_tree.get("m_GameObject"), "GameObject") is not game_object:
+        raise ValueError("The rigid donor MeshFilter and its GameObject disagree.")
+    mesh = _rigid_reference(mesh_filter, filter_tree.get("m_Mesh"), "Mesh")
+    if mesh is None:
+        raise ValueError("The rigid donor MeshFilter has no local mesh.")
+    mesh_tree = mesh.read_typetree()
+    if mesh_tree.get("m_BindPose") or mesh_tree.get("m_Skin"):
+        raise ValueError("The rigid donor mesh contains unsupported skin data.")
+    try:
+        count, channels, strides, starts, _ = stream_layout(mesh_tree)
+        if not 0 < count <= 100000:
+            raise ValueError("The rigid donor exceeds the transplant vertex limit or has no vertices.")
+        data = np.frombuffer(bytes(mesh_tree["m_VertexData"]["m_DataSize"]), np.uint8)
+        positions = read_attr(data, ATTR_POS, channels, strides, starts, count)
+        uv = read_attr(data, ATTR_UV0, channels, strides, starts, count)
+        groups = submesh_triangles(mesh_tree)
+    except (KeyError, TypeError, NotImplementedError) as error:
+        raise ValueError("The rigid donor uses an unsupported vertex or index format.") from error
+    if (positions is None or positions.shape != (count, 3) or not np.isfinite(positions).all()
+            or uv is None or uv.shape[1] < 2 or not np.isfinite(uv[:, :2]).all()):
+        raise ValueError("The rigid donor has invalid positions or UV coordinates.")
+    triangle_count = sum(map(len, groups))
+    if not 0 < triangle_count <= 200000:
+        raise ValueError("The rigid donor exceeds the transplant triangle limit or has no triangles.")
+    triangles = np.concatenate(groups)
+    if np.any((triangles < 0) | (triangles >= count)):
+        raise ValueError("The rigid donor has triangle indices outside its mesh.")
+    materials = tree.get("m_Materials", [])
+    if len(materials) != len(groups) or any(_rigid_reference(renderer, ref, "Material") is None for ref in materials):
+        raise ValueError("The rigid donor needs one local material for each submesh.")
+    return {"renderer": renderer, "mesh": mesh, "mesh_tree": mesh_tree, "name": chain[0][1],
+            "positions": positions, "triangles": triangles, "groups": groups, "materials": materials,
+            "anchor": chain[eligible[0]][1], "chain": chain, "anchors": anchors, "head": bool(head_ids)}
+
+
+def _rigid_target_attachment(rigid, target, renderer_tree, mesh_tree):
+    bones = renderer_tree.get("m_Bones", [])
+    bind_poses = mesh_tree.get("m_BindPose", [])
+    if not bones or len(bones) != len(bind_poses):
+        raise ValueError("The receiving mesh has no valid skin bone and bind-pose list.")
+    _, channels, _, _, _ = stream_layout(mesh_tree)
+    if not mesh_tree.get("m_Skin") and (len(channels) <= ATTR_BLENDINDICES
+            or not channels[ATTR_BLENDWEIGHT].get("dimension") or not channels[ATTR_BLENDINDICES].get("dimension")):
+        raise ValueError("The receiving mesh has no writable skin weights.")
+    target_bones = [_rigid_reference(target, pointer, "Transform") for pointer in bones]
+    target_ids = [obj.path_id if obj is not None else None for obj in target_bones]
+    chain = rigid["chain"]
+    if rigid["head"]:
+        source_index = rigid["anchors"][0]
+        target_object = _rigid_reference(target, renderer_tree.get("m_GameObject"), "GameObject")
+        if target_object is None:
+            raise ValueError("The receiving renderer has no local GameObject.")
+        target_chain = _rigid_transform_chain(_rigid_component(target_object, "Transform"))
+        targets = {obj.path_id for obj, _, _ in target_chain}
+        heads = [head for head, group in _rigid_head_rigs(target)
+                 if head.path_id in target_ids or group.path_id in targets]
+        if len(heads) != 1 or target_ids.count(heads[0].path_id) > 1:
+            raise ValueError("The receiving mesh has no unique Head attachment.")
+        head = heads[0]
+        if head.path_id in target_ids:
+            target_index = target_ids.index(head.path_id)
+            bind_pose = mat_from(bind_poses[target_index])
+            added_head = None
+        else:
+            # Hair often omits Head from its skin palette. Reuse the existing
+            # verified target Transform and derive its pose from this mesh.
+            sample_index = next((i for i, obj in enumerate(target_bones) if obj is not None), None)
+            if sample_index is None:
+                raise ValueError("The receiving head mesh has no local skin bones.")
+            reference = _rigid_chain_matrix(_rigid_transform_chain(target_bones[sample_index]))
+            head_chain = _rigid_transform_chain(head)
+            bind_pose = np.linalg.solve(_rigid_chain_matrix(head_chain), reference @ mat_from(bind_poses[sample_index]))
+            target_index = len(bones)
+            bind_hash = _bone_name_hash("/".join(name for _, name, _ in reversed(head_chain)))
+            added_head = (head.path_id, bind_pose, bind_hash)
+    else:
+        names = []
+        for bone in target_bones:
+            game = _rigid_reference(bone, bone.read_typetree().get("m_GameObject"), "GameObject") if bone else None
+            names.append(game.read_typetree().get("m_Name") if game else None)
+        for source_index in rigid["anchors"]:
+            name = chain[source_index][1]
+            matches = [i for i, candidate in enumerate(names) if candidate == name]
+            if len(matches) > 1:
+                raise ValueError(f"The receiving mesh has ambiguous bones named {name!r}.")
+            if matches:
+                target_index = matches[0]
+                break
+        else:
+            raise ValueError("The rigid donor has no shared attachment bone in the receiving mesh.")
+        bind_pose = mat_from(bind_poses[target_index])
+        added_head = None
+    relative = _rigid_chain_matrix(chain[:source_index])
+    if (not np.isfinite(bind_pose).all() or not np.allclose(bind_pose[3], [0, 0, 0, 1])
+            or not np.isfinite(relative).all()):
+        raise ValueError("The rigid donor or receiver has an invalid attachment matrix.")
+    try:
+        delta = np.linalg.solve(bind_pose, relative)
+    except np.linalg.LinAlgError as error:
+        raise ValueError("The receiving attachment has a singular bind pose.") from error
+    if not np.isfinite(delta).all() or not np.isfinite(np.linalg.det(delta[:3, :3])):
+        raise ValueError("The rigid attachment would produce invalid mesh positions.")
+    return target_index, chain[source_index][1], delta, added_head
+
+
 # ==========================================================================
 # 9. transplant a part
 # ==========================================================================
@@ -2150,10 +2388,17 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
 
     d_smr = did.get(int(donor_renderer)) if donor_renderer is not None else _body_smr(do)
     t_smr = tid.get(int(target_renderer)) if target_renderer is not None else _body_smr(to)
-    if any(o is not None and o.type.name != "SkinnedMeshRenderer" for o in (d_smr, t_smr)):
-        raise ValueError("Choose a skinned donor and target mesh.")
+    if d_smr is not None and d_smr.type.name not in ("SkinnedMeshRenderer", "MeshRenderer"):
+        raise ValueError("Choose a skinned or rigid donor mesh.")
+    if t_smr is not None and t_smr.type.name != "SkinnedMeshRenderer":
+        raise ValueError("Choose a skinned receiving mesh.")
     if d_smr is None or t_smr is None:
         raise RuntimeError("donor or target has no skinned body renderer")
+    rigid = rigid_donor_geometry(donor, d_smr) if d_smr.type.name == "MeshRenderer" else None
+    if rigid is not None and (new_submesh != "atlas" or part_root or part_bones):
+        raise ValueError("For a rigid graft, select the renderer or its triangles in game-compatible mode.")
+    if rigid is not None and sum(obj.path_id == t_smr.path_id for obj in to) != 1:
+        raise ValueError("Choose an unambiguous skinned receiving mesh.")
     if new_submesh == "atlas":
         from graft_game_compat import FACE_TARGET_REFUSED, face_combined_renderer
         if face_combined_renderer(tid, t_smr):
@@ -2174,19 +2419,28 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
 
     d_smr_tt = _safe_tt(d_smr)
     t_smr_tt = _safe_tt(t_smr)
-    d_mesh = did.get(d_smr_tt["m_Mesh"]["m_PathID"])
+    d_mesh = rigid["mesh"] if rigid is not None else did.get(d_smr_tt["m_Mesh"]["m_PathID"])
     t_mesh = tid.get(t_smr_tt["m_Mesh"]["m_PathID"])
-    d_mesh_tt = _safe_tt(d_mesh)
+    d_mesh_tt = rigid["mesh_tree"] if rigid is not None else _safe_tt(d_mesh)
     t_mesh_tt = _safe_tt(t_mesh)
-
-    d_names = _smr_bone_names(did, d_smr_tt)
-    t_names = _smr_bone_names(tid, t_smr_tt)
-    d_parent = _bone_parent_array(did, d_smr_tt)
+    if rigid is not None and (t_mesh_tt is None or _rigid_reference(t_smr, t_smr_tt.get("m_Mesh"), "Mesh") is not t_mesh):
+        raise ValueError("The receiving renderer has no local mesh.")
 
     # ---- decide which donor bones make up the part ----
-    parts, _meta = detect_parts(do, did, target_bone_names=t_names, renderer=d_smr)
+    rigid_head = None
+    reflected = False
+    if rigid is not None:
+        attachment, anchor, delta, rigid_head = _rigid_target_attachment(rigid, t_smr, t_smr_tt, t_mesh_tt)
+        reflected = np.linalg.det(delta[:3, :3]) < 0
+    else:
+        d_names = _smr_bone_names(did, d_smr_tt)
+        t_names = _smr_bone_names(tid, t_smr_tt)
+        d_parent = _bone_parent_array(did, d_smr_tt)
+        parts, _meta = detect_parts(do, did, target_bone_names=t_names, renderer=d_smr)
     chosen = None
-    if triangle_indices is not None:
+    if rigid is not None:
+        chosen = {"root": rigid["name"], "bone_ids": [], "bones": [anchor]}
+    elif triangle_indices is not None:
         chosen = {"root": "selected geometry", "bone_ids": list(range(len(d_names))), "bones": d_names}
     elif part_bones:
         want = set(part_bones)
@@ -2215,14 +2469,19 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     log(f"[info] part {chosen['root']!r}: bones {', '.join(chosen['bones'])}")
 
     # ---- select vertices + triangles in the donor body mesh ----
-    vc, chans, stride, start, _ = stream_layout(d_mesh_tt)
-    du8 = np.frombuffer(bytes(d_mesh_tt["m_VertexData"]["m_DataSize"]), np.uint8)
-    W, BI = get_skin(du8, d_mesh_tt, chans, stride, start, vc)
-    if W is None:
-        raise RuntimeError("donor body mesh has no skin weights")
-    bis = bone_membership(len(d_names), part_bone_ids)
-    vmask = part_vertex_mask(W, BI, bis, weight_threshold)
-    source_groups = submesh_triangles(d_mesh_tt)
+    if rigid is not None:
+        source_groups = rigid["groups"]
+        if reflected:
+            source_groups = [group[:, [0, 2, 1]] for group in source_groups]
+    else:
+        vc, chans, stride, start, _ = stream_layout(d_mesh_tt)
+        du8 = np.frombuffer(bytes(d_mesh_tt["m_VertexData"]["m_DataSize"]), np.uint8)
+        W, BI = get_skin(du8, d_mesh_tt, chans, stride, start, vc)
+        if W is None:
+            raise RuntimeError("donor body mesh has no skin weights")
+        bis = bone_membership(len(d_names), part_bone_ids)
+        vmask = part_vertex_mask(W, BI, bis, weight_threshold)
+        source_groups = submesh_triangles(d_mesh_tt)
     tris = np.concatenate(source_groups) if source_groups else np.empty((0, 3), np.int64)
     selected = np.zeros(len(tris), dtype=bool)
     if triangle_indices is not None:
@@ -2232,6 +2491,8 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
             raise ValueError("The selected donor triangles are invalid.")
         indices = indices.astype(np.int64, copy=False)
         selected[indices] = True
+    elif rigid is not None:
+        selected.fill(True)
     else:
         selected = vmask[tris].all(axis=1) if tri_mode == "all" else vmask[tris].any(axis=1)
     ptris = tris[selected]
@@ -2241,35 +2502,28 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
                            "or --tri-mode any, or check the part bones with `inspect`")
     log(f"[info] selected {len(used)} vertices, {len(ptris)} triangles")
 
-    part_W = W[used]
-    part_BI = BI[used]
-
-    # ---- which donor bones the part vertices reference; remap to target ----
-    # drop out-of-range / unnamed bone ids up front: a malformed donor could weight a
-    # vertex onto a bone id past the bone list or onto an unnamed bone, which would
-    # otherwise crash (IndexError at inject_names below) or inject a null (m_PathID 0)
-    # bone into the target SMR. Vertices that referenced such a bone keep their other
-    # influences and fall back to bone 0 for the dropped one (remap_skin_indices).
-    ref_ids = [i for i in referenced_bone_ids(part_W, part_BI)
-               if 0 <= i < len(d_names) and d_names[i] is not None]
-    remap, injected_ids = build_bone_remap(d_names, t_names, ref_ids)
-    inject_names = [d_names[i] for i in injected_ids]
-    new_BI = remap_skin_indices(part_BI, remap, default_idx=0)
-
-    # appended bind poses (one per injected bone), copied from the donor mesh and
-    # moved into the target mesh's space by the mesh-root delta below
-    d_bp = d_mesh_tt.get("m_BindPose", [])
-    delta = _mesh_root_delta(donor, target, d_smr_tt, t_smr_tt)
+    if rigid is not None:
+        part_W = np.zeros((len(used), 4), dtype=float)
+        part_W[:, 0] = 1
+        new_BI = np.zeros((len(used), 4), dtype=np.int64)
+        new_BI[:, 0] = attachment
+        injected_ids, inject_names = [], []
+        appended_bp = [rigid_head[1]] if rigid_head is not None else []
+    else:
+        part_W, part_BI = W[used], BI[used]
+        # Malformed unnamed influences fall back to bone zero as before.
+        ref_ids = [i for i in referenced_bone_ids(part_W, part_BI)
+                   if 0 <= i < len(d_names) and d_names[i] is not None]
+        remap, injected_ids = build_bone_remap(d_names, t_names, ref_ids)
+        inject_names = [d_names[i] for i in injected_ids]
+        new_BI = remap_skin_indices(part_BI, remap, default_idx=0)
+        d_bp = d_mesh_tt.get("m_BindPose", [])
+        delta = _mesh_root_delta(donor, target, d_smr_tt, t_smr_tt)
+        inv_delta = np.linalg.inv(delta)
+        appended_bp = [mat_from(d_bp[i]) @ inv_delta if i < len(d_bp) else np.eye(4) for i in injected_ids]
     if np.abs(delta - np.eye(4)).max() > 1e-6:
         log(f"[info] donor/target mesh-root differ; remapping part into target space "
             f"(translation {np.round(delta[:3,3],3)})")
-    inv_delta = np.linalg.inv(delta)
-    appended_bp = []
-    for di in injected_ids:
-        if di < len(d_bp):
-            appended_bp.append(mat_from(d_bp[di]) @ inv_delta)
-        else:
-            appended_bp.append(np.eye(4))
 
     # ---- decide sub-mesh / material handling ----
     part_submesh = _which_submesh(d_mesh_tt, ptris)
@@ -2339,7 +2593,7 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     # submeshes must never accidentally assign their faces to one material.
     first_group = selected_groups[0][1] if use_new_submesh else ptris
     stats = splice_mesh(t_mesh_tt, d_mesh_tt, first_group, used, new_BI, part_W,
-                        appended_bp, mesh_root_delta=delta, new_submesh=use_new_submesh)
+                        appended_bp, mesh_root_delta=delta, new_submesh=use_new_submesh, reflected=reflected)
     if use_new_submesh and len(selected_groups) > 1:
         order = {int(v): stats["new_vc"] - len(used) + i for i, v in enumerate(used)}
         width = 2 if t_mesh_tt.get("m_IndexFormat", 0) == 0 else 4
@@ -2364,6 +2618,8 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
         nm = d_names[di]
         pid = name2tf.get(nm)
         new_bone_pids.append({"m_FileID": 0, "m_PathID": pid or 0})
+    if rigid_head is not None:
+        new_bone_pids.append({"m_FileID": 0, "m_PathID": rigid_head[0]})
     t_smr_tt = t_smr.read_typetree()
     original_bone_count = len(t_smr_tt.get("m_Bones", []))
     t_smr_tt["m_Bones"] = t_smr_tt.get("m_Bones", []) + new_bone_pids
@@ -2384,6 +2640,8 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
             parents[nm] = p if (p in injected_set or p in parents) else None
         for di in injected_ids:
             bnh.append(_bone_name_hash(_path_of_bone(tid, d_names[di], parents)))
+        if rigid_head is not None:
+            bnh.append(rigid_head[2])
         t_mesh_tt["m_BoneNameHashes"] = bnh
         if not game_atlas:
             t_mesh.save_typetree(t_mesh_tt)
@@ -2436,6 +2694,19 @@ def transplant_part(donor_path, target_path, out_path, part_root=None,
     bf, _ = _serialized_file(target)
     bf.mark_changed()
     from transplant_bundle_io import write_working_bundle, finish_working_bundle
+    if rigid is not None:
+        # This graft changes the selected mesh only. Keep all original bone
+        # transforms and physics untouched, and publish only a verified bundle.
+        directory = os.path.dirname(os.path.abspath(out_path))
+        with tempfile.TemporaryDirectory(prefix=".rigid-graft-", dir=directory) as staging:
+            temporary = os.path.join(staging, os.path.basename(out_path))
+            output_packer = write_working_bundle(bf, temporary)
+            finish_working_bundle(temporary, output_packer)
+            if not validate(temporary, verbose=False):
+                raise ValueError("The rigid graft has unresolved mesh or bone references. No result was written.")
+            os.replace(temporary, out_path)
+        log(f"[done] {out_path}")
+        return out_path
     output_packer = write_working_bundle(bf, out_path)
     log(f"[ok] wrote {out_path}")
 
