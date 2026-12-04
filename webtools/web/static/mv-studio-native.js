@@ -49,6 +49,8 @@
   function nativeTargets(catalog, source) {
     if (catalog?.region !== source.region || !Array.isArray(catalog?.songs)) return [];
     const song = catalog.songs.find((value) => value?.id === source.liveId);
+    const androidDeck = source.platform === "android" && source.region === "gl"
+      ? { deckType: source.deck?.deckType === 1 ? 1 : 2 } : {};
     const seen = new Set();
     return (Array.isArray(song?.variants) ? song.variants : []).filter((stage) => {
       if (stage?.source !== "mv" || stage.id !== source.assetId || !int(stage.nativeDifficultyId, 1)
@@ -56,7 +58,8 @@
       seen.add(stage.pickerStageId);
       return true;
     }).map((stage) => ({ stage, target: { region: source.region, liveId: source.liveId,
-      nativeDifficultyId: stage.nativeDifficultyId, pickerStageId: stage.pickerStageId, assetId: source.assetId } }));
+      nativeDifficultyId: stage.nativeDifficultyId, pickerStageId: stage.pickerStageId, assetId: source.assetId,
+      ...androidDeck } }));
   }
 
   function nativeViewport(element, shown) {
