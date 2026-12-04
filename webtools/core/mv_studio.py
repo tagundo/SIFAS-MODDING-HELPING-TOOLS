@@ -72,7 +72,7 @@ def _media_name(data, extension):
     return hashlib.sha256(data).hexdigest()[:32] + "." + extension
 
 
-def _media(data, extension):
+def _check_media(data, extension):
     if extension not in _MEDIA or not 0 < len(data) <= MEDIA_BYTES:
         raise ValueError("The stage preview or soundtrack exceeds the supported size.")
     valid = {"glb": lambda: data[:4] == b"glTF", "wav": lambda: data[:4] == b"RIFF" and data[8:12] == b"WAVE",
@@ -81,11 +81,19 @@ def _media(data, extension):
     if not valid[extension]():
         raise ValueError("The preview asset does not have the expected file format.")
     if extension == "glb":
-        _verify_glb(data)
+        return _verify_glb(data)
+
+
+def _save_media(data, extension):
     name = _media_name(data, extension)
     directory = game_models._safe_directory(_root() / "media")
     _write(directory / name, data)
     return _MEDIA_URL + name
+
+
+def _media(data, extension):
+    _check_media(data, extension)
+    return _save_media(data, extension)
 
 
 def _verify_glb(data):
@@ -107,6 +115,36 @@ def _verify_glb(data):
             uri = item.get("uri", "") if isinstance(item, dict) else None
             if not isinstance(uri, str) or uri and not re.match(r"data:(?:image/(?:png|jpeg|webp)|application/(?:octet-stream|gltf-buffer));base64,", uri):
                 raise ValueError("The stage GLB needs all images and buffers embedded.")
+    return document
+
+
+def _stage_take_duration(document):
+    animations, accessors = document.get("animations"), document.get("accessors")
+    if (not isinstance(animations, list) or not animations or not isinstance(animations[0], dict)
+            or not isinstance(accessors, list)):
+        return None
+    samplers, channels = animations[0].get("samplers"), animations[0].get("channels")
+    if (not isinstance(samplers, list) or not 0 < len(samplers) <= 4096
+            or not isinstance(channels, list) or not 0 < len(channels) <= 4096):
+        return None
+
+    duration = 0
+    for channel in channels:
+        sampler = channel.get("sampler") if isinstance(channel, dict) else None
+        if type(sampler) is not int or not 0 <= sampler < len(samplers) or not isinstance(samplers[sampler], dict):
+            return None
+        identity = samplers[sampler].get("input")
+        if type(identity) is not int or not 0 <= identity < len(accessors):
+            return None
+        accessor = accessors[identity]
+        if not isinstance(accessor, dict) or accessor.get("type") != "SCALAR" or accessor.get("componentType") != 5126:
+            return None
+        start, end = accessor.get("min"), accessor.get("max")
+        if any(not isinstance(bound, list) or len(bound) != 1 or type(bound[0]) not in (int, float)
+               for bound in (start, end)) or not 0 <= start[0] <= end[0] <= 3600:
+            return None
+        duration = max(duration, end[0])
+    return duration or None
 
 
 def media(name):
@@ -293,9 +331,13 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
 
 def _preview_file(path, kind, *, stage_bindings=()):
     if path.suffix.lower() == ".glb":
-        return _media(path.read_bytes(), "glb"), {}
-    return _preview(path, performer=kind in {"performer", "outfit"}, stage_bindings=stage_bindings,
-                    native_stage_effect=kind == "effect" and bool(stage_bindings))
+        data = path.read_bytes()
+        document = _check_media(data, "glb")
+        duration = _stage_take_duration(document) if kind == "stage" else None
+        return _save_media(data, "glb"), {}, duration
+    url, rig = _preview(path, performer=kind in {"performer", "outfit"}, stage_bindings=stage_bindings,
+                        native_stage_effect=kind == "effect" and bool(stage_bindings))
+    return url, rig, None
 
 
 def _song_audio(path, offset=0):
@@ -322,10 +364,12 @@ def _asset(path, kind, *, stage_bindings=()):
         result["soundtrack"] = _song_audio(path)
         row["previewUrl"] = result["soundtrack"]["url"]
     elif kind in _PREVIEW_KIND:
-        url, rig = _preview_file(path, kind, stage_bindings=stage_bindings)
+        url, rig, duration = _preview_file(path, kind, stage_bindings=stage_bindings)
         row["previewUrl"] = url
         if kind == "stage":
             result["stage"] = {"glb": url, "label": label}
+            if duration is not None:
+                result["stage"]["animationDuration"] = duration
         elif kind in {"performer", "outfit"}:
             result["performer"] = {"id": row["id"], "label": label, "glb": url, "rig": rig,
                                    "transform": {"position": [0, 0, 0]}}
@@ -1654,6 +1698,8 @@ def _mod_files(project, files):
             project["performers"].append(result["performer"])
     if native is None and not project["stage"] and not project["performers"] and not project["soundtrack"]:
         raise ValueError("No supported live timeline, stage model, character or soundtrack was found in this mod.")
+    if native is None and project["stage"]:
+        project["duration"] = max(project["duration"], project["stage"].get("animationDuration", 0))
     return _register(project, native)
 
 

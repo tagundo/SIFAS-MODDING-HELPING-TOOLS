@@ -292,5 +292,23 @@
     return { update, curveTargets, accepts: event => acceptedEvents.has(event) };
   }
 
-  global.MVStudioStageMotion = { apply, clipTime, evaluate, nativeActive, sampleTime, validCurve, weightedEvent };
+  // A local stage GLB's first authored take uses the MV clock. Sampling the
+  // action directly also allows rewinding from its last frame without looping.
+  function gltfTake(T, root, clip) {
+    if (!Number.isFinite(clip?.duration) || clip.duration <= 0 || clip.duration > 3600) return null;
+    const mixer = new T.AnimationMixer(root), action = mixer.clipAction(clip).play();
+    action.paused = true;
+    return {
+      update(time) {
+        action.time = Number.isFinite(time) ? Math.max(0, Math.min(clip.duration, time)) : 0;
+        mixer.update(0);
+      },
+      dispose() {
+        mixer.stopAllAction();
+        mixer.uncacheRoot(root);
+      },
+    };
+  }
+
+  global.MVStudioStageMotion = { apply, clipTime, evaluate, gltfTake, nativeActive, sampleTime, validCurve, weightedEvent };
 })(typeof window !== "undefined" ? window : globalThis);

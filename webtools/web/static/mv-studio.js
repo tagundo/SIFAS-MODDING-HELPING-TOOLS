@@ -2355,7 +2355,12 @@
         const next = copy(project);
         next.assets = (next.assets || []).filter((asset) => asset.id !== response.asset.id);
         next.assets.push(response.asset);
-        if (response.stage) next.stage = response.stage;
+        if (response.stage) {
+          next.stage = response.stage;
+          if (next.source?.kind === "mod" && !next.nativeTimeline && Number.isFinite(next.stage.animationDuration)) {
+            next.duration = Math.max(next.duration, next.stage.animationDuration);
+          }
+        }
         if (response.performer) {
           if (replaceActor == null) next.performers = (next.performers || []).concat(response.performer);
           else next.performers = next.performers.map((actor) => actor.id === replaceActor

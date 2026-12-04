@@ -276,6 +276,11 @@ async function localAndGame(page, url) {
   await page.evaluate(() => {
     const create = MVStudioScene.create;
     MVStudioScene.create = (...options) => (window.mvSceneProbe = create(...options));
+    const gltfTake = MVStudioStageMotion.gltfTake;
+    MVStudioStageMotion.gltfTake = (three, root, clip) => {
+      window.mvStageTakeProbe = root.getObjectByName('BreastSize');
+      return gltfTake(three, root, clip);
+    };
   });
   let releaseModel;
   const waitingForModel = new Promise(resolve => { releaseModel = resolve; });
@@ -293,6 +298,22 @@ async function localAndGame(page, url) {
   await page.unroute('**/api/mv-studio/media/*.glb', delayedModel);
   const local = await page.evaluate(() => MVStudio.getState().project);
   assert(local.assets.find(asset => asset.kind === 'stage'));
+  assert.equal(local.duration, 1, 'an animated stage can play without a soundtrack');
+  assert.equal(local.stage.animationDuration, 1);
+  for (const [seconds, expected] of [[0.5, 0.258819], [1, 0.5], [0, 0]]) {
+    await page.locator('#mv-seek').evaluate((input, time) => {
+      input.value = String(time);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, seconds);
+    await page.waitForFunction((turn) => {
+      const node = window.mvStageTakeProbe;
+      if (!node) return false;
+      node.updateWorldMatrix(true, false);
+      return Math.abs(node.quaternion.z - turn) < 1e-5 &&
+        Math.abs(node.matrixWorld.elements[0] - (1 - 2 * turn * turn)) < 1e-5;
+    }, expected);
+  }
   assert(await page.locator('#mv-scene canvas').isVisible());
   assert(await page.locator('#mv-camera-mode').isVisible());
   await page.locator('#mv-camera-mode').selectOption('orbit');

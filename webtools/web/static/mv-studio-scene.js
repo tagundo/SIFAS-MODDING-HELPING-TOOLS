@@ -952,6 +952,7 @@
       record.lossyScale?.dispose();
       record.physics?.dispose();
       record.constraints?.dispose();
+      record.stageTake?.dispose();
       if (record.mixer) record.mixer.stopAllAction();
       if (record.root.parent) record.root.parent.remove(record.root);
       release(record.root);
@@ -1206,6 +1207,7 @@
     function entryIdentity(entry) {
       const { spec } = entry;
       if (spec.attachment) return JSON.stringify([spec.glb, spec.attachment]);
+      if (entry.role === "stage" && spec.animationDuration > 0) return JSON.stringify([spec.glb, spec.animationDuration]);
       if (entry.group !== actors) return spec.glb;
       return JSON.stringify([spec.id, spec.position, spec.glb, spec.transform, spec.rig, spec.motion]);
     }
@@ -1246,8 +1248,12 @@
           if (!record.prop) throw new Error("The animated prop preview could not be opened.");
           record.propMember = entry.spec.attachment.member;
         }
+        if (entry.role === "stage" && entry.spec.animationDuration > 0) {
+          record.stageTake = global.MVStudioStageMotion?.gltfTake(T, record.root, gltf.animations[0]);
+          record.stageTake?.update(0);
+        }
         gltf.scene.traverse((node) => {
-          if (entry.group !== actors && node.matrixAutoUpdate) {
+          if (entry.group !== actors && !record.stageTake && node.matrixAutoUpdate) {
             node.updateMatrix();
             node.matrixAutoUpdate = false;
           }
@@ -1256,7 +1262,7 @@
           node.receiveShadow = true;
           // Three's static geometry bounds do not cover a skinned dance pose.
           // The renderer uses updated bone bounds for supported actor meshes.
-          if (node.isSkinnedMesh && (entry.group === actors ||
+          if (node.isSkinnedMesh && (entry.group === actors || record.stageTake ||
               node.userData.mvStageSkin === true || node.parent?.userData.mvStageSkin === true)) node.frustumCulled = false;
           if (entry.group !== effects) return;
           for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
@@ -2188,6 +2194,7 @@
       frameClock = nextFrameClock(Number.isFinite(frameTimestamp) || pendingHistory !== null ? time : NaN);
       historyLighting = new Map();
       currentTime = Number.isFinite(time) ? time : 0;
+      for (const record of records) record.stageTake?.update(currentTime);
       mixers?.update(project, currentTime, frameClock);
       // Reduce only the temporary playback buffer when the browser has
       // missed several 30 fps frames. Pausing restores the selected quality.
