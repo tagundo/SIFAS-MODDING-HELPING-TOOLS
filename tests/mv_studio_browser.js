@@ -321,11 +321,15 @@ async function localAndGame(page, url) {
     catalogRequests++;
     return route.fulfill({ json: { region: 'gl', platform: 'android',
       regions: [{ id: 'gl', label: 'Global (GL)' }], platforms: [{ id: 'android', label: 'Android' }],
-      songs: [{ id: 12, title: 'MV Studio sample', mvOnly: true, inMvList: true, variants: [
+      songs: [{ id: 12, title: 'MV Studio sample', mvOnly: true, inMvList: true, performance: 'solo',
+        group: { id: 'group:1', label: 'μ’s' }, variants: [
         { id: 34, label: 'MV', source: 'mv' }, { id: 36, label: '라이브 전용 무대', source: 'difficulty' }] },
-        { id: 13, title: '다른 노래', variants: [{ id: 35, label: '별빛 무대' }] },
-        { id: 14, title: '목록 밖 곡', inMvList: false, variants: [{ id: 37, label: '라이브', source: 'difficulty' }] },
-        { id: 15, title: '선택 불가', variants: [{ id: 38, label: 'MV', source: 'mv', available: false }] }],
+        { id: 13, title: '다른 노래', performance: 'group', group: { id: 'group:1', label: 'μ’s' },
+          unit: { id: 'unit:2', label: 'BiBi' }, variants: [{ id: 35, label: '별빛 무대' }] },
+        { id: 14, title: '목록 밖 곡', inMvList: false, performance: 'group', group: { id: 'group:2', label: 'Aqours' },
+          variants: [{ id: 37, label: '라이브', source: 'difficulty' }] },
+        { id: 15, title: '선택 불가', variants: [{ id: 38, label: 'MV', source: 'mv', available: false }] },
+        { id: 16, title: '편성 미확인', variants: [{ id: 39, label: 'MV', source: 'mv' }] }],
       players: catalogPlayers,
     } });
   });
@@ -340,14 +344,14 @@ async function localAndGame(page, url) {
   const search = page.locator('#mv-game-search'), hideUnlisted = page.locator('#mv-game-hide-unlisted');
   const optionIds = (name) => page.locator(`#mv-game-${name} option`).evaluateAll(options => options.map(option => option.value));
   assert(await hideUnlisted.isChecked());
-  assert.deepEqual(await optionIds('song'), ['12', '13']);
+  assert.deepEqual(await optionIds('song'), ['12', '13', '16']);
   assert.deepEqual(await optionIds('variant'), ['34']);
   await search.fill('라이브 전용 무대');
   assert.deepEqual(await optionIds('song'), []);
   assert(await page.locator('#mv-game-load').isDisabled());
   await search.clear();
   await hideUnlisted.uncheck();
-  assert.deepEqual(await optionIds('song'), ['12', '13', '14']);
+  assert.deepEqual(await optionIds('song'), ['12', '13', '14', '16']);
   assert.deepEqual(await optionIds('variant'), ['34', '36']);
   assert.equal(await page.locator('#mv-game-variant').inputValue(), '34');
   await page.locator('#mv-game-song').selectOption('14');
@@ -355,6 +359,25 @@ async function localAndGame(page, url) {
   await hideUnlisted.check();
   assert.equal(await page.locator('#mv-game-song').inputValue(), '12');
   assert.equal(await page.locator('#mv-game-variant').inputValue(), '34');
+  const performance = page.locator('#mv-game-performance'), act = page.locator('#mv-game-act');
+  assert.deepEqual((await optionIds('act')).sort(), ['', 'group:1', 'group:2', 'unit:2']);
+  await performance.selectOption('solo');
+  assert.deepEqual(await optionIds('song'), ['12']);
+  await act.selectOption('unit:2');
+  assert.deepEqual(await optionIds('song'), []);
+  assert(await page.locator('#mv-game-load').isDisabled());
+  await performance.selectOption('group');
+  assert.deepEqual(await optionIds('song'), ['13']);
+  await performance.selectOption('');
+  await act.selectOption('group:1');
+  assert.deepEqual(await optionIds('song'), ['12', '13']);
+  await act.selectOption('group:2');
+  assert.deepEqual(await optionIds('song'), []);
+  await hideUnlisted.uncheck();
+  assert.deepEqual(await optionIds('song'), ['14']);
+  await hideUnlisted.check();
+  await act.selectOption('');
+  assert.deepEqual(await optionIds('song'), ['12', '13', '16']);
   await search.fill('별빛');
   assert.equal(await page.locator('#mv-game-song').inputValue(), '13');
   await search.fill('ｍｖ studio');
@@ -407,7 +430,7 @@ async function localAndGame(page, url) {
   assert.deepEqual(request.deck, { deckType: 1 });
   assert.equal(await pickerImport(), '', 'A reload must not re-preselect after "New player" was chosen');
   assert.deepEqual(request.deck, { deckType: 1 });
-  if (!(await page.locator('#mv-performer-costume').isVisible())) await page.locator('#mv-performers summary').click();
+  if (!(await page.locator('#mv-performers[open]').count())) await page.locator('#mv-performers summary').click();
   const position = page.locator('[data-mv-performer-axis=X]');
   await position.fill('1.25'); await position.press('Tab');
   await page.locator('#mv-performers summary').click();

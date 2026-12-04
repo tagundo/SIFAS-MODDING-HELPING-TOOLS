@@ -383,6 +383,7 @@ body.mv-composited-preview #tab-mv .mv-preview { background-color: transparent; 
 .mv-lane[data-kind=lighting], .mv-lane[data-kind=display], .mv-lane[data-kind=bloom], .mv-lane[data-kind=dof], .mv-lane[data-kind=effects] { --mv-clip-color: #9b523b; }
 .mv-playhead { position: absolute; z-index: 1; inset-block: 0; left: var(--mv-track-label); width: 2px; background: #f18b52; pointer-events: none; }
 .mv-dialog .mv-check { margin-block: 8px; }
+.mv-game-catalog-filters { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 /* Stage overlay controls: compact pills over the canvas. No backdrop-filter: it would
    composite the WebGL canvas again on every frame. */
 .mv-workspace .mv-preview-controls { gap: 4px; inset: 6px auto auto 6px; max-width: calc(100% - 6px - var(--mv-split-reach)); flex-wrap: wrap; }

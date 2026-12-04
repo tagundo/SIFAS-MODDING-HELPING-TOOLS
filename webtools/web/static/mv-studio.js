@@ -2475,13 +2475,35 @@
 
   function foldSearch(value) { return text(value).normalize("NFKC").toLocaleLowerCase(settings.language()); }
 
+  function renderCatalogActs() {
+    const select = byId("mv-game-act"), choice = select.value;
+    select.replaceChildren(new Option(t("All"), ""));
+    for (const [kind, name] of [["group", "Groups"], ["unit", "Units"]]) {
+      const acts = new Map();
+      for (const { song } of catalogIndex) {
+        const act = song[kind];
+        if (act?.id && act.label) acts.set(act.id, act.label);
+      }
+      if (!acts.size) continue;
+      const section = make("optgroup", null, { label: t(name) });
+      for (const [id, label] of [...acts].sort((a, b) => a[1].localeCompare(b[1], settings.language()))) {
+        section.append(new Option(label, id));
+      }
+      select.append(section);
+      if (acts.has(choice)) select.value = choice;
+    }
+  }
+
   function filterCatalog() {
     if (catalogRequest) return;
     const query = foldSearch(byId("mv-game-search").value.trim());
     const hideUnlisted = byId("mv-game-hide-unlisted").checked;
+    const performance = byId("mv-game-performance").value, act = byId("mv-game-act").value;
     const select = byId("mv-game-song");
     songs = [];
     for (const { song, search, variants } of catalogIndex) {
+      if ((performance && song.performance !== performance) ||
+          (act && song.group?.id !== act && song.unit?.id !== act)) continue;
       // Older catalogs may not identify individual variants. Keep them unless the song is known to be unlisted.
       const choices = variants.filter(({ variant }) => !hideUnlisted || variant.source === "mv" ||
         (variant.source == null && song.inMvList !== false));
@@ -2525,10 +2547,12 @@
         variants: (song.variants || []).map((variant) => ({ variant,
           search: foldSearch([variant.id, variant.label, t(variant.label), variant.scene || ""].join("\n")) })) }));
       catalogRequest = null;
+      renderCatalogActs();
       filterCatalog();
     } catch (error) {
       if (catalogRequest === controller && error.name !== "AbortError") {
         catalogIndex = []; songs = []; song.replaceChildren(); status.textContent = t(error.message);
+        renderCatalogActs();
       }
     } finally {
       if (catalogRequest === controller) { catalogRequest = null; syncVariants(); }
@@ -3278,6 +3302,8 @@
     byId("mv-game-variant").addEventListener("change", () => { byId("mv-game-download").checked = false; });
     byId("mv-game-player").addEventListener("change", (event) => { event.target.dataset.chosen = "1"; });
     byId("mv-game-search").addEventListener("input", filterCatalog);
+    byId("mv-game-performance").addEventListener("change", filterCatalog);
+    byId("mv-game-act").addEventListener("change", filterCatalog);
     const hideUnlisted = byId("mv-game-hide-unlisted"), hideUnlistedKey = "elichika.mv.hideUnlisted.v1";
     try { hideUnlisted.checked = global.localStorage.getItem(hideUnlistedKey) !== "0"; } catch (_) {}
     hideUnlisted.addEventListener("change", () => {
