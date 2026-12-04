@@ -34,7 +34,7 @@
   let visible = false, playing = false, time = 0, frame = 0, pixelsPerSecond = 1;
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
   let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer;
-  let lastGameImport = null;
+  let lastGamePayload = null;
   let beforeModReturn = null;
   let inspectorResizer;
   // Runtime notes from the 3D preview of the open project (for example a
@@ -496,8 +496,7 @@
   // m_suit_view model) pinned at the performer's position, keeping earlier pins.
   function gameCostumeControl(actor) {
     const choices = Array.isArray(actor.costumes) ? actor.costumes : [];
-    const recipe = gameRecipe();
-    if (!recipe || !choices.length) return null;
+    if (!project || project.source?.kind !== "game" || !choices.length || !samePayload(lastGamePayload)) return null;
     const view = (value) => Number.isInteger(value) && value > 1 ? value : 1;
     const options = choices.map((choice, index) => ({ id: String(index), label: text(choice.name || choice.id) + " (" +
       text(choice.id) + (view(choice.viewStatus) > 1 ? " · " + t("View status") + " " + choice.viewStatus : "") + ")" }));
@@ -515,36 +514,16 @@
         }
       }
       costumes[actor.position] = { suit: choice.id, viewStatus: view(choice.viewStatus) };
-      runGameImport({ ...recipe, costumes }, { carry: true });
+      runGameImport({ ...lastGamePayload, costumes }, true);
     });
     return control;
   }
 
-  function gameRecipe(current = project) {
-    const source = current?.source;
-    if (source?.kind !== "game" || !source.region || !source.platform || !source.liveId || !source.assetId) return null;
-    const { region, platform, liveId, assetId, pickerStageId, deck, suits, pack, originalBeforeMod } = source;
-    if (pack && !/^[a-f0-9]{64}$/.test(pack.token)) return null;
-    const costumes = Object.fromEntries((suits || []).filter((suit) => suit.suitSource === "pinned")
-      .map((suit) => [suit.position, { suit: suit.costumeId, viewStatus: suit.viewStatus }]));
-    const stable = global.MVStudioEditHistory.stable;
-    return { region, platform, liveId, assetId, costumes,
-      ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}),
-      ...(deck ? { deck: { deckType: deck.deckType, ...(deck.userId ? { userId: deck.userId } : {}) } } : {}),
-      ...(pack ? { pack: pack.token } : {}),
-      ...(originalBeforeMod === true ? { originalBeforeMod } : {}),
-      download: lastGameImport?.download === true && lastGameImport.source === stable(source) };
-  }
-
-  function syncReimport() {
-    const control = byId("mv-reimport");
-    control.hidden = !gameRecipe();
-    control.disabled = !!pending;
-  }
-
-  function reimportGame() {
-    const recipe = gameRecipe();
-    if (recipe && !pending) runGameImport(recipe, { refreshProject: project });
+  function samePayload(payload) {
+    const source = project && project.source || {};
+    return !!payload && payload.region === source.region && payload.platform === source.platform &&
+      String(payload.liveId) === String(source.liveId) && String(payload.assetId) === String(source.assetId) &&
+      (payload.originalBeforeMod === true) === (source.originalBeforeMod === true);
   }
 
   function renderSoundtrack() {
@@ -1994,101 +1973,6 @@
     return complete;
   }
 
-  // A refreshed installed timeline may reuse a clip ID for different game data. Compare
-  // the originals of the entire track before transferring edits or positional undo entries.
-  function carryRefreshedTimeline(previous, next) {
-    const stable = global.MVStudioEditHistory.stable;
-    const editor = previous.editor ? copy(previous.editor) : null;
-    const originals = editor?.originals || {};
-    const currentIds = new Set(previous.tracks.flatMap((track) => track.events.map((event) => event.id)));
-    const deleted = new Map();
-    for (const [id, original] of Object.entries(originals)) {
-      if (original && !currentIds.has(id)) {
-        const trackId = id.slice(0, id.lastIndexOf(":"));
-        if (!deleted.has(trackId)) deleted.set(trackId, []);
-        deleted.get(trackId).push(original);
-      }
-    }
-    const freshTracks = new Map(next.tracks.map((track) => [track.id, track]));
-    let unchanged = previous.duration === next.duration && previous.tracks.length === next.tracks.length;
-    let complete = true;
-    for (const { events, muted, ...track } of previous.tracks) {
-      const { events: freshEvents = [], muted: freshMute, ...fresh } = freshTracks.get(track.id) || {};
-      const originalEvents = events.map((event) => Object.hasOwn(originals, event.id) ? originals[event.id] : event).filter(Boolean);
-      const removed = deleted.get(track.id) || [];
-      const baseline = new Map([...originalEvents, ...removed].map((event) => [event.id, event]));
-      const removedIds = new Set(removed.map((event) => event.id));
-      const trackEdit = editor?.tracks?.[track.id];
-      const compatible = stable(track) === stable(fresh) && !!(trackEdit?.muted ?? muted) === !!freshMute &&
-        freshEvents.length === baseline.size && freshEvents.every((event) => stable(baseline.get(event.id)) === stable(event)) &&
-        freshEvents.filter((event) => !removedIds.has(event.id)).every((event, index) => event.id === originalEvents[index]?.id);
-      if (compatible) {
-        const target = freshTracks.get(track.id);
-        target.events = copy(events);
-        if (muted === undefined) delete target.muted;
-        else target.muted = muted;
-        continue;
-      }
-      unchanged = false;
-      if (trackEdit && trackEdit.muted !== !!muted) complete = false;
-      if (editor?.tracks) delete editor.tracks[track.id];
-      for (const event of [...events, ...removed]) {
-        if ((Object.hasOwn(originals, event.id) && (!currentIds.has(event.id) || stable(originals[event.id]) !== stable(event))) ||
-            editor?.camera?.shots?.[event.id]) complete = false;
-        delete originals[event.id];
-        if (editor?.camera?.shots) delete editor.camera.shots[event.id];
-        if (editor?.camera?.baselines) delete editor.camera.baselines[event.id];
-      }
-    }
-    if (editor) next.editor = editor;
-    return { unchanged, complete };
-  }
-
-  function carryRefreshedPreview(previous, next, unchanged) {
-    const localAssets = (previous.assets || []).filter((asset) => /^[a-f0-9]{16}$/.test(asset.id));
-    const localUrls = new Set(localAssets.map((asset) => asset.previewUrl).filter(Boolean));
-    next.assets.push(...localAssets.map(copy));
-    if (localUrls.has(previous.stage?.glb)) next.stage = copy(previous.stage);
-    if (localUrls.has(previous.soundtrack?.url)) next.soundtrack = copy(previous.soundtrack);
-    else if (finite(previous.soundtrack?.offset)) {
-      next.soundtrack = { ...(next.soundtrack || { origin: "game" }), offset: previous.soundtrack.offset };
-    }
-    if (finite(next.soundtrack?.duration)) next.duration = Math.max(next.duration, next.soundtrack.duration);
-
-    let complete = true;
-    const stable = global.MVStudioEditHistory.stable;
-    const quality = previous.quality;
-    if (quality && next.quality?.modes?.some((mode) => mode.id === quality.mode)) {
-      const options = (value) => (value.options || []).map(({ key, type }) => [key, type]);
-      if (stable(options(quality)) === stable(options(next.quality))) {
-        next.quality.mode = quality.mode;
-        next.quality.values = copy(quality.values || {});
-      } else complete = false;
-    } else if (quality?.mode != null) complete = false;
-
-    const actors = new Map((previous.performers || []).map((actor) => [actor.id, actor]));
-    const oldSuits = new Map((previous.source.suits || []).map((suit) => [suit.position, suit.memberId]));
-    next.performers = next.performers.map((fresh) => {
-      const old = actors.get(fresh.id);
-      if (!old) return fresh;
-      actors.delete(fresh.id);
-      if (localUrls.has(old.glb)) {
-        const sameMember = oldSuits.get(old.position) === fresh.memberId;
-        if (sameMember && (unchanged || !old.motionSource)) return copy(old);
-        complete = false;
-      }
-      if (old.transform && old.memberId === fresh.memberId) fresh.transform = copy(old.transform);
-      else if (old.transform) complete = false;
-      return fresh;
-    });
-    for (const actor of actors.values()) {
-      if (!Number.isInteger(actor.position) && localUrls.has(actor.glb) && next.performers.length < 12) {
-        next.performers.push(copy(actor));
-      } else complete = false;
-    }
-    return complete;
-  }
-
   function translateAria() {
     for (const node of document.querySelectorAll("#tab-mv [data-i18n-aria-label]")) node.setAttribute("aria-label", t(node.dataset.i18nAriaLabel));
     for (const node of document.querySelectorAll("#tab-mv [data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
@@ -2226,7 +2110,6 @@
     renderPreviewStatus();
     renderWarnings();
     byId("mv-save").disabled = !project || !!pending;
-    syncReimport();
     byId("mv-export-timeline").hidden = !(project && project.nativeTimeline);
     byId("mv-export-timeline").disabled = !!pending;
     renderPanelMenu();
@@ -2285,8 +2168,14 @@
     }
     if (!project) { renderPreviewStatus(); updatePlayButton(); return; }
     if (project.webPreviewPending === true) {
-      const recipe = gameRecipe();
-      if (recipe) runGameImport({ ...recipe, previewOf: project.token }, { previewProject: project });
+      const { region, platform, liveId, assetId, pickerStageId, deck, suits, originalBeforeMod } = project.source;
+      const costumes = Object.fromEntries((suits || []).filter((suit) => suit.suitSource === "pinned")
+        .map((suit) => [suit.position, { suit: suit.costumeId, viewStatus: suit.viewStatus }]));
+      runGameImport({ region, platform, liveId, assetId, costumes,
+        ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}),
+        ...(originalBeforeMod ? { originalBeforeMod: true } : {}),
+        ...(deck ? { deck: { deckType: deck.deckType, ...(deck.userId ? { userId: deck.userId } : {}) } } : {}),
+        download: samePayload(lastGamePayload) && lastGamePayload.download === true, previewOf: project.token }, false, project);
       return;
     }
     try { await showWebPreview(project); } catch (error) { showError(error); }
@@ -2318,8 +2207,7 @@
     const generatedPerformers = new Map(performers.map((actor) => [actor.id, actor]));
     Object.assign(current, previewData, {
       stage: current.stage?.glb ? current.stage : stage,
-      soundtrack: current.soundtrack?.url || !soundtrack ? current.soundtrack
-        : { ...soundtrack, ...(finite(current.soundtrack?.offset) ? { offset: current.soundtrack.offset } : {}) },
+      soundtrack: current.soundtrack || soundtrack,
       assets: [...assets, ...current.assets.filter((asset) => !generatedAssets.has(asset.id))],
       performers: current.performers.map((actor) => actor.glb ? actor : { ...generatedPerformers.get(actor.id), ...actor }),
       duration: Math.max(current.duration, duration),
@@ -2337,28 +2225,20 @@
     cancelScrub();
     pause();
     if (!next.webPreviewPending) ensureScene();
+    if (!nativePlayback?.active) setWebSoundtrack(next);
     const previous = selected;
     project = next;
+    nativePlayback?.setProject(next);
     // Gates are decided on the data as loaded, before any carried edit (blends: or on the
     // clips' originals, for a project saved with edits).
     ({ extrapolation: extrapolationGates, blends: blendGates } = computeGates(next));
     let reason = preserveTime ? "reload" : "load", complete = true;
-    if (carry === "refresh" && before) {
-      const timeline = carryRefreshedTimeline(before, next);
-      const preview = carryRefreshedPreview(before, next, timeline.unchanged);
-      const keepHistory = timeline.unchanged && timeline.complete && preview;
-      complete = timeline.complete && preview && (keepHistory || !history.canUndo() && !history.canRedo());
-      reason = "reimport";
-      if (keepHistory) history.invalidate();
-      else history.clear();
-    } else if (carry && before && before.editor) {
+    if (carry && before && before.editor) {
       complete = carryEdits(before, next);
       reason = "reimport";
       history.invalidate();
     } else if (!preserveTime) history.clear();
     else history.invalidate();
-    if (!nativePlayback?.active) setWebSoundtrack(next);
-    nativePlayback?.setProject(next);
     // The scene reports its preview notes again for the project it loads.
     previewWarnings = [];
     selected = preserveTime || reason === "reimport" ? previous : null;
@@ -2390,7 +2270,6 @@
     nativePlayback?.setLocked(true);
     byId("mv-save-result").hidden = true;
     byId("mv-import-game").disabled = byId("mv-open").disabled = byId("mv-save").disabled = byId("mv-export-timeline").disabled = true;
-    syncReimport();
     updateHistoryButtons();
     report(t(label));
     try { await callback(controller.signal); return true; }
@@ -2398,7 +2277,6 @@
     finally {
       pending = null;
       renderStockView();
-      syncReimport();
       byId("mv-import-game").disabled = byId("mv-open").disabled = false;
       byId("mv-save").disabled = !project;
       byId("mv-export-timeline").disabled = false;
@@ -2541,12 +2419,12 @@
       return;
     }
     if (current !== project || returnPath) return;
-    const selection = gameRecipe(current);
-    if (!selection) return;
-    const { pack, ...recipe } = selection;
-    await runGameImport({ ...recipe, originalBeforeMod: true });
-    if (project?.source?.originalBeforeMod && project.source.liveId === recipe.liveId && project.source.assetId === recipe.assetId) {
-      beforeModReturn = { path: savedPath, liveId: recipe.liveId, assetId: recipe.assetId };
+    const { region, platform, liveId, assetId, pickerStageId } = current.source;
+    await runGameImport({ region, platform, liveId, assetId, originalBeforeMod: true, deck: { deckType: 1 },
+      ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}),
+      download: samePayload(lastGamePayload) && lastGamePayload.download === true });
+    if (project?.source?.originalBeforeMod && project.source.liveId === liveId && project.source.assetId === assetId) {
+      beforeModReturn = { path: savedPath, liveId, assetId };
       renderStockView();
     }
   }
@@ -2771,18 +2649,10 @@
     runGameImport(payload);
   }
 
-  function sameGameSource(current, imported) {
-    const previous = current.source, fresh = imported.source || {};
-    return fresh.kind === "game" && ["region", "platform", "liveId", "assetId"].every((key) => text(previous[key]) === text(fresh[key])) &&
-      (!Number.isInteger(previous.pickerStageId) || previous.pickerStageId === fresh.pickerStageId) &&
-      (!previous.deck || previous.deck.deckType === fresh.deck?.deckType && previous.deck.userId === fresh.deck?.userId) &&
-      previous.pack?.token === fresh.pack?.token && !!previous.originalBeforeMod === !!fresh.originalBeforeMod &&
-      previous.registeredSong?.templateLiveId === fresh.registeredSong?.templateLiveId;
-  }
-
-  async function runGameImport(payload, { carry = false, previewProject = null, refreshProject = null } = {}) {
+  async function runGameImport(payload, carry = false, previewProject = null) {
     if (pending) return;
     if (!previewProject) {
+      lastGamePayload = payload;
       const profile = nativePlayback?.active && nativePlayback.status;
       if (profile?.preferredRenderer === "original" && profile.region === payload.region &&
           profile.platform === payload.platform && !payload.pack) payload = { ...payload, timelineOnly: true };
@@ -2797,9 +2667,7 @@
       renderPreviewStatus();
       let committed = false;
       const requireCurrent = () => {
-        if (!isCurrentGameImport(load) || refreshProject && refreshProject !== project) {
-          throw new DOMException("The MV import was cancelled.", "AbortError");
-        }
+        if (!isCurrentGameImport(load)) throw new DOMException("The MV import was cancelled.", "AbortError");
       };
       const progressed = (update) => {
         if (!isCurrentGameImport(load)) return;
@@ -2809,14 +2677,11 @@
       try {
         requireCurrent();
         let imported = await requestGameStream(payload, signal, (preview) => {
-          if (!refreshProject && !previewProject?.stage?.glb) showGameStage(load, preview);
+          if (!previewProject?.stage?.glb) showGameStage(load, preview);
         }, progressed);
         requireCurrent();
         if (imported === null) imported = checkedProject(await request("game", payload, signal));
         requireCurrent();
-        if (refreshProject && !sameGameSource(refreshProject, imported)) {
-          throw new Error("The selected MV source changed. Load it from the game picker to open it.");
-        }
         load.finishing = true;
         load.progress?.complete();
         renderImportProgress(load);
@@ -2830,16 +2695,14 @@
           render();
           await showWebPreview(previewProject, { reuseStage: load.stageRequested, onProgress });
         } else {
-          complete = await commit(imported, !!refreshProject, null, load.stageRequested, refreshProject ? "refresh" : carry, onProgress);
-          lastGameImport = { source: global.MVStudioEditHistory.stable(imported.source), download: payload.download === true };
+          complete = await commit(imported, false, null, load.stageRequested, carry, onProgress);
           if (!carry && !signal.aborted) openCandidate = imported;
         }
         committed = true;
         // The scene is ready: the bar shows 100% before the card goes.
         load.progress?.page({ phase: "ready" });
         renderImportProgress(load);
-        if (refreshProject) report(t(complete ? "MV reimported." : "Some MV edits could not be carried over."), !complete);
-        else report(complete ? "" : t("Some timeline edits could not be carried over."), !complete);
+        report(complete ? "" : t("Some timeline edits could not be carried over."), !complete);
       } catch (error) {
         if (load.cancelRequested && !load.finishing) report(t("MV import cancelled."));
         if (!load.finishing) requireCurrent();
@@ -3309,7 +3172,6 @@
     try { hidden = (JSON.parse(localStorage.getItem("elichika.mv.panels.v1")) || []).filter((key) => panelList.some((panel) => panel.key === key)); } catch (_) {}
     mountTimelineNav();
     byId("mv-import-game").addEventListener("click", showCatalog);
-    byId("mv-reimport").addEventListener("click", reimportGame);
     byId("mv-game-close").addEventListener("click", () => byId("mv-game-picker").close());
     byId("mv-open").addEventListener("click", open);
     byId("mv-save").addEventListener("click", save);
