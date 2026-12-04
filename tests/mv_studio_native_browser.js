@@ -36,6 +36,7 @@ async function run() {
       const calls = window.nativeCalls = [];
       const controls = window.nativeControls = {};
       const actions = ["open", "close", "play", "pause", "seek", "viewport", "previewEdits"];
+      const preferOriginal = new URLSearchParams(location.search).get("preferOriginal") === "1";
       let session = null, playing = false, time = 0, serial = 0, phase = "idle", viewportAttached = false;
       let qualityMode = 40;
       const release = (nextPhase) => {
@@ -51,6 +52,7 @@ async function run() {
           calls.push(request);
           const snapshot = () => ({ available: true, phase, session, playing, time, duration: 25,
             region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4, 5],
+            ...(preferOriginal ? { preferredRenderer: "original" } : {}),
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
             actions: window.nativeUseReload ? [...actions, "reload"] : actions });
@@ -120,6 +122,15 @@ async function run() {
     });
 
     await page.goto(url + "/#mv");
+    await page.waitForFunction(() => MVStudio.getState().native?.available);
+    assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
+    await page.locator("#mv-native-toggle").click();
+    assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
+
+    await page.goto(url + "/?preferOriginal=1#mv");
+    await page.waitForFunction(() => MVStudio.getState().renderer === "native");
+    assert.equal(await page.locator("#mv-native-toggle").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
     const wire = await page.evaluate(() => {
       const camera = { id: "camera:0", label: "Original camera", start: 1, duration: 4, values: { keyframes: [{ fov: 40 }] } };
       const deletedCamera = { ...camera, id: "camera:1", start: 5 };
@@ -144,7 +155,6 @@ async function run() {
       { kind: 4, track: 2, sourceStartSeconds: 19, sourceDurationSeconds: 2, startSeconds: 0, durationSeconds: 0, value: 0 }
     ] });
     assert.deepEqual(wire[1], { remaining: true, edits: wire[0].edits.filter(({ kind }) => kind !== 5) });
-    await page.locator("#mv-native-toggle").click();
     await page.locator("#mv-import-game").click();
     await page.waitForFunction(() => document.querySelector("#mv-game-platform")?.value === "android");
     await page.keyboard.press("Escape");
@@ -153,6 +163,7 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().project?.source.assetId === 71);
     await page.locator("#mv-native-stage").waitFor({ state: "visible" });
     assert(await page.locator("#mv-native-open").isDisabled(), "A duplicate native stage must be selected explicitly");
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
     assert.equal(await page.locator('#mv-native-stage option[value="0"]').count(), 1);
     await page.locator("#mv-native-stage").selectOption("5");
     await page.evaluate(() => { nativeControls.deferStartup = true; });
@@ -322,7 +333,13 @@ async function run() {
     assert.deepEqual(restored.project, edited.project);
     assert.deepEqual(restored.history, edited.history);
     assert.deepEqual({ errors, writes }, { errors: [], writes: [] });
-    console.log("PASS: negotiated quality, exact edit spans, pending undo, acknowledged viewport handoff, and draft retention in the real editor with a mock runtime");
+    await page.locator('.tab[data-tab="viewer"]').click();
+    await page.locator('.tab[data-tab="mv"]').click();
+    assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
+    await page.reload();
+    await page.waitForFunction(() => MVStudio.getState().native?.preferredRenderer === "original");
+    assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
+    console.log("PASS: native renderer preference, negotiated quality, exact edit spans, pending undo, acknowledged viewport handoff, and draft retention in the real editor with a mock runtime");
   } finally {
     if (browser) await browser.close();
     server.kill();

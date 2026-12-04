@@ -6,6 +6,7 @@
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
   const qualityModes = new Set([10, 20, 30, 40]);
   const closeTimeout = 15000;
+  const rendererChoiceKey = "elichika.mv.androidRenderer";
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
   const labels = {
@@ -147,6 +148,7 @@
       playing: value.phase === "ready" && value.playing === true,
       platform: ["android", "ios"].includes(value.platform) ? value.platform : null,
       region: ["gl", "jp"].includes(value.region) ? value.region : null,
+      preferredRenderer: value.available && value.platform === "android" && value.preferredRenderer === "original" ? "original" : null,
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
       qualityModes: Array.isArray(value.qualityModes) ? [...new Set(value.qualityModes.filter((mode) => qualityModes.has(mode)))] : [],
       qualityMode: live && qualityModes.has(value.qualityMode) ? value.qualityMode : null,
@@ -200,6 +202,7 @@
     const choices = byId("mv-native-stage"), chooseRow = byId("mv-native-stage-row");
     const open = byId("mv-native-open"), apply = byId("mv-native-apply"), message = byId("mv-native-status");
     let send, status, visible = false, active = false, locked = false;
+    let prefersOriginal = false, rendererChosen = false;
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, closing = false, notice = "";
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
     let visibilityVersion = 0, transportNotice = "";
@@ -276,8 +279,10 @@
       }
       if (next.viewportAttached === false && status?.viewportAttached === true) viewportKey = "";
       status = next;
+      prefersOriginal ||= next.preferredRenderer === "original";
       applied = Math.max(applied, order);
       transportNotice = "";
+      chooseDefaultRenderer();
       render();
       if (ready()) options.onTime(status);
       if (can("previewEdits") && !previewSignature) schedulePreviewEdits();
@@ -416,13 +421,32 @@
       }
     }
 
+    function selectOriginalRenderer() {
+      active = true;
+      options.onMode(true);
+      prepare();
+    }
+
+    function chooseDefaultRenderer() {
+      if (rendererChosen || locked || pending || !prefersOriginal || !capable("open")) return;
+      rendererChosen = true;
+      try { if (global.sessionStorage.getItem(rendererChoiceKey) === "web") return; } catch (_) {}
+      selectOriginalRenderer();
+    }
+
+    function rememberRenderer() {
+      rendererChosen = true;
+      if (prefersOriginal) {
+        try { global.sessionStorage.setItem(rendererChoiceKey, active ? "original" : "web"); } catch (_) {}
+      }
+    }
+
     async function changeMode() {
       if (locked || pending) return;
       if (!active) {
         if (!capable("open")) return;
-        active = true;
-        options.onMode(true);
-        prepare();
+        selectOriginalRenderer();
+        rememberRenderer();
       } else {
         const owner = ++generation;
         catalog?.abort(); catalog = null;
@@ -437,6 +461,7 @@
         }
         if (owner !== generation) return;
         pending = false; active = false;
+        rememberRenderer();
         options.onMode(false);
         render(); poll();
       }
@@ -580,7 +605,12 @@
       get active() { return active; }, get status() { return status; }, can, editsChanged: schedulePreviewEdits,
       qualityChanged: render,
       seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command,
-      setLocked: (value) => { if (locked !== value) { locked = value; render(); } },
+      setLocked: (value) => {
+        if (locked === value) return;
+        locked = value;
+        chooseDefaultRenderer();
+        render();
+      },
       setProject: (value) => {
         if (project === value) return;
         project = value; source = nativeSource(value);
