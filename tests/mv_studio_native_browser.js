@@ -29,13 +29,15 @@ async function testAppleRenderer(browser, url, fullProject, host) {
       if (host === "web") return;
       const calls = window.appleNativeCalls = [];
       let phase = "idle", viewportAttached = false;
+      window.appleAttachmentAllowed = host !== "composited";
       window.ElichikaOriginalMvNative = {
         postMessage(raw) {
           const request = JSON.parse(raw);
           calls.push(request);
           if (request.command === "open") phase = "ready";
           if (request.command === "viewport") {
-            viewportAttached = request.viewport.visible && (host !== "composited" || request.viewport.composited === true);
+            viewportAttached = request.viewport.visible && (host !== "composited" ||
+              (request.viewport.composited === true && window.appleAttachmentAllowed));
           }
           if (request.command === "close") { viewportAttached = false; phase = "closed"; }
           if (request.command === "status" && phase === "closed") phase = "idle";
@@ -85,6 +87,14 @@ async function testAppleRenderer(browser, url, fullProject, host) {
     if (host === "legacy" || host === "composited") {
       assert.equal(await page.evaluate(() => appleNativeCalls.some(({ command }) => command === "open")), false);
       await page.locator("#mv-native-open").click();
+    }
+    if (host === "composited") {
+      await page.waitForFunction(() => appleNativeCalls.some(({ command }) => command === "viewport"));
+      assert.equal(await page.locator("body.mv-composited-preview").count(), 0);
+      await page.evaluate(() => { window.appleAttachmentAllowed = true; window.dispatchEvent(new Event("resize")); });
+      // Change actual geometry to send a second viewport request.
+      await page.setViewportSize({ width: 810, height: 840 });
+      await page.locator("body.mv-composited-preview").waitFor();
     }
     await page.waitForFunction(() => MVStudio.getState().native?.viewportAttached);
     const launch = await page.evaluate(() => appleNativeCalls.find(({ command }) => command === "open"));

@@ -248,7 +248,8 @@
     const unsupportedQuality = () => status?.qualityModes.length && selectedQuality() !== null && !canChooseQuality(selectedQuality());
 
     function render() {
-      if (closing || !visible || !ready() || !status.viewportComposited) compositeViewport(null);
+      if (closing || !visible || !ready() || !status.viewportComposited ||
+          (status.platform === "ios" && status.viewportAttached !== true)) compositeViewport(null);
       controls.hidden = !active && !capable("open");
       toggle.textContent = tr(active ? "Web preview" : "Original renderer");
       toggle.disabled = locked || pending;
@@ -617,8 +618,9 @@
         const overlay = !composited && document.querySelector("dialog[open], #mv-panel-menu[open]");
         const shown = visible && active && !overlay;
         const viewport = nativeViewport(options.surface, shown, rect);
-        if (composited && status.platform === "ios") viewport.composited = true;
-        compositeViewport(composited && viewport.visible && ready() ? rect : null);
+        const apple = status.platform === "ios";
+        if (composited && apple) viewport.composited = true;
+        compositeViewport(composited && viewport.visible && ready() && (!apple || status.viewportAttached === true) ? rect : null);
         const session = status.session;
         const key = session + JSON.stringify(viewport);
         if (key === viewportKey) return;
@@ -632,6 +634,7 @@
         }).catch((error) => {
           if (owner !== generation || visibility !== visibilityVersion || viewportKey !== key) return;
           viewportKey = "";
+          if (apple) compositeViewport(null);
           if (visible && order >= applied) { transportNotice = error.message; render(); }
         });
       };
