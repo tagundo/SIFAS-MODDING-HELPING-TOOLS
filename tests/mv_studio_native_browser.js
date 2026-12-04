@@ -37,6 +37,7 @@ async function run() {
       const controls = window.nativeControls = {};
       const actions = ["open", "close", "play", "pause", "seek", "viewport", "previewEdits"];
       let session = null, playing = false, time = 0, serial = 0, phase = "idle", viewportAttached = false;
+      let qualityMode = 40;
       const release = (nextPhase) => {
         phase = nextPhase;
         playing = false;
@@ -50,6 +51,8 @@ async function run() {
           calls.push(request);
           const snapshot = () => ({ available: true, phase, session, playing, time, duration: 25,
             region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4],
+            ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
+              stageControl: qualityMode !== 40 } : {}),
             actions: window.nativeUseReload ? [...actions, "reload"] : actions });
           const reply = (result, ok = true) => setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1,
             id: request.id, ok, result, error: ok ? undefined : "Native bridge could not acknowledge close" }) }), 0);
@@ -59,6 +62,7 @@ async function run() {
             playing = false;
             time = .25;
             viewportAttached = false;
+            if (controls.reportQuality) qualityMode = controls.ignoreQuality ? 40 : request.qualityMode ?? 40;
           } else if (request.command === "close") {
             if (controls.deferClose) {
               controls.finishClose = (outcome) => {
@@ -71,7 +75,7 @@ async function run() {
           } else if (request.command === "previewEdits" && controls.deferPreview) {
             controls.finishPreview = (valid = true) => reply(valid ? snapshot() : null);
             return;
-          } else if (request.command === "viewport") viewportAttached = request.viewport.visible;
+          } else if (request.command === "viewport") viewportAttached = request.viewport.visible && phase === "ready";
           else if (request.command === "play") playing = true;
           else if (request.command === "pause") playing = false;
           else if (request.command === "seek") time = request.time;
@@ -92,6 +96,9 @@ async function run() {
     await page.route("**/api/mv-studio/open?*", (route) => route.fulfill({ json: { project: {
       version: 1, duration: 25, name: "Original engine test", nativeTimeline: true,
       source: { kind: "game", region: "gl", liveId: 7, assetId: 71, platform: "android" },
+      quality: { mode: 30, values: { stage_control: true }, options: [{ key: "stage_control", label: "Stage controls", type: "boolean" }],
+        modes: [[10, "Max 3D"], [20, "High 3D"], [30, "Normal 3D"], [40, "Performance 3D"], [50, "2D"]]
+          .map(([id, label]) => ({ id, label, values: { stage_control: id < 40 } })) },
       stage: { glb: "/api/unused-native-browser-model.glb", name: "Stage" },
       soundtrack: { url: "/api/unused-native-browser-audio.wav" }, performers: [], assets: [], tracks: [{ id: "camera",
         kind: "camera", label: "Camera", events: [{ id: "shot", label: "Shot", start: 0, duration: 25, values: {} }] },
@@ -182,24 +189,36 @@ async function run() {
     assert(await page.locator("#mv-panel-apply").evaluate((element) => element.open));
     await page.locator("#mv-native-open").click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-2");
-    await page.evaluate(() => { window.nativeUseReload = true; });
-    await page.waitForFunction(() => MVStudio.getState().native?.actions.includes("reload"));
+    await page.evaluate(() => { window.nativeUseReload = true; nativeControls.reportQuality = true; });
+    await page.waitForFunction(() => MVStudio.getState().native?.qualityMode === 40 && MVStudio.getState().native?.actions.includes("reload"));
+    assert.deepEqual(await page.evaluate(() => MVStudio.getState().native.qualityModes), [10, 20, 30, 40]);
+    await page.locator("#mv-quality summary").click();
+    await page.locator("#mv-quality-mode").selectOption("40");
+    await page.getByText("Stage controls are disabled in the original MV.").waitFor();
+    await page.locator("#mv-quality-mode").selectOption("50");
+    assert(await page.locator("#mv-native-open").isDisabled());
+    await page.getByText("Choose a supported 3D preset in MV quality settings.").waitFor();
+    await page.locator("#mv-quality-mode").selectOption("20");
+    await page.getByText("Reopen the original MV to use the selected quality preset.").waitFor();
+    await page.locator("#mv-quality summary").click();
     await page.locator("#mv-native-open").click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-3");
+    await page.getByText("Original MV quality: High 3D").waitFor();
     await page.locator('.tab[data-tab="viewer"]').click();
     await page.waitForFunction(() => window.nativeCalls.some((call) =>
       call.command === "viewport" && call.session === "native-3" && !call.viewport.visible));
     const calls = await page.evaluate(() => window.nativeCalls);
     const launches = calls.filter(({ command }) => command === "open");
     assert.equal(launches.length, 2);
+    assert(launches.every((request) => !Object.hasOwn(request, "qualityMode")), "Legacy native receivers keep the existing envelope");
     assert.deepEqual(launches.map(({ target }) => target), Array.from({ length: 2 }, () =>
       ({ region: "gl", liveId: 7, nativeDifficultyId: 70003, pickerStageId: 5, assetId: 71 })));
     assert(calls.some(({ command, session, time }) => command === "seek" && session === "native-1" && time === 8.25));
     assert(calls.some(({ command, viewport }) => command === "viewport" && viewport.visible &&
       viewport.width > 0 && viewport.width <= viewport.viewportWidth));
     assert(calls.some(({ command, session }) => command === "close" && session === "native-1"));
-    assert(calls.some(({ command, session, target }) =>
-      command === "reload" && session === "native-2" && target.pickerStageId === 5));
+    assert(calls.some(({ command, session, target, qualityMode }) =>
+      command === "reload" && session === "native-2" && target.pickerStageId === 5 && qualityMode === 20 && !Object.hasOwn(target, "qualityMode")));
     assert(!calls.some(({ command, session }) => command === "close" && session === "native-2"));
     assert.deepEqual({ errors, browserPreview, writes }, { errors: [], browserPreview: [], writes: [] });
 
@@ -228,13 +247,29 @@ async function run() {
     assert.deepEqual(browserPreview, []);
 
     await page.evaluate(() => nativeControls.loseRuntime());
-    await page.getByText("The original MV session ended. Your timeline edits are still here.").waitFor();
+    await page.getByText("The original MV session ended. Your timeline edits are still here.").waitFor({ timeout: 5000 }).catch(async (error) => {
+      const details = await page.evaluate(() => ({ status: MVStudio.getState().native,
+        notice: document.getElementById("mv-native-status").textContent, last: nativeCalls.slice(-8).map(({ command }) => command) }));
+      throw new Error(`Expected the runtime loss notice: ${JSON.stringify(details)}`, { cause: error });
+    });
     const afterLoss = await page.evaluate(() => MVStudio.getState());
     assert.equal(afterLoss.renderer, "native");
     assert.deepEqual(afterLoss.project, edited.project);
     assert.deepEqual(afterLoss.history, edited.history);
+    await page.evaluate(() => { nativeControls.ignoreQuality = true; });
     await page.locator("#mv-native-open").click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-4");
+    await page.getByText("Reopen the original MV to use the selected quality preset.").waitFor();
+    assert(await page.evaluate(() => nativeCalls.some((request) => request.command === "open"
+      && request.qualityMode === 20 && !Object.hasOwn(request.target, "qualityMode"))));
+    await page.evaluate(() => { window.nativeUseReload = false; nativeControls.ignoreQuality = false; });
+    await page.waitForFunction(() => !MVStudio.getState().native?.actions.includes("reload"));
+    await page.locator("#mv-native-open").click();
+    await page.waitForFunction(() => typeof nativeControls.finishClose === "function");
+    assert.equal(await page.evaluate(() => nativeCalls.filter(({ command }) => command === "open").length), 3);
+    await page.evaluate(() => { nativeControls.finishClose("closed"); nativeControls.finishClose = null; });
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-5");
+    await page.getByText("Original MV quality: High 3D").waitFor();
     await page.locator("#mv-native-toggle").click();
     await page.waitForFunction(() => typeof nativeControls.finishClose === "function");
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
@@ -244,7 +279,7 @@ async function run() {
     assert.deepEqual(restored.project, edited.project);
     assert.deepEqual(restored.history, edited.history);
     assert.deepEqual({ errors, writes }, { errors: [], writes: [] });
-    console.log("PASS: scoped original bridge commands, exact edit spans, pending undo, acknowledged viewport handoff, and draft retention in the real editor with a mock runtime");
+    console.log("PASS: negotiated quality, exact edit spans, pending undo, acknowledged viewport handoff, and draft retention in the real editor with a mock runtime");
   } finally {
     if (browser) await browser.close();
     server.kill();

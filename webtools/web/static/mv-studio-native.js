@@ -4,6 +4,7 @@
 
   const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "previewEdits", "viewport"]);
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
+  const qualityModes = new Set([10, 20, 30, 40]);
   const closeTimeout = 15000;
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
@@ -15,6 +16,10 @@
     "Choose a stage": ["스테이지를 선택하세요", "ステージを選択"],
     "Loading original engine…": ["원본 엔진 불러오는 중…", "元のゲームエンジンを読み込み中…"],
     "Original engine ready": ["원본 엔진 준비됨", "元のゲームエンジンの準備完了"],
+    "Choose a supported 3D preset in MV quality settings.": ["MV 화질 설정에서 지원되는 3D 프리셋을 선택하세요.", "MV画質設定で対応する3Dプリセットを選んでください。"],
+    "Reopen the original MV to use the selected quality preset.": ["선택한 화질 프리셋을 사용하려면 원본 MV를 다시 여세요.", "選択した画質プリセットを使うには元のMVを開き直してください。"],
+    "Stage controls are disabled in the original MV.": ["현재 원본 MV의 무대 제어가 꺼져 있습니다.", "現在、元のMVのステージ制御は無効です。"],
+    "Original MV quality: {preset}": ["원본 MV 화질 · {preset}", "元のMV画質 · {preset}"],
     "Closing original engine…": ["원본 엔진 닫는 중…", "元のゲームエンジンを閉じています…"],
     "The original engine has not confirmed that it closed.": ["원본 엔진이 종료를 확인하지 않았습니다.", "元のゲームエンジンの終了を確認できませんでした。"],
     "This MV has no available game stage.": ["이 MV에 실행할 수 있는 게임 스테이지가 없습니다.", "このMVには再生できるゲームステージがありません。"],
@@ -136,11 +141,15 @@
     if (value.available && ["opening", "ready"].includes(value.phase) && !session) return null;
     const duration = Number.isFinite(value.duration) && value.duration > 0 ? value.duration : 0;
     const time = Number.isFinite(value.time) ? Math.max(0, duration ? Math.min(value.time, duration) : value.time) : 0;
+    const live = value.available && value.phase === "ready";
     return { available: value.available, phase: value.phase, session, time, duration,
       playing: value.phase === "ready" && value.playing === true,
       platform: ["android", "ios"].includes(value.platform) ? value.platform : null,
       region: ["gl", "jp"].includes(value.region) ? value.region : null,
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
+      qualityModes: Array.isArray(value.qualityModes) ? [...new Set(value.qualityModes.filter((mode) => qualityModes.has(mode)))] : [],
+      qualityMode: live && qualityModes.has(value.qualityMode) ? value.qualityMode : null,
+      stageControl: live && typeof value.stageControl === "boolean" ? value.stageControl : null,
       previewEdits: Array.isArray(value.previewEdits) ? value.previewEdits.filter((kind) => int(kind, 1)) : [],
       actions: value.actions.filter((action) => actions.has(action)) };
   }
@@ -203,6 +212,9 @@
       && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId;
     const can = (command) => Boolean(!closing && ready() && capable(command));
     const sameStage = () => ready() && opened === selected;
+    const selectedQuality = () => project?.quality?.mode ?? null;
+    const canChooseQuality = (mode) => status?.qualityModes.includes(mode);
+    const unsupportedQuality = () => status?.qualityModes.length && selectedQuality() !== null && !canChooseQuality(selectedQuality());
 
     function render() {
       controls.hidden = !active && !capable("open");
@@ -216,15 +228,25 @@
         ? capable("reload") ? "Reload native MV" : "Reopen native preview"
         : "Open native MV");
       const canOpen = capable("open") && (!opened || capable("close"));
-      open.disabled = pending || locked || !selected || !matchingProfile() || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
+      open.disabled = pending || locked || !selected || !matchingProfile() || unsupportedQuality()
+        || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
       apply.hidden = !active || !project?.nativeTimeline || !matchingProfile();
       apply.disabled = pending || locked;
       apply.textContent = tr("Apply edits to game");
+      const currentPreset = status?.qualityMode;
+      const presets = project?.quality?.modes;
+      const presetName = currentPreset != null && Array.isArray(presets)
+        && presets.find((preset) => preset?.id === currentPreset)?.label;
+      const qualityNotice = sameStage() && currentPreset != null && canChooseQuality(selectedQuality())
+        && currentPreset !== selectedQuality() ? "Reopen the original MV to use the selected quality preset."
+        : status?.stageControl === false ? "Stage controls are disabled in the original MV." : "";
       const key = active && source && !matchingProfile() ? "Import this MV for the connected game's region and platform."
         : closing ? "Closing original engine…"
+        : active && unsupportedQuality() ? "Choose a supported 3D preset in MV quality settings."
         : notice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
-        : ready() ? (capable("previewEdits") && previewNotice) || "Original engine ready" : "");
-      message.textContent = tr(key);
+        : ready() ? qualityNotice || (capable("previewEdits") && previewNotice)
+          || (presetName ? "Original MV quality: {preset}" : "Original engine ready") : "");
+      message.textContent = key === "Original MV quality: {preset}" ? tr(key).replace("{preset}", () => presetName) : tr(key);
       message.hidden = !key;
       options.onControls();
     }
@@ -354,13 +376,21 @@
       if (open.disabled || !selected || !connect()) return;
       const target = selected, owner = ++generation;
       const session = sameStage() && capable("reload") ? status.session : null;
+      const request = session ? { session, target } : { target };
+      const mode = selectedQuality();
+      const negotiatedQuality = status.qualityModes.length > 0;
+      if (canChooseQuality(mode)) request.qualityMode = mode;
       pending = true; notice = "";
       render();
       try {
         if (!session) await closeSession();
         if (owner !== generation) return;
+        if (!session && negotiatedQuality && (!capable("open")
+            || request.qualityMode != null && !canChooseQuality(request.qualityMode))) {
+          throw new Error("The original MV engine is unavailable.");
+        }
         const order = ++sequence;
-        const value = await send(session ? "reload" : "open", session ? { session, target } : { target }, 125000);
+        const value = await send(session ? "reload" : "open", request, 125000);
         const next = receiveStatus(value);
         if (owner !== generation) {
           if (next?.session && next.actions.includes("close")) send("close", { session: next.session }).catch(() => {});
@@ -480,10 +510,12 @@
     }
 
     function updateViewport() {
-      if (closing || !opened || !capable("viewport") || !status?.session || viewportFrame && visible) return;
+      const canPublish = () => !closing && opened && capable("viewport") && status?.session
+        && (status.phase === "opening" || status.phase === "ready");
+      if (!canPublish() || viewportFrame && visible) return;
       const publish = () => {
         viewportFrame = 0;
-        if (closing || !opened || !capable("viewport") || !status?.session) return;
+        if (!canPublish()) return;
         const viewport = nativeViewport(options.surface, visible && active && !document.querySelector("dialog[open]"));
         const session = status.session;
         const key = session + JSON.stringify(viewport);
@@ -531,6 +563,7 @@
 
     return {
       get active() { return active; }, get status() { return status; }, can, editsChanged: schedulePreviewEdits,
+      qualityChanged: render,
       seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command,
       setLocked: (value) => { if (locked !== value) { locked = value; render(); } },
       setProject: (value) => {

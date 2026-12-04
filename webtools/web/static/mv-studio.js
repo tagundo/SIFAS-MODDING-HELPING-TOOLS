@@ -1898,6 +1898,7 @@
       const quality = changes.filter((change) => change.target.kind === "quality");
       const preset = quality.some((change) => change.path[0] !== "values" || change.path.length === 1);
       if (quiet !== "quality" || preset) renderQuality();
+      if (preset) nativePlayback?.qualityChanged();
       if (preset || quality.some((change) => change.path[1] === "rendering_resolution")) scene?.resize();
       syncQualityBadges();
       const active = activeEvent();
