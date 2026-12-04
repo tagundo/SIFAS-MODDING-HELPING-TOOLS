@@ -96,26 +96,48 @@ def _display(extractor, dictionary, raw, fallback):
     return html.unescape(str(value or fallback))[:260]
 
 
-def catalog(repo_root, *, region="", platform="android", language="en", search=""):
+def catalog(repo_root, *, region="", platform="android", language="en", search="", native_only=False):
     if not isinstance(search, str) or len(search) > 120:
         raise ValueError("Choose a valid MV search.")
     root, region, regions, language = _selection(repo_root, region, platform, language)
     extractor = game._extractor()
     with closing(game._readonly(root / "assets/db" / region / "masterdata.db")) as db:
         rows = _variant_rows(db)
+        native_difficulties = {}
+        if native_only and "live_difficulty_id" in _columns(db, "m_live_difficulty"):
+            # Unity's original deck picker takes a chart ID, while the selected
+            # MV stage tab is identified separately by m_live_mv.
+            native_difficulties = {
+                (live, asset): difficulty
+                for live, asset, difficulty in _rows(db, """
+                    SELECT d.live_id, d.live_3d_asset_master_id, MIN(d.live_difficulty_id)
+                    FROM m_live_difficulty d
+                    WHERE d.live_difficulty_id BETWEEN 1 AND 2147483647
+                    AND EXISTS (SELECT 1 FROM m_live_mv mv WHERE mv.live_id=d.live_id
+                        AND mv.live_3d_asset_master_id=d.live_3d_asset_master_id)
+                    GROUP BY d.live_id, d.live_3d_asset_master_id
+                """)
+            }
     by_song, variants = {}, set()
     dictionary = game._dictionary(root, region, language)
     try:
         for live, asset, title, stage, scene, stage_id, position, mv_only, priority, picker_stage in rows:
-            if (live, asset) in variants:
+            key = (live, asset)
+            difficulty = native_difficulties.get(key)
+            if native_only:
+                if priority or difficulty is None or type(picker_stage) is not int or not 0 <= picker_stage <= 2147483647:
+                    continue
+                key = (*key, picker_stage)
+            if key in variants:
                 continue
-            variants.add((live, asset))
+            variants.add(key)
             if live not in by_song:
                 by_song[live] = {"id": live, "title": _display(extractor, dictionary, title, str(live)),
                                  "variants": [], "mvOnly": bool(mv_only)}
             label = _display(extractor, dictionary, stage, scene or str(asset))
             by_song[live]["variants"].append({"id": asset, "label": label, "stageId": stage_id,
                                                "pickerStageId": picker_stage,
+                                               **({"nativeDifficultyId": difficulty} if native_only else {}),
                                                "sceneName": scene, "position": position,
                                                # bg0018_02_s1 -> bg0018_02: tells same-named stages apart.
                                                "scene": re.sub(r"_s\d+$", "", scene) if isinstance(scene, str) else None,
@@ -131,7 +153,8 @@ def catalog(repo_root, *, region="", platform="android", language="en", search="
         songs = [song for song in songs if query in song["title"].casefold() or query in str(song["id"]) or
                  any(query in variant["label"].casefold() or query in str(variant["id"]) for variant in song["variants"])]
     available = {value: bool(_asset_catalogs(root, region, value, language)) for value in PLATFORMS}
-    return {"region": region, "platform": platform, "songs": songs, "players": mv_studio_suits.users(root),
+    return {"region": region, "platform": platform, "songs": songs,
+            "players": [] if native_only else mv_studio_suits.users(root),
             "regions": [{"value": value, "label": REGIONS[value]} for value in regions],
             "platforms": [{"value": value, "label": label, "available": available[value]}
                           for value, label in PLATFORMS.items()]}

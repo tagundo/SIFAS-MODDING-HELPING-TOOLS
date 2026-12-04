@@ -59,7 +59,7 @@ class MVGameCatalogTests(unittest.TestCase):
                 CREATE TABLE m_live_stage (id INTEGER PRIMARY KEY, stage_name TEXT, scene_name TEXT,
                     stage_model_asset_path TEXT, stage_thumbnail_asset_path TEXT, stage_background_asset_path TEXT);
                 CREATE TABLE m_live_mv (live_id INTEGER, live_stage_master_id INTEGER, position INTEGER, live_3d_asset_master_id INTEGER);
-                CREATE TABLE m_live_difficulty (live_id INTEGER, live_3d_asset_master_id INTEGER);
+                CREATE TABLE m_live_difficulty (live_id INTEGER, live_3d_asset_master_id INTEGER, live_difficulty_id INTEGER);
                 CREATE TABLE m_live_member_mapping (mapping_id INTEGER, position INTEGER, member_master_id INTEGER,
                     is_center INTEGER, suit_master_id INTEGER);
                 CREATE TABLE m_member (id INTEGER PRIMARY KEY, theme_color INTEGER);
@@ -68,7 +68,7 @@ class MVGameCatalogTests(unittest.TestCase):
                 INSERT INTO m_live_3d_asset VALUES (31, 'timeline', 7, NULL, NULL, 3, NULL);
                 INSERT INTO m_live_stage VALUES (7, 'k.stage', 'scene_stage', 'model', NULL, 'bg');
                 INSERT INTO m_live_mv VALUES (12, 7, 1, 31);
-                INSERT INTO m_live_difficulty VALUES (13, 31);
+                INSERT INTO m_live_difficulty VALUES (13, 31, 13003);
                 INSERT INTO m_live_member_mapping VALUES (9, 1, 101, 1, 51);
                 INSERT INTO m_member VALUES (101, -690631937);
                 INSERT INTO m_suit VALUES (51, 101, 'k.costume', 'costume');
@@ -128,12 +128,18 @@ class MVGameCatalogTests(unittest.TestCase):
                 INSERT INTO m_live_stage VALUES (1, 'k.picker', 'bg0001_01_s1', 'pickerModel', NULL, 'pickerBg'),
                     (18, 'k.special', 'bg0018_01_s1', 'specialModel', NULL, 'specialBg');
                 INSERT INTO m_live_mv VALUES (14, 1, 3, 33), (14, 7, 1, 31);
+                INSERT INTO m_live_mv VALUES (14, 7, 4, 33);
+                INSERT INTO m_live_difficulty VALUES (14, 33, 14301), (14, 33, 14401);
             """)
         song = next(row for row in studio.catalog(self.root, region="gl", platform="android", language="en")["songs"]
                     if row["id"] == 14)
         self.assertEqual([(row["id"], row["stageId"], row["pickerStageId"], row["sceneName"], row["position"])
                           for row in song["variants"]],
                          [(31, 7, 7, "scene_stage", 1), (33, 18, 1, "bg0018_01_s1", 3)])
+        native, = studio.catalog(self.root, region="gl", platform="ios", language="en", native_only=True)["songs"]
+        self.assertEqual(native["id"], 14)
+        self.assertEqual([(row["id"], row["stageId"], row["pickerStageId"], row["nativeDifficultyId"])
+                          for row in native["variants"]], [(33, 18, 1, 14301), (33, 18, 7, 14301)])
         selected = studio.resolve(self.root, region="gl", platform="android", live_id=14, asset_id=33, language="en")
         self.assertEqual((selected["stage"]["id"], selected["stage"]["sceneName"]), (18, "bg0018_01_s1"))
         self.assertEqual(selected["stageModel"]["asset"], "specialModel")

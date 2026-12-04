@@ -323,12 +323,12 @@ class Handler(BaseHTTPRequestHandler):
         from webtools.core import mv_studio_game
         query = self._query()
         try:
-            if (len(urlsplit(self.path).query) > 1024 or set(query) - {"region", "platform", "search", "lang"}
-                    or any(len(values) != 1 for values in query.values())):
+            if (len(urlsplit(self.path).query) > 1024 or set(query) - {"region", "platform", "search", "lang", "native"}
+                    or any(len(values) != 1 for values in query.values()) or query.get("native", ["1"]) != ["1"]):
                 raise ValueError("Choose a valid MV search.")
             return self._send_json(mv_studio_game.catalog(Path.cwd(), language=self._lang(),
                 region=query.get("region", ["gl"])[0], platform=query.get("platform", ["android"])[0],
-                search=query.get("search", [""])[0]))
+                search=query.get("search", [""])[0], native_only="native" in query))
         except (OSError, ValueError, SQLiteError) as error:
             return self._send_json({"error": str(error)}, status=400)
 
