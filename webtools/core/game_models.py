@@ -547,7 +547,7 @@ def _cached_model(root, identity, signature, record):
     return None, None
 
 
-def _metapack_download(url, offset, size, deadline):
+def _metapack_download(url, offset, size, deadline, *, cancelled=None):
     """Fetch only the selected pack's bounded HTTP byte range when possible."""
     from urllib.request import Request, urlopen
     from webtools.core.model_faces import FaceUnavailable, _DOWNLOAD_SLOT
@@ -555,7 +555,7 @@ def _metapack_download(url, offset, size, deadline):
     # unbounded queue of late workers or publish files after cancellation.
     if not _DOWNLOAD_SLOT.acquire(blocking=False):
         raise ValueError("Another asset download is still finishing. Try again shortly.")
-    result, done = {}, threading.Event()
+    result, done, stopped = {}, threading.Event(), threading.Event()
     def worker():
         try:
             request = Request(url, headers={"User-Agent": "Elichika model viewer", "Range": f"bytes={offset}-{offset + size - 1}", "Accept-Encoding": "identity"})
@@ -575,6 +575,8 @@ def _metapack_download(url, offset, size, deadline):
                     raise ValueError("The game metapack exceeds the model download limit.")
                 chunks, total = [], 0
                 while True:
+                    if stopped.is_set():
+                        return
                     if time.monotonic() >= deadline:
                         from .transient_failures import note
                         note()
@@ -596,14 +598,23 @@ def _metapack_download(url, offset, size, deadline):
         finally:
             _DOWNLOAD_SLOT.release(); done.set()
     threading.Thread(target=worker, name="game-metapack-download", daemon=True).start()
-    if not done.wait(max(0, deadline - time.monotonic())):
-        raise ValueError("Loading the game asset took too long. Try again.")
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        finished = done.wait(remaining if cancelled is None else min(remaining, .1))
+        if cancelled is not None and cancelled():
+            stopped.set()
+            raise InterruptedError("Original asset preparation was cancelled.")
+        if finished:
+            break
+        if time.monotonic() >= deadline:
+            stopped.set()
+            raise ValueError("Loading the game asset took too long. Try again.")
     if "error" in result:
         raise result["error"]
     return result["value"]
 
 
-def _remote_pack(record, extractor, job, deadline):
+def _remote_pack(record, extractor, job, deadline, *, cancelled=None):
     from urllib.error import HTTPError
     from webtools.core.model_faces import _download_with_deadline
     base = extractor.DEFAULT_CDN_BASE
@@ -613,15 +624,16 @@ def _remote_pack(record, extractor, job, deadline):
     expected = record.get("pack_size")
     if expected is not None and expected > MAX_DOWNLOAD_BYTES:
         raise ValueError("The game pack exceeds the model download limit.")
+    options = {"cancelled": cancelled} if cancelled is not None else {}
     try:
-        return _download_with_deadline(base.rstrip("/") + "/" + record["pack_name"], expected, deadline, MAX_DOWNLOAD_BYTES)
+        return _download_with_deadline(base.rstrip("/") + "/" + record["pack_name"], expected, deadline, MAX_DOWNLOAD_BYTES, **options)
     except HTTPError as exc:
         if exc.code != 404 or not record.get("metapack"):
             raise
     _check(job, deadline)
     mapping = record["metapack"]
     job.log("Reading the selected pack from its metapack…")
-    return _metapack_download(base.rstrip("/") + "/" + mapping["name"], mapping["offset"], mapping["size"], deadline)
+    return _metapack_download(base.rstrip("/") + "/" + mapping["name"], mapping["offset"], mapping["size"], deadline, **options)
 
 
 def _plain_section(job, record, source, signature, extractor, deadline):

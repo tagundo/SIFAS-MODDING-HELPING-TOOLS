@@ -778,7 +778,7 @@ class _Transfer:
             slot.release()
             raise FaceUnavailable("The original face download could not be started.") from error
 
-    def result(self):
+    def result(self, cancelled=None):
         """The bytes, if the worker finishes by its deadline; otherwise it is stopped.
 
         A measured download is checked every tenth of a second and stopped as
@@ -789,10 +789,13 @@ class _Transfer:
         until = self.deadline
         while True:
             wait = until - time.monotonic()
-            if self.limit is not None:
+            if self.limit is not None or cancelled is not None:
                 wait = min(wait, .1)
             finished = self.completed.wait(max(0., wait))
             with self.lock:
+                if cancelled is not None and cancelled():
+                    self._abandon()
+                    raise InterruptedError("Original asset preparation was cancelled.")
                 now = time.monotonic()
                 if finished and now < until:
                     error, data = self.state.pop("error", None), self.state.pop("data", None)
@@ -816,13 +819,13 @@ class _Transfer:
         self.stop.set()
 
 
-def _download_with_deadline(url, expected, deadline, byte_limit=MAX_PACK_BYTES, *, limit=None):
+def _download_with_deadline(url, expected, deadline, byte_limit=MAX_PACK_BYTES, *, limit=None, cancelled=None):
     """Bound the caller's wait even when OS DNS ignores the socket timeout.
 
     With ``limit``, the download is measured and stopped early once it cannot
     finish by ``limit`` (see _behind and _Transfer.result).
     """
-    return _Transfer(url, expected, deadline, byte_limit, limit).result()
+    return _Transfer(url, expected, deadline, byte_limit, limit).result(cancelled)
 
 
 def _prune_cache(root, protected=(), deadline=None):

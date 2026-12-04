@@ -471,13 +471,14 @@ def _deck(root, deck, live_id):
     return deck
 
 
-def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", costumes=None, deck=None):
+def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", costumes=None, deck=None, picker_stage_id=None):
     """Performers follow the client's MV deck chain (mv_studio_suits).
 
     `deck` optionally gives the player state: {"deckType": 1 (Original) | 2 (Customize, the
     client's first tab), "userId": local Elichika player} or the same state read elsewhere
     ({"original"/"custom": {"members", "suits"}, "ownedSuits", "members": {id: {"viewStatus"}}}).
-    `costumes` optionally pins {position: suit id or {"suit", "viewStatus"}} over the chain."""
+    `costumes` optionally pins {position: suit id or {"suit", "viewStatus"}} over the chain.
+    `picker_stage_id` selects an exact original MV menu row."""
     costumes = _pinned_costumes(costumes)
     root, region, _, language = _selection(repo_root, region, platform, language)
     ids = _identity(live_id), _identity(asset_id)
@@ -489,6 +490,10 @@ def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", co
     with closing(game._readonly(root / "assets/db" / region / "masterdata.db")) as master:
         master.execute("BEGIN")
         variants = _variant_rows(master, ids)
+        if picker_stage_id is not None:
+            if type(picker_stage_id) is not int or not 0 <= picker_stage_id < 1 << 31:
+                raise ValueError("Choose a valid original MV stage.")
+            variants = [row for row in variants if row[8] == 0 and row[9] == picker_stage_id]
         if not variants:
             raise ValueError("The selected game MV and stage are no longer available. Refresh the list.")
         song = master.execute("SELECT music_id,bgm_path,chorus_bgm_path,live_member_mapping_id,background_asset_path "
