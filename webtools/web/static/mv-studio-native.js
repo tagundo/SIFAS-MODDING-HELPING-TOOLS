@@ -19,8 +19,10 @@
     "Load a game MV to use the original renderer.": ["원본 엔진을 사용하려면 게임 MV를 불러오세요.", "元のゲームエンジンを使うにはゲームのMVを読み込んでください。"],
     "Import this MV for the connected game's region and platform.": ["연결된 게임의 리전과 플랫폼으로 이 MV를 불러오세요.", "接続中のゲームと同じ地域・プラットフォームのMVを読み込んでください。"],
     "Reload native MV": ["원본 MV 다시 열기", "ゲームのMVを再読み込み"],
+    "Reopen native preview": ["원본 미리보기 다시 열기", "ゲームのプレビューを開き直す"],
     "Apply edits to game": ["게임에 편집 적용", "編集をゲームに適用"],
     "Apply your timeline edits to the game, then reload the native MV.": ["타임라인 편집을 게임에 적용한 다음 원본 MV를 다시 여세요.", "タイムラインの編集をゲームに適用してから、MVを再読み込みしてください。"],
+    "After applying the edits, restart the game to load the updated catalog.": ["편집을 적용한 뒤 게임을 재시작하면 새 카탈로그를 불러올 수 있습니다.", "編集を適用したあと、ゲームを再起動して更新済みカタログを読み込んでください。"],
     "The original MV engine did not respond.": ["원본 MV 엔진이 응답하지 않았습니다.", "元のMVエンジンが応答しませんでした。"],
     "The original MV session ended.": ["원본 MV 세션이 종료됐습니다.", "元のMVセッションが終了しました。"],
     "The original MV engine is unavailable.": ["원본 MV 엔진을 사용할 수 없습니다.", "元のMVエンジンを利用できません。"]
@@ -130,7 +132,9 @@
       chooseRow.hidden = !active || list.length <= 1;
       choices.disabled = pending || locked;
       open.hidden = !active || !list.length;
-      open.textContent = tr(sameStage() ? "Reload native MV" : "Open native MV");
+      open.textContent = tr(sameStage()
+        ? capable("reload") ? "Reload native MV" : "Reopen native preview"
+        : "Open native MV");
       const canOpen = capable("open") && (!opened || capable("close"));
       open.disabled = pending || locked || !selected || !matchingProfile() || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
       show.hidden = !can("show");
@@ -347,7 +351,9 @@
     show.addEventListener("click", () => command("show"));
     apply.addEventListener("click", () => {
       options.openApply();
-      notice = "Apply your timeline edits to the game, then reload the native MV.";
+      notice = capable("reload")
+        ? "Apply your timeline edits to the game, then reload the native MV."
+        : "After applying the edits, restart the game to load the updated catalog.";
       render();
     });
     choices.addEventListener("change", () => {
