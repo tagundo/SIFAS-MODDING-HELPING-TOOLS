@@ -2720,7 +2720,8 @@
     if (!previewProject) {
       const profile = nativePlayback?.active && nativePlayback.status;
       const supported = payload.platform === "ios" || (payload.platform === "android" && payload.region === "gl");
-      if (profile?.preferredRenderer === "original" && profile.region === payload.region &&
+      const nativeFirst = profile?.preferredRenderer === "original" || (profile?.platform === "ios" && profile.viewportComposited);
+      if (nativeFirst && profile.region === payload.region &&
           profile.platform === payload.platform && supported && !payload.pack) {
         payload = { ...payload, timelineOnly: true };
       }

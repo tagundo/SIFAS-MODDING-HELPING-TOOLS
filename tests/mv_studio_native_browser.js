@@ -43,7 +43,7 @@ async function testAppleRenderer(browser, url, fullProject, host) {
             ...(phase === "ready" ? ["close", "seek", "pause", "viewport"] : [])];
           const result = { available: true, platform: "ios", region: "gl", phase, actions,
             session: phase === "ready" ? "ios-preview" : null, duration: 25, time: 0, viewportAttached,
-            ...(host === "legacy" ? {} : { preferredRenderer: "original" }),
+            ...(host === "preferred" ? { preferredRenderer: "original" } : {}),
             ...(host === "composited" ? { viewportComposited: true } : {}) };
           setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok: true, result }) }), 0);
         }
@@ -69,9 +69,9 @@ async function testAppleRenderer(browser, url, fullProject, host) {
     if (bridge) await page.waitForFunction(() => MVStudio.getState().native?.available);
     const renderer = () => page.evaluate(() => MVStudio.getState().renderer);
     const toggle = page.locator("#mv-native-toggle");
-    assert.equal(await renderer(), bridge && host !== "legacy" ? "native" : "web");
+    assert.equal(await renderer(), host === "preferred" ? "native" : "web");
     assert.equal(await toggle.isVisible(), bridge);
-    if (host === "legacy") await toggle.click();
+    if (host === "legacy" || host === "composited") await toggle.click();
     await page.locator("#mv-import-game").click();
     await page.locator("#mv-game-song option").first().waitFor({ state: "attached" });
     assert.equal(await page.locator("#mv-game-platform").inputValue(), "ios");
@@ -82,7 +82,7 @@ async function testAppleRenderer(browser, url, fullProject, host) {
       pickerStageId: 5, deck: { deckType: 1 }, ...(bridge && host !== "legacy" ? { timelineOnly: true } : {}) }]);
     assert(await page.locator("#mv-stock-view").isHidden());
     if (!bridge) return;
-    if (host === "legacy") {
+    if (host === "legacy" || host === "composited") {
       assert.equal(await page.evaluate(() => appleNativeCalls.some(({ command }) => command === "open")), false);
       await page.locator("#mv-native-open").click();
     }
@@ -109,7 +109,7 @@ async function testAppleRenderer(browser, url, fullProject, host) {
       assert.equal(imports.length, 2);
       assert.equal(imports.at(-1).previewOf, fullProject.token);
       assert.equal(imports.at(-1).timelineOnly, undefined);
-      assert.equal(await page.evaluate(() => sessionStorage.getItem("elichika.mv.iosRenderer")), "web");
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("elichika.mv.iosRenderer")), host === "preferred" ? "web" : null);
       assert.equal(await page.evaluate(() => sessionStorage.getItem("elichika.mv.androidRenderer")), null);
     }
   } finally {
