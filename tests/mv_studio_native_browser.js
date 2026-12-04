@@ -34,25 +34,48 @@ async function run() {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(() => {
       const calls = window.nativeCalls = [];
+      const controls = window.nativeControls = {};
       const actions = ["open", "close", "play", "pause", "seek", "viewport", "previewEdits"];
-      let session = null, playing = false, time = 0, serial = 0, phase = "idle";
+      let session = null, playing = false, time = 0, serial = 0, phase = "idle", viewportAttached = false;
+      const release = (nextPhase) => {
+        phase = nextPhase;
+        playing = false;
+        viewportAttached = false;
+        if (nextPhase === "closed") session = null;
+      };
+      controls.loseRuntime = () => release("error");
       window.ElichikaOriginalMvNative = {
         postMessage(raw) {
           const request = JSON.parse(raw);
           calls.push(request);
+          const snapshot = () => ({ available: true, phase, session, playing, time, duration: 25,
+            region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4],
+            actions: window.nativeUseReload ? [...actions, "reload"] : actions });
+          const reply = (result, ok = true) => setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1,
+            id: request.id, ok, result, error: ok ? undefined : "Native bridge could not acknowledge close" }) }), 0);
           if (request.command === "open" || request.command === "reload") {
             session = "native-" + ++serial;
             phase = "ready";
             playing = false;
             time = .25;
-          } else if (request.command === "close") { session = null; phase = "closed"; }
+            viewportAttached = false;
+          } else if (request.command === "close") {
+            if (controls.deferClose) {
+              controls.finishClose = (outcome) => {
+                if (outcome === "attached") reply({ ...snapshot(), phase: "closed", viewportAttached: true });
+                else { release("closed"); reply(null, false); }
+              };
+              return;
+            }
+            release("closed");
+          } else if (request.command === "previewEdits" && controls.deferPreview) {
+            controls.finishPreview = (valid = true) => reply(valid ? snapshot() : null);
+            return;
+          } else if (request.command === "viewport") viewportAttached = request.viewport.visible;
           else if (request.command === "play") playing = true;
           else if (request.command === "pause") playing = false;
           else if (request.command === "seek") time = request.time;
-          const result = { available: true, phase, session, playing, time, duration: 25, region: "gl", platform: "android",
-            previewEdits: [1, 2, 3, 4],
-            actions: window.nativeUseReload ? [...actions, "reload"] : actions };
-          setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok: true, result }) }), 0);
+          reply(snapshot());
         }
       };
     });
@@ -84,6 +107,28 @@ async function run() {
     });
 
     await page.goto(url + "/#mv");
+    const wire = await page.evaluate(() => {
+      const camera = { id: "camera:0", label: "Original camera", start: 1, duration: 4, values: { keyframes: [{ fov: 40 }] } };
+      const floor = { id: "floor:0", label: "Original effect", start: 8, duration: 2, values: { asset: "floor" } };
+      const deleted = { ...floor, id: "floor:1", start: 19 };
+      const clone = { ...floor, id: "floor:u2", sourceEvent: floor.id, start: 16, duration: 3 };
+      const project = { editor: { originals: { [camera.id]: camera, [floor.id]: floor, [deleted.id]: deleted,
+        [clone.id]: null } }, tracks: [
+        { id: "camera", label: "CameraMotion/Camera1", nativeClass: "AnimationTrack",
+          events: [{ ...camera, values: { keyframes: [{ fov: 42 }] } }] },
+        { id: "floor", label: "StageEffect/Expert/Control/Floor", nativeClass: "CustomControlTrack",
+          events: [{ ...floor, start: 12, duration: 1.5 }, clone] }
+      ] };
+      return [MVStudioNative.liveTimelineEdits(project, [1, 2, 3, 4]),
+        MVStudioNative.liveTimelineEdits(project, [2, 3, 4])];
+    });
+    assert.deepEqual(wire[0], { remaining: false, edits: [
+      { kind: 1, track: 1, sourceStartSeconds: 1, sourceDurationSeconds: 4, startSeconds: 0, durationSeconds: 0, value: 42 },
+      { kind: 2, track: 2, sourceStartSeconds: 8, sourceDurationSeconds: 2, startSeconds: 12, durationSeconds: 1.5, value: 0 },
+      { kind: 3, track: 2, sourceStartSeconds: 8, sourceDurationSeconds: 2, startSeconds: 16, durationSeconds: 3, value: 0 },
+      { kind: 4, track: 2, sourceStartSeconds: 19, sourceDurationSeconds: 2, startSeconds: 0, durationSeconds: 0, value: 0 }
+    ] });
+    assert.deepEqual(wire[1], { remaining: true, edits: wire[0].edits.slice(1) });
     await page.locator("#mv-native-toggle").click();
     await page.locator("#mv-import-game").click();
     await page.waitForFunction(() => document.querySelector("#mv-game-platform")?.value === "android");
@@ -121,11 +166,18 @@ async function run() {
     await page.locator("#mv-undo").click();
     await page.waitForFunction(() => nativeCalls.some((call) => call.command === "previewEdits"
       && call.session === "native-1" && call.edits.length === 0));
+    await page.evaluate(() => { nativeControls.deferPreview = true; });
     await page.locator('.mv-clip[data-event="floor:0"]').click();
     await page.locator("#mv-delete-clip").click();
-    await page.waitForFunction(() => nativeCalls.some((call) => call.command === "previewEdits"
-      && call.session === "native-1" && call.edits[0]?.kind === 4 && call.edits[0]?.sourceStartSeconds === 8));
+    await page.waitForFunction(() => typeof nativeControls.finishPreview === "function" && nativeCalls.some((call) =>
+      call.command === "previewEdits" && call.session === "native-1" && call.edits[0]?.kind === 4
+        && call.edits[0]?.sourceStartSeconds === 8));
     await page.locator("#mv-undo").click();
+    await page.evaluate(() => { nativeControls.deferPreview = false; nativeControls.finishPreview(false); });
+    await page.waitForFunction(() => nativeCalls.filter((call) => call.command === "previewEdits"
+      && call.session === "native-1" && call.edits.length === 0).length === 2);
+    assert(!(await page.locator("#mv-native-status").textContent()).includes("preview updated"),
+      "An empty success payload did not prove that the deletion was previewed");
     await page.locator("#mv-native-apply").click();
     assert(await page.locator("#mv-panel-apply").evaluate((element) => element.open));
     await page.locator("#mv-native-open").click();
@@ -150,7 +202,49 @@ async function run() {
       command === "reload" && session === "native-2" && target.pickerStageId === 5));
     assert(!calls.some(({ command, session }) => command === "close" && session === "native-2"));
     assert.deepEqual({ errors, browserPreview, writes }, { errors: [], browserPreview: [], writes: [] });
-    console.log("PASS: native stage IDs, scoped playback/seek, real editor clone/delete/undo requests, apply panel, reload, no browser audio or GLB");
+
+    await page.locator('.tab[data-tab="mv"]').click();
+    await page.locator('.mv-clip[data-event="floor:0"]').click();
+    await page.evaluate(() => { nativeControls.deferClose = true; nativeControls.deferPreview = true; nativeControls.finishPreview = null; });
+    await page.locator("#mv-delete-clip").click();
+    await page.waitForFunction(() => typeof nativeControls.finishPreview === "function");
+    const edited = await page.evaluate(() => MVStudio.getState());
+    await page.locator("#mv-native-toggle").click();
+    await page.locator("#mv-native-status").getByText("Closing original engine…").waitFor();
+    const closing = await page.evaluate(() => ({ state: MVStudio.getState(), calls: nativeCalls.slice() }));
+    assert.equal(closing.state.renderer, "native");
+    assert.deepEqual(closing.state.project, edited.project);
+    assert(!closing.calls.some(({ command, session }) => command === "close" && session === "native-3"),
+      "Close waited behind the actual in-flight editor command");
+    await page.evaluate(() => { nativeControls.deferPreview = false; nativeControls.finishPreview(); });
+    await page.waitForFunction(() => typeof nativeControls.finishClose === "function");
+    await page.evaluate(() => { nativeControls.finishClose("attached"); nativeControls.finishClose = null; });
+    await page.getByText("The original engine has not confirmed that it closed.").waitFor();
+    const closeRequests = await page.evaluate((index) => nativeCalls.slice(index).map(({ command }) => command), closing.calls.length);
+    assert.deepEqual(closeRequests.slice(0, 2), ["close", "status"]);
+    assert(!closeRequests.includes("pause"));
+    assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
+    assert.equal(await page.locator("#mv-scene canvas").count(), 0);
+    assert.deepEqual(browserPreview, []);
+
+    await page.evaluate(() => nativeControls.loseRuntime());
+    await page.getByText("The original MV session ended. Your timeline edits are still here.").waitFor();
+    const afterLoss = await page.evaluate(() => MVStudio.getState());
+    assert.equal(afterLoss.renderer, "native");
+    assert.deepEqual(afterLoss.project, edited.project);
+    assert.deepEqual(afterLoss.history, edited.history);
+    await page.locator("#mv-native-open").click();
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-4");
+    await page.locator("#mv-native-toggle").click();
+    await page.waitForFunction(() => typeof nativeControls.finishClose === "function");
+    assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
+    await page.evaluate(() => nativeControls.finishClose("closed"));
+    await page.waitForFunction(() => MVStudio.getState().renderer === "web");
+    const restored = await page.evaluate(() => MVStudio.getState());
+    assert.deepEqual(restored.project, edited.project);
+    assert.deepEqual(restored.history, edited.history);
+    assert.deepEqual({ errors, writes }, { errors: [], writes: [] });
+    console.log("PASS: scoped original bridge commands, exact edit spans, pending undo, acknowledged viewport handoff, and draft retention in the real editor with a mock runtime");
   } finally {
     if (browser) await browser.close();
     server.kill();

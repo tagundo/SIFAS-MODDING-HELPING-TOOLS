@@ -4,6 +4,7 @@
 
   const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "previewEdits", "viewport"]);
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
+  const closeTimeout = 15000;
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
   const labels = {
@@ -14,6 +15,8 @@
     "Choose a stage": ["스테이지를 선택하세요", "ステージを選択"],
     "Loading original engine…": ["원본 엔진 불러오는 중…", "元のゲームエンジンを読み込み中…"],
     "Original engine ready": ["원본 엔진 준비됨", "元のゲームエンジンの準備完了"],
+    "Closing original engine…": ["원본 엔진 닫는 중…", "元のゲームエンジンを閉じています…"],
+    "The original engine has not confirmed that it closed.": ["원본 엔진이 종료를 확인하지 않았습니다.", "元のゲームエンジンの終了を確認できませんでした。"],
     "This MV has no available game stage.": ["이 MV에 실행할 수 있는 게임 스테이지가 없습니다.", "このMVには再生できるゲームステージがありません。"],
     "Load a game MV to use the original renderer.": ["원본 엔진을 사용하려면 게임 MV를 불러오세요.", "元のゲームエンジンを使うにはゲームのMVを読み込んでください。"],
     "Import this MV for the connected game's region and platform.": ["연결된 게임의 리전과 플랫폼으로 이 MV를 불러오세요.", "接続中のゲームと同じ地域・プラットフォームのMVを読み込んでください。"],
@@ -25,7 +28,7 @@
     "Original engine preview updated": ["원본 엔진 미리보기에 편집을 반영했습니다", "元のゲームエンジンのプレビューを更新しました"],
     "Some edits need Apply edits to game.": ["일부 편집은 ‘게임에 편집 적용’으로 반영할 수 있습니다.", "一部の編集は「編集をゲームに適用」で反映できます。"],
     "The original MV engine did not respond.": ["원본 MV 엔진이 응답하지 않았습니다.", "元のMVエンジンが応答しませんでした。"],
-    "The original MV session ended.": ["원본 MV 세션이 종료됐습니다.", "元のMVセッションが終了しました。"],
+    "The original MV session ended. Your timeline edits are still here.": ["원본 MV 세션이 종료됐습니다. 타임라인 편집은 그대로 남아 있습니다.", "元のMVセッションが終了しました。タイムラインの編集は保持されています。"],
     "The original MV engine is unavailable.": ["원본 MV 엔진을 사용할 수 없습니다.", "元のMVエンジンを利用できません。"]
   };
 
@@ -71,6 +74,8 @@
   const framesExceptFov = (frames) => frames?.map(({ fov, ...frame }) => frame);
   const derivedTiming = new Set(["blendIn", "blendOut", "preExtrapolationTime", "postExtrapolationTime"]);
   const floorValues = (values) => Object.fromEntries(Object.entries(values || {}).filter(([key]) => !derivedTiming.has(key)));
+  const validSpan = (event) => event && Number.isFinite(event.start) && event.start >= 0
+    && Number.isFinite(event.duration) && event.duration > 0;
 
   function liveTimelineEdits(project, supported) {
     const originals = project?.editor?.originals || {};
@@ -78,13 +83,13 @@
     const originalEntries = Object.entries(originals);
     if (!originalEntries.length) return { edits, remaining: false };
     let remaining = false;
-    const include = (kind, track, source, event, value = 0) => {
-      if (!supported.includes(kind) || !source || !Number.isFinite(source.start) || !Number.isFinite(source.duration)) {
+    const include = (kind, track, source, destination = null, value = 0) => {
+      if (!supported.includes(kind) || !validSpan(source) || (destination && !validSpan(destination))) {
         remaining = true;
         return;
       }
       edits.push({ kind, track, sourceStartSeconds: source.start, sourceDurationSeconds: source.duration,
-        startSeconds: event.start, durationSeconds: event.duration, value });
+        startSeconds: destination ? destination.start : 0, durationSeconds: destination ? destination.duration : 0, value });
     };
     for (const track of project?.tracks || []) {
       const trackCode = liveTrack(track);
@@ -92,7 +97,7 @@
       for (const event of track.events) {
         const before = originals[event.id];
         if (event.sourceEvent && before === null) {
-          const source = originals[event.sourceEvent] || current.get(event.sourceEvent);
+          const source = originals[event.sourceEvent];
           if (trackCode === 2 && source && sameJSON(floorValues(event.values), floorValues(source.values))) {
             include(3, trackCode, source, event);
           } else remaining = true;
@@ -109,15 +114,15 @@
             if (Array.isArray(frames) && frames.length && Array.isArray(oldFrames)
                 && oldFrames.length === frames.length && sameJSON(fields, oldFields)
                 && sameJSON(framesExceptFov(frames), framesExceptFov(oldFrames))
-                && Number.isFinite(fov) && frames.every((key) => key.fov === fov)) {
-              include(1, trackCode, before, event, fov);
+                && Number.isFinite(fov) && fov >= 1 && fov <= 179 && frames.every((key) => key.fov === fov)) {
+              include(1, trackCode, before, null, fov);
             } else remaining = true;
           } else remaining = true;
         }
       }
       for (const [id, before] of originalEntries) {
         if (!before || !id.startsWith(track.id + ":") || current.has(id)) continue;
-        if (trackCode === 2) include(4, trackCode, before, before);
+        if (trackCode === 2) include(4, trackCode, before);
         else remaining = true;
       }
     }
@@ -138,6 +143,15 @@
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
       previewEdits: Array.isArray(value.previewEdits) ? value.previewEdits.filter((kind) => int(kind, 1)) : [],
       actions: value.actions.filter((action) => actions.has(action)) };
+  }
+
+  function releasedSession(value, session) {
+    return value && value.viewportAttached !== true && (!value.session || value.session === session)
+      && (value.phase === "closed" || value.phase === "error" || !value.session && (!value.available || value.phase === "idle"));
+  }
+
+  function confirmedClose(value, session) {
+    return releasedSession(value, session) && (value.phase === "closed" || value.viewportAttached === false);
   }
 
   function createTransport(bridge) {
@@ -176,17 +190,18 @@
     const choices = byId("mv-native-stage"), chooseRow = byId("mv-native-stage-row");
     const open = byId("mv-native-open"), apply = byId("mv-native-apply"), message = byId("mv-native-status");
     let send, status, visible = false, active = false, locked = false;
-    let source, project, list = [], selected = null, opened = null, catalog, pending = false, notice = "";
+    let source, project, list = [], selected = null, opened = null, catalog, pending = false, closing = false, notice = "";
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
     let queuedSeek = null, seeking = false, commandQueue = Promise.resolve();
-    let previewTimer = 0, previewPending = false, previewSignature = "", previewAttempt = "", previewNotice = "";
+    let previewTimer = 0, previewPending = false, previewMayNeedClear = false;
+    let previewSignature = "", previewAttempt = "", previewNotice = "";
     const tr = (key) => labels[key]?.[options.language() === "ko" ? 0 : options.language() === "ja" ? 1 : -1] || key;
     const capable = (name) => status?.available && status.actions.includes(name);
     const matchingProfile = () => source && (!status?.platform || status.platform === source.platform)
       && (!status?.region || status.region === source.region);
-    const ready = () => active && status?.phase === "ready" && status.session && opened
+    const ready = () => active && status?.available && status.phase === "ready" && status.session && opened
       && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId;
-    const can = (command) => Boolean(ready() && capable(command));
+    const can = (command) => Boolean(!closing && ready() && capable(command));
     const sameStage = () => ready() && opened === selected;
 
     function render() {
@@ -206,26 +221,34 @@
       apply.disabled = pending || locked;
       apply.textContent = tr("Apply edits to game");
       const key = active && source && !matchingProfile() ? "Import this MV for the connected game's region and platform."
+        : closing ? "Closing original engine…"
         : notice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
-        : ready() ? previewNotice || "Original engine ready" : "");
+        : ready() ? (capable("previewEdits") && previewNotice) || "Original engine ready" : "");
       message.textContent = tr(key);
       message.hidden = !key;
       options.onControls();
+    }
+
+    function resetSession() {
+      queuedSeek = null;
+      global.cancelAnimationFrame(viewportFrame);
+      viewportFrame = 0; viewportKey = "";
+      global.clearTimeout(previewTimer);
+      previewSignature = ""; previewAttempt = ""; previewNotice = ""; previewMayNeedClear = false;
     }
 
     function setStatus(value, owner, order, allowNewSession = false) {
       if (owner !== generation || !allowNewSession && order < applied) return;
       const next = receiveStatus(value);
       if (!next) return;
-      if (!allowNewSession && opened && status?.session && next.session !== status.session) {
-        if (next.phase === "closed" || !next.available || !next.session) {
+      if (!allowNewSession && opened && status?.session) {
+        if (releasedSession(next, status.session)) {
           opened = null;
-          notice = "The original MV session ended.";
-          status = next;
-          applied = order;
-          render();
+          resetSession();
+          if (!closing) notice = "The original MV session ended. Your timeline edits are still here.";
+        } else if (next.session !== status.session || !next.available && !visible) {
+          return;
         }
-        return;
       }
       if (next.viewportAttached === false && status?.viewportAttached === true) viewportKey = "";
       status = next;
@@ -244,7 +267,7 @@
     }
 
     async function poll() {
-      if (!visible || !connect()) return;
+      if (!visible || closing || !connect()) return;
       const owner = generation, order = ++sequence;
       try {
         const session = status?.session;
@@ -253,7 +276,7 @@
       } catch (error) {
         if (owner === generation && active) { notice = error.message; render(); }
       }
-      if (visible && active && owner === generation) schedulePoll();
+      if (visible && active && !closing && owner === generation) schedulePoll();
     }
 
     function schedulePoll() {
@@ -302,15 +325,28 @@
 
     async function closeSession() {
       const previous = opened, session = previous && status?.session;
-      if (session && capable("close")) await send("close", { session });
-      else if (session) {
-        if (!capable("pause")) throw new Error("The original MV engine is unavailable.");
-        await send("pause", { session });
-        if (capable("viewport")) await send("viewport", { session, viewport: nativeViewport(options.surface, false) });
-      }
-      if (opened === previous) {
-        opened = null; queuedSeek = null; viewportKey = ""; previewSignature = ""; previewAttempt = ""; previewNotice = "";
-        global.clearTimeout(previewTimer);
+      if (!session) return;
+      const owner = generation;
+      const unconfirmed = "The original engine has not confirmed that it closed.";
+      closing = true;
+      render();
+      try {
+        await commandQueue;
+        if (owner !== generation || opened !== previous) return;
+        let next, failure;
+        try {
+          if (!capable("close")) throw new Error(unconfirmed);
+          next = receiveStatus(await send("close", { session }, closeTimeout));
+        } catch (error) { failure = error; }
+        // A reply can be lost after the host has released the surface.
+        if (!confirmedClose(next, session)) {
+          next = receiveStatus(await send("status", { session }).catch(() => null));
+        }
+        if (owner !== generation || opened !== previous) return;
+        if (!confirmedClose(next, session)) throw failure || new Error(unconfirmed);
+        setStatus(next, owner, ++sequence);
+      } finally {
+        closing = false;
       }
     }
 
@@ -333,6 +369,7 @@
         if (!next || !next.available || !next.session || !["opening", "ready"].includes(next.phase)) {
           throw new Error("The original MV engine is unavailable.");
         }
+        if (next.session !== status?.session) resetSession();
         opened = target;
         setStatus(value, owner, order, true);
         if (!visible && can("pause")) command("pause");
@@ -344,24 +381,26 @@
     }
 
     async function changeMode() {
-      if (locked) return;
+      if (locked || pending) return;
       if (!active) {
         if (!capable("open")) return;
         active = true;
         options.onMode(true);
         prepare();
       } else {
-        active = false;
-        ++generation; catalog?.abort(); catalog = null;
+        const owner = ++generation;
+        catalog?.abort(); catalog = null;
         global.clearTimeout(pollTimer);
         pending = true; notice = "";
         render();
         try { await closeSession(); }
         catch (error) {
-          pending = false; active = true; notice = error.message;
+          if (owner !== generation) return;
+          pending = false; notice = error.message;
           render(); schedulePoll(); return;
         }
-        pending = false;
+        if (owner !== generation) return;
+        pending = false; active = false;
         options.onMode(false);
         render(); poll();
       }
@@ -373,9 +412,11 @@
         if (owner !== generation || session !== status?.session || !can(name)) return false;
         const order = ++sequence;
         try {
-          const next = await send(name, { session, ...values });
+          const next = receiveStatus(await send(name, { session, ...values }));
+          if (!next) throw new Error("The original MV engine did not respond.");
           setStatus(next, owner, order);
-          return owner === generation && session === status?.session;
+          return next.available && next.phase === "ready" && next.session === session
+            && owner === generation && session === status?.session && Boolean(ready());
         } catch (error) {
           if (owner === generation) { notice = error.message; render(); }
           return false;
@@ -396,26 +437,31 @@
       const owner = generation;
       const { edits, remaining } = liveTimelineEdits(project, status.previewEdits);
       const signature = status.session + JSON.stringify(edits);
-      if (signature === previewSignature) {
+      if (signature === previewSignature && (!previewMayNeedClear || previewAttempt === previewSignature)) {
         previewNotice = remaining ? "Some edits need Apply edits to game." : edits.length ? "Original engine preview updated" : "";
         render();
         return;
       }
       if (signature === previewAttempt) return;
       previewAttempt = signature;
-      if (!edits.length && !previewSignature) {
+      if (!edits.length && !previewMayNeedClear) {
         previewSignature = signature;
         previewNotice = remaining ? "Some edits need Apply edits to game." : "";
         render();
         return;
       }
       previewPending = true;
+      // An unacknowledged packet may still have reached the engine.
+      if (edits.length) previewMayNeedClear = true;
       const accepted = await command("previewEdits", { edits });
       previewPending = false;
-      if (!accepted || owner !== generation) return;
-      previewSignature = signature;
-      previewNotice = remaining ? "Some edits need Apply edits to game." : edits.length ? "Original engine preview updated" : "";
-      render();
+      if (accepted && owner === generation) {
+        previewMayNeedClear = edits.length > 0;
+        previewSignature = signature;
+        previewNotice = remaining ? "Some edits need Apply edits to game." : edits.length ? "Original engine preview updated" : "";
+        notice = "";
+        render();
+      }
       schedulePreviewEdits();
     }
 
@@ -434,17 +480,23 @@
     }
 
     function updateViewport() {
-      if (!opened || !capable("viewport") || !status?.session || viewportFrame && visible) return;
+      if (closing || !opened || !capable("viewport") || !status?.session || viewportFrame && visible) return;
       const publish = () => {
         viewportFrame = 0;
-        if (!opened || !capable("viewport") || !status?.session) return;
+        if (closing || !opened || !capable("viewport") || !status?.session) return;
         const viewport = nativeViewport(options.surface, visible && active && !document.querySelector("dialog[open]"));
-        const key = JSON.stringify(viewport);
+        const session = status.session;
+        const key = session + JSON.stringify(viewport);
         if (key === viewportKey) return;
         viewportKey = key;
-        const owner = generation;
-        send("viewport", { session: status.session, viewport }).catch((error) => {
-          if (owner === generation) { viewportKey = ""; notice = error.message; render(); }
+        const owner = generation, order = ++sequence;
+        send("viewport", { session, viewport }).then((response) => {
+          if (closing || owner !== generation || viewportKey !== key) return;
+          const next = receiveStatus(response);
+          if (next?.session === session) setStatus(next, owner, order);
+          else viewportKey = "";
+        }).catch((error) => {
+          if (owner === generation && viewportKey === key) { viewportKey = ""; notice = error.message; render(); }
         });
       };
       if (visible) viewportFrame = global.requestAnimationFrame(publish);
