@@ -62,11 +62,10 @@
       ...androidDeck } }));
   }
 
-  function nativeViewport(element, shown) {
+  function nativeViewport(element, shown, rect = element.getBoundingClientRect()) {
     const viewport = global.visualViewport;
     const viewportWidth = viewport?.width || global.innerWidth || 0;
     const viewportHeight = viewport?.height || global.innerHeight || 0;
-    const rect = element.getBoundingClientRect();
     const clamp = (value, total) => Math.max(0, Math.min(total, value));
     const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
     const x = clamp(rect.left - left, viewportWidth);
@@ -74,6 +73,17 @@
     const width = Math.max(0, clamp(rect.right - left, viewportWidth) - x);
     const height = Math.max(0, clamp(rect.bottom - top, viewportHeight) - y);
     return { x, y, width, height, viewportWidth, viewportHeight, visible: shown && width > 0 && height > 0 };
+  }
+
+  function compositeViewport(rect) {
+    const body = document.body;
+    if (rect) {
+      body.style.setProperty("--mv-native-left", `${rect.left}px`);
+      body.style.setProperty("--mv-native-top", `${rect.top}px`);
+      body.style.setProperty("--mv-native-right", `${rect.right}px`);
+      body.style.setProperty("--mv-native-bottom", `${rect.bottom}px`);
+    }
+    body.classList.toggle("mv-composited-preview", !!rect);
   }
 
   const liveTrack = (track) => {
@@ -159,6 +169,7 @@
       platform: ["android", "ios"].includes(value.platform) ? value.platform : null,
       region: ["gl", "jp"].includes(value.region) ? value.region : null,
       preferredRenderer: value.available && value.platform === "android" && value.preferredRenderer === "original" ? "original" : null,
+      viewportComposited: value.available && value.platform === "android" && value.viewportComposited === true,
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
       qualityModes: Array.isArray(value.qualityModes) ? [...new Set(value.qualityModes.filter((mode) => qualityModes.has(mode)))] : [],
       qualityMode: live && qualityModes.has(value.qualityMode) ? value.qualityMode : null,
@@ -232,6 +243,7 @@
     const unsupportedQuality = () => status?.qualityModes.length && selectedQuality() !== null && !canChooseQuality(selectedQuality());
 
     function render() {
+      if (closing || !visible || !ready() || !status.viewportComposited) compositeViewport(null);
       controls.hidden = !active && !capable("open");
       toggle.textContent = tr(active ? "Web preview" : "Original renderer");
       toggle.disabled = locked || pending;
@@ -268,6 +280,7 @@
 
     function resetSession() {
       queuedSeek = null;
+      compositeViewport(null);
       global.cancelAnimationFrame(viewportFrame);
       viewportFrame = 0; viewportKey = "";
       global.clearTimeout(previewTimer);
@@ -575,6 +588,7 @@
     function updateViewport() {
       const canPublish = () => !closing && opened && capable("viewport") && status?.session
         && (status.phase === "opening" || status.phase === "ready");
+      if (!visible || !active || !canPublish()) compositeViewport(null);
       if (status?.platform === "android" && document.hidden) {
         // Activity lifecycle owns the viewport while the Android task is in the background.
         global.cancelAnimationFrame(viewportFrame);
@@ -586,7 +600,11 @@
       const publish = () => {
         viewportFrame = 0;
         if (!canPublish()) return;
-        const viewport = nativeViewport(options.surface, visible && active && !document.querySelector("dialog[open]"));
+        const rect = options.surface.getBoundingClientRect();
+        const composited = status.viewportComposited;
+        const shown = visible && active && (composited || !document.querySelector("dialog[open]"));
+        const viewport = nativeViewport(options.surface, shown, rect);
+        compositeViewport(composited && viewport.visible && ready() ? rect : null);
         const session = status.session;
         const key = session + JSON.stringify(viewport);
         if (key === viewportKey) return;

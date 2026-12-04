@@ -53,6 +53,7 @@ async function run() {
           calls.push(request);
           const snapshot = () => ({ available: true, phase, session, playing, time, duration: 25,
             region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4, 5],
+            viewportComposited: controls.compositeViewport === true,
             ...(preferOriginal ? { preferredRenderer: "original" } : {}),
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
@@ -216,6 +217,41 @@ async function run() {
       call.command !== "close" && (call.command !== "viewport" || call.viewport.visible)), beforeBackground));
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
     assert.equal(await page.locator("#mv-scene canvas").count(), 0);
+    await page.evaluate(() => { nativeControls.compositeViewport = true; });
+    await page.locator("body.mv-composited-preview").waitFor();
+    await page.locator("#mv-panel-menu > summary").click();
+    const samples = await page.evaluate(() => {
+      const stage = document.querySelector("#mv-scene").getBoundingClientRect();
+      const menu = document.querySelector("#mv-panel-options").getBoundingClientRect();
+      const left = Math.max(stage.left, menu.left), top = Math.max(stage.top, menu.top);
+      const right = Math.min(stage.right, menu.right), bottom = Math.min(stage.bottom, menu.bottom);
+      return { overlaps: right - left > 4 && bottom - top > 4, points: [
+        [stage.left + stage.width / 4, stage.top + stage.height * .75],
+        [(left + right) / 2, (top + bottom) / 2], [stage.left + 10, stage.top - 4]
+      ] };
+    });
+    assert(samples.overlaps, "The real editor menu must overlap the scene for the composition check");
+    const capture = await page.screenshot({ omitBackground: true });
+    const opacity = await page.evaluate(async ({ png, points }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width; canvas.height = image.height;
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0);
+      return points.map(([x, y]) => context.getImageData(Math.floor(x), Math.floor(y), 1, 1).data[3]);
+    }, { png: capture.toString("base64"), points: samples.points });
+    assert.deepEqual(opacity, [0, 255, 255], "Only the stage behind editor controls is transparent");
+    await page.locator("#mv-panel-menu > summary").click();
+    const beforeDialog = await page.evaluate(() => {
+      document.querySelector("#mv-game-picker").showModal();
+      return nativeCalls.length;
+    });
+    await page.waitForFunction((index) => nativeCalls.slice(index).some(({ command }) => command === "status"), beforeDialog);
+    assert(await page.evaluate((index) => document.body.classList.contains("mv-composited-preview") && !nativeCalls.slice(index)
+      .some(({ command, viewport }) => command === "viewport" && !viewport.visible), beforeDialog));
+    await page.evaluate(() => document.querySelector("#mv-game-picker").close());
     await page.locator("#mv-play").click();
     await page.waitForFunction(() => MVStudio.getState().playing);
     await page.locator("#mv-seek").evaluate((input) => {
@@ -327,6 +363,7 @@ async function run() {
     await page.locator('.tab[data-tab="viewer"]').click();
     await page.waitForFunction(() => window.nativeCalls.some((call) =>
       call.command === "viewport" && call.session === "native-3" && !call.viewport.visible));
+    assert.equal(await page.locator("body.mv-composited-preview").count(), 0);
     const calls = await page.evaluate(() => window.nativeCalls);
     const launches = calls.filter(({ command }) => command === "open");
     assert.equal(launches.length, 2);

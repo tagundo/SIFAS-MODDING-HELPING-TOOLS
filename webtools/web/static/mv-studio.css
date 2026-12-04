@@ -148,6 +148,23 @@ body:has(#tab-mv.active) > .tools-console-layout > main { padding: 6px; }
   background: #151925;
   color: #f1f4ff;
 }
+/* The Android owner surface is behind the WebView. Leave only its stage
+   transparent so the WebView still paints controls and modal backdrops. */
+body.mv-composited-preview { background: transparent; isolation: isolate; }
+body.mv-composited-preview::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--bg);
+  clip-path: polygon(evenodd,
+    0 0, 100% 0, 100% 100%, 0 100%, 0 0,
+    var(--mv-native-left) var(--mv-native-top), var(--mv-native-left) var(--mv-native-bottom),
+    var(--mv-native-right) var(--mv-native-bottom), var(--mv-native-right) var(--mv-native-top),
+    var(--mv-native-left) var(--mv-native-top), 0 0);
+}
+body.mv-composited-preview #tab-mv .mv-preview { background-color: transparent; }
 .mv-scene, .mv-empty-preview { position: absolute; inset: 0; }
 .mv-scene canvas { display: block; width: 100%; height: 100%; }
 .mv-empty-preview { display: grid; align-content: center; margin: 0; padding: 18px; color: #c0cadc; text-align: center; pointer-events: none; }
