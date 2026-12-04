@@ -513,6 +513,10 @@
         <span id="mv-inspector-height-label" class="sr-only" data-i18n="Panel height">Panel height</span>
         <span id="mv-inspector-resize-help" class="sr-only" data-i18n="Drag, or use the arrow keys, to share the room between the stage and the panel. Home restores the default, End gives the panel its largest size, Enter hides or shows the panel.">Drag, or use the arrow keys, to share the room between the stage and the panel. Home restores the default, End gives the panel its largest size, Enter hides or shows the panel.</span>
         <aside class="mv-inspector" id="mv-inspector">
+          <details id="mv-quality" data-mv-panel="quality">
+            <summary data-i18n="MV quality settings">MV quality settings</summary>
+            <div class="mv-panel-content" id="mv-quality-fields"></div>
+          </details>
           <details open id="mv-assets" data-mv-panel="assets">
             <summary data-i18n="MV assets">MV assets</summary>
             <div class="mv-panel-content" id="mv-asset-list"></div>
@@ -532,10 +536,6 @@
           <details open id="mv-events" data-mv-panel="events">
             <summary data-i18n="Selected event">Selected event</summary>
             <div class="mv-panel-content" id="mv-event-fields"></div>
-          </details>
-          <details id="mv-quality" data-mv-panel="quality">
-            <summary data-i18n="MV quality settings">MV quality settings</summary>
-            <div class="mv-panel-content" id="mv-quality-fields"></div>
           </details>
           <details id="mv-warnings" data-mv-panel="warnings" hidden>
             <summary data-i18n="Import notes">Import notes</summary>

@@ -14,7 +14,6 @@ from . import game_models as game
 
 
 _LANGUAGES = {"en": 0, "ko": 1, "ja": 2}
-_NORMAL_3D = 30
 _STOCK_2D = 50
 _TWO_DIMENSIONS = "k.m_live_quality_mode_2d"
 # LiveMvVO..ctor (0x25eb2d0): when the player's quality mode is 50, the MV runs
@@ -178,5 +177,5 @@ def read_quality(repo_root, *, region, language, quality_set=None):
         if key in _DESCRIPTIONS:
             field["description"] = _DESCRIPTIONS[key][column]
         options.append(field)
-    selected = next((choice for choice in choices if choice["id"] == _NORMAL_3D), choices[0])
+    selected = choices[0]
     return {"modes": choices, "options": options, "mode": selected["id"], "values": dict(selected["values"])}

@@ -54,13 +54,13 @@ class MVStudioQualityTests(unittest.TestCase):
         modes = result["modes"]
         self.assertEqual([entry["id"] for entry in modes], [10, 30, 40, 50])
         self.assertEqual([entry["label"] for entry in modes], ["3D 매우 높음", "3D 보통", "3D 경량", "2D"])
-        self.assertEqual(result["mode"], 30)
-        self.assertEqual(result["values"], modes[1]["values"])
+        self.assertEqual(result["mode"], 10)
+        self.assertEqual(result["values"], modes[0]["values"])
         self.assertEqual(result["values"]["set_id"], 3)
-        self.assertEqual(result["values"]["quality_mode"], 30)
-        self.assertEqual(result["values"]["rendering_resolution"], 720)
+        self.assertEqual(result["values"]["quality_mode"], 10)
+        self.assertEqual(result["values"]["rendering_resolution"], 1080)
         self.assertIs(result["values"]["split_screen"], True)
-        self.assertIs(result["values"]["posteffect"], False)
+        self.assertIs(result["values"]["posteffect"], True)
         self.assertIn("라이브가 2D로 표현됩니다.", modes[-1]["description"])
         self.assertIn("3D 경량", modes[-1]["description"])
         self.assertEqual({column["key"]: column["type"] for column in result["options"]},

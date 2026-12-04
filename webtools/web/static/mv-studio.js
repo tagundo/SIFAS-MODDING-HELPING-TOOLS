@@ -4,8 +4,8 @@
 
   const route = "/api/mv-studio/";
   // MV-only song registration is the "register" plugin panel (mv-studio-register.js).
-  const panelKeys = ["assets", "performers", "soundtrack", "tracks", "events", "quality", "warnings"];
-  const panelNames = ["MV assets", "Performers", "Soundtrack", "Tracks", "Selected event", "MV quality settings", "Import notes"];
+  const panelKeys = ["quality", "assets", "performers", "soundtrack", "tracks", "events", "warnings"];
+  const panelNames = ["MV quality settings", "MV assets", "Performers", "Soundtrack", "Tracks", "Selected event", "Import notes"];
   const assetKinds = [
     ["stage", "Stage"], ["background", "Background"], ["outfit", "Performer outfit"],
     ["props", "Props"], ["effect", "Effects"], ["audio", "Soundtrack"], ["other", "Other asset"],
