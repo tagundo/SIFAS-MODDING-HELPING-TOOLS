@@ -321,8 +321,11 @@ async function localAndGame(page, url) {
     catalogRequests++;
     return route.fulfill({ json: { region: 'gl', platform: 'android',
       regions: [{ id: 'gl', label: 'Global (GL)' }], platforms: [{ id: 'android', label: 'Android' }],
-      songs: [{ id: 12, title: 'MV Studio sample', mvOnly: true, variants: [{ id: 34, label: 'MV' }] },
-        { id: 13, title: '다른 노래', variants: [{ id: 35, label: '별빛 무대' }] }],
+      songs: [{ id: 12, title: 'MV Studio sample', mvOnly: true, inMvList: true, variants: [
+        { id: 34, label: 'MV', source: 'mv' }, { id: 36, label: '라이브 전용 무대', source: 'difficulty' }] },
+        { id: 13, title: '다른 노래', variants: [{ id: 35, label: '별빛 무대' }] },
+        { id: 14, title: '목록 밖 곡', inMvList: false, variants: [{ id: 37, label: '라이브', source: 'difficulty' }] },
+        { id: 15, title: '선택 불가', variants: [{ id: 38, label: 'MV', source: 'mv', available: false }] }],
       players: catalogPlayers,
     } });
   });
@@ -334,7 +337,24 @@ async function localAndGame(page, url) {
   });
   await page.locator('#mv-import-game').click();
   await page.locator('#mv-game-song option').first().waitFor({ state: 'attached' });
-  const search = page.locator('#mv-game-search');
+  const search = page.locator('#mv-game-search'), hideUnlisted = page.locator('#mv-game-hide-unlisted');
+  const optionIds = (name) => page.locator(`#mv-game-${name} option`).evaluateAll(options => options.map(option => option.value));
+  assert(await hideUnlisted.isChecked());
+  assert.deepEqual(await optionIds('song'), ['12', '13']);
+  assert.deepEqual(await optionIds('variant'), ['34']);
+  await search.fill('라이브 전용 무대');
+  assert.deepEqual(await optionIds('song'), []);
+  assert(await page.locator('#mv-game-load').isDisabled());
+  await search.clear();
+  await hideUnlisted.uncheck();
+  assert.deepEqual(await optionIds('song'), ['12', '13', '14']);
+  assert.deepEqual(await optionIds('variant'), ['34', '36']);
+  assert.equal(await page.locator('#mv-game-variant').inputValue(), '34');
+  await page.locator('#mv-game-song').selectOption('14');
+  assert.equal(await page.locator('#mv-game-variant').inputValue(), '37');
+  await hideUnlisted.check();
+  assert.equal(await page.locator('#mv-game-song').inputValue(), '12');
+  assert.equal(await page.locator('#mv-game-variant').inputValue(), '34');
   await search.fill('별빛');
   assert.equal(await page.locator('#mv-game-song').inputValue(), '13');
   await search.fill('ｍｖ studio');

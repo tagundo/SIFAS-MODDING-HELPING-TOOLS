@@ -2467,9 +2467,10 @@
   function syncVariants() {
     const song = songs.find((item) => text(item.id) === byId("mv-game-song").value);
     const variants = byId("mv-game-variant");
-    replaceOptions(variants, (song && song.variants || []).map((variant) => ({ id: variant.id, label: gameVariantLabel(variant) })), variants.value);
+    replaceOptions(variants, (song?.variants || []).map((variant) => ({ id: variant.id, label: gameVariantLabel(variant),
+      available: variant.available })), variants.value);
     byId("mv-game-download").checked = false;
-    byId("mv-game-load").disabled = !song || !variants.value || !!catalogRequest;
+    byId("mv-game-load").disabled = !song || !variants.value || variants.selectedOptions[0]?.disabled || !!catalogRequest;
   }
 
   function foldSearch(value) { return text(value).normalize("NFKC").toLocaleLowerCase(settings.language()); }
@@ -2477,8 +2478,17 @@
   function filterCatalog() {
     if (catalogRequest) return;
     const query = foldSearch(byId("mv-game-search").value.trim());
+    const hideUnlisted = byId("mv-game-hide-unlisted").checked;
     const select = byId("mv-game-song");
-    songs = catalogIndex.filter((entry) => !query || entry.search.includes(query)).map((entry) => entry.song);
+    songs = [];
+    for (const { song, search, variants } of catalogIndex) {
+      // Older catalogs may not identify individual variants. Keep them unless the song is known to be unlisted.
+      const choices = variants.filter(({ variant }) => !hideUnlisted || variant.source === "mv" ||
+        (variant.source == null && song.inMvList !== false));
+      if (!choices.some(({ variant }) => variant.available !== false)) continue;
+      if (query && !search.includes(query) && !choices.some((entry) => entry.search.includes(query))) continue;
+      songs.push({ ...song, variants: choices.map(({ variant }) => variant) });
+    }
     replaceOptions(select, songs.map((song) => ({ id: song.id, label: gameSongLabel(song) })), select.value);
     byId("mv-game-status").textContent = songs.length ? "" : t("No matching MVs.");
     syncVariants();
@@ -2511,7 +2521,9 @@
         !player.dataset.chosen && players.length === 1 ? players[0].id : player.value, t("New player"));
       byId("mv-game-player-field").hidden = !players.length;
       catalogIndex = (Array.isArray(data.songs) ? data.songs : []).map((song) => ({ song,
-        search: foldSearch([song.id, song.title, ...(song.variants || []).flatMap((variant) => [variant.id, variant.label, t(variant.label), variant.scene || ""])].join("\n")) }));
+        search: foldSearch([song.id, song.title].join("\n")),
+        variants: (song.variants || []).map((variant) => ({ variant,
+          search: foldSearch([variant.id, variant.label, t(variant.label), variant.scene || ""].join("\n")) })) }));
       catalogRequest = null;
       filterCatalog();
     } catch (error) {
@@ -2656,7 +2668,7 @@
     if (!song.value || !variant.value || catalogRequest) return;
     const choice = songs.find((item) => text(item.id) === song.value);
     const version = choice && choice.variants.find((item) => text(item.id ?? item.value) === variant.value);
-    if (!choice || !version) return;
+    if (!choice || !version || version.available === false) return;
     const payload = { region: byId("mv-game-region").value, platform: byId("mv-game-platform").value,
       liveId: choice.id, assetId: version.id ?? version.value, download: byId("mv-game-download").checked };
     const profile = nativePlayback?.active && nativePlayback.status;
@@ -3266,6 +3278,12 @@
     byId("mv-game-variant").addEventListener("change", () => { byId("mv-game-download").checked = false; });
     byId("mv-game-player").addEventListener("change", (event) => { event.target.dataset.chosen = "1"; });
     byId("mv-game-search").addEventListener("input", filterCatalog);
+    const hideUnlisted = byId("mv-game-hide-unlisted"), hideUnlistedKey = "elichika.mv.hideUnlisted.v1";
+    try { hideUnlisted.checked = global.localStorage.getItem(hideUnlistedKey) !== "0"; } catch (_) {}
+    hideUnlisted.addEventListener("change", () => {
+      try { global.localStorage.setItem(hideUnlistedKey, hideUnlisted.checked ? "1" : "0"); } catch (_) {}
+      filterCatalog();
+    });
     byId("mv-game-load").addEventListener("click", importGame);
     byId("mv-import-cancel").addEventListener("click", cancelGameImport);
     byId("mv-game-picker").addEventListener("close", () => {

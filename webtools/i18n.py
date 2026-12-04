@@ -3080,6 +3080,7 @@ _MV_STUDIO_TRANSLATIONS = {
     "MV stage {n}": ("MV {n}번", "MV {n}番"),
     "Live 3D only": ("라이브 3D 전용", "ライブ3D専用"),
     "Not in the MV list": ("MV 목록에 없음", "MV一覧にない"),
+    "Hide entries not in the MV list": ("MV 목록에 없는 항목 숨기기", "MV一覧にない項目を非表示"),
     "Loading MVs…": ("MV 목록 불러오는 중…", "MV一覧を読み込み中…"),
     "No matching MVs.": ("일치하는 MV를 찾지 못했습니다.", "該当するMVが見つかりません。"),
     "Preparing MV from game…": ("게임에서 MV 준비 중…", "ゲームデータからMVを準備中…"),
