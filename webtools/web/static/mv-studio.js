@@ -523,6 +523,10 @@
     const source = project && project.source || {};
     return !!payload && payload.region === source.region && payload.platform === source.platform &&
       String(payload.liveId) === String(source.liveId) && String(payload.assetId) === String(source.assetId) &&
+      payload.pickerStageId === source.pickerStageId &&
+      (payload.deck?.deckType ?? 2) === (source.deck?.deckType ?? 2) &&
+      (payload.deck?.userId ?? null) === (source.deck?.userId ?? null) &&
+      (payload.pack ?? null) === (source.pack?.token ?? null) &&
       (payload.originalBeforeMod === true) === (source.originalBeforeMod === true);
   }
 
@@ -2380,7 +2384,8 @@
 
   function stockReturnPath(source) {
     return source?.originalBeforeMod && beforeModReturn && beforeModReturn.liveId === source.liveId &&
-      beforeModReturn.assetId === source.assetId ? beforeModReturn.path : null;
+      beforeModReturn.assetId === source.assetId && beforeModReturn.pickerStageId === source.pickerStageId
+      ? beforeModReturn.path : null;
   }
 
   function renderStockView() {
@@ -2400,6 +2405,8 @@
     const current = project;
     if (!current || pending || byId("mv-stock-view").hidden) return;
     const returnPath = stockReturnPath(current.source);
+    const returnRecipe = returnPath ? beforeModReturn.recipe : null;
+    const recipe = samePayload(lastGamePayload) ? lastGamePayload : null;
     let savedPath, restored;
     const saved = await operation("Saving MV project…", async (signal) => {
       savedPath = (await writeProject("save", signal)).path;
@@ -2407,6 +2414,7 @@
       if (returnPath) {
         restored = checkedProject(await request("open", { path: returnPath }, signal));
         await commit(restored);
+        lastGamePayload = samePayload(returnRecipe) ? returnRecipe : null;
         report("");
       }
     });
@@ -2422,9 +2430,9 @@
     const { region, platform, liveId, assetId, pickerStageId } = current.source;
     await runGameImport({ region, platform, liveId, assetId, originalBeforeMod: true, deck: { deckType: 1 },
       ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}),
-      download: samePayload(lastGamePayload) && lastGamePayload.download === true });
+      download: recipe?.download === true });
     if (project?.source?.originalBeforeMod && project.source.liveId === liveId && project.source.assetId === assetId) {
-      beforeModReturn = { path: savedPath, liveId, assetId };
+      beforeModReturn = { path: savedPath, liveId, assetId, pickerStageId: project.source.pickerStageId, recipe };
       renderStockView();
     }
   }
@@ -2651,8 +2659,8 @@
 
   async function runGameImport(payload, carry = false, previewProject = null) {
     if (pending) return;
+    const recipe = payload;
     if (!previewProject) {
-      lastGamePayload = payload;
       const profile = nativePlayback?.active && nativePlayback.status;
       if (profile?.preferredRenderer === "original" && profile.region === payload.region &&
           profile.platform === payload.platform && !payload.pack) payload = { ...payload, timelineOnly: true };
@@ -2696,7 +2704,11 @@
           await showWebPreview(previewProject, { reuseStage: load.stageRequested, onProgress });
         } else {
           complete = await commit(imported, false, null, load.stageRequested, carry, onProgress);
-          if (!carry && !signal.aborted) openCandidate = imported;
+          if (!signal.aborted) {
+            const pickerStageId = recipe.pickerStageId ?? imported.source?.pickerStageId;
+            lastGamePayload = { ...recipe, ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}) };
+            if (!carry) openCandidate = imported;
+          }
         }
         committed = true;
         // The scene is ready: the bar shows 100% before the card goes.

@@ -12,7 +12,6 @@ async function run() {
   const library = fs.mkdtempSync(path.join(os.tmpdir(), "mv-native-editor-"));
   fs.mkdirSync(path.join(library, "modded"));
   fs.writeFileSync(path.join(library, "modded/original.json"), "{}");
-  fs.writeFileSync(path.join(library, "modded/installed.json"), "{}");
   fs.writeFileSync(path.join(library, "modded/local.json"), "{}");
   const socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
@@ -139,21 +138,24 @@ async function run() {
           values: { asset: "local-effect", playableClass: "CustomControlClip" } }] }]
     };
     const archives = new Map();
+    let installedImport = false, rejectStockImport = false;
     await page.route("**/api/mv-studio/game-stream?*", (route) => {
       const request = route.request().postDataJSON();
       imports.push(request);
+      if (request.originalBeforeMod && rejectStockImport) {
+        return route.fulfill({ status: 400, json: { error: "The stock timeline is temporarily unavailable." } });
+      }
       const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false },
         ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}),
-        ...(request.originalBeforeMod ? { originalBeforeMod: true } : {}) };
+        ...(request.originalBeforeMod ? { originalBeforeMod: true }
+          : installedImport ? { timelineKey: "modified-timeline", timelineOverride: { revision: 1 } } : {}) };
       const project = { ...fullProject, source,
         ...(request.timelineOnly ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
     });
     await page.route("**/api/mv-studio/open?*", (route) => {
       const name = path.basename(route.request().postDataJSON().path);
-      const project = archives.get(name) || (name === "original.json" ? fullProject : name === "installed.json"
-        ? { ...fullProject, token: "b".repeat(32), name: "Installed MV", source: { ...fullProject.source,
-          pickerStageId: 5, timelineKey: "modified-timeline", timelineOverride: { revision: 1 } } }
+      const project = archives.get(name) || (name === "original.json" ? fullProject
         : { ...fullProject, source: { kind: "mod" } });
       return route.fulfill({ json: { project } });
     });
@@ -537,15 +539,28 @@ async function run() {
       { region: "gl", liveId: 7, nativeDifficultyId: 70003, pickerStageId: 5, assetId: 71, deckType: 2 }
     ]);
     await page.evaluate(() => { nativeControls.stockCatalog = true; });
-    await openDraft("installed.json");
+    installedImport = true;
+    await page.locator("#mv-import-game").click();
+    await page.locator("#mv-game-song").selectOption("7");
+    await page.locator("#mv-game-deck").selectOption("2");
+    await page.locator("#mv-game-download").check();
+    await page.locator("#mv-game-load").click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-2");
+    assert.equal(imports.at(-1).download, true);
     await page.locator('.mv-clip[data-event="floor:0"]').click();
     await page.locator("#mv-delete-clip").click();
     const beforeComparison = await page.evaluate(() => MVStudio.getState().project);
+    rejectStockImport = true;
+    await page.getByRole("button", { name: "Open pre-mod MV" }).click();
+    await page.getByText("The stock timeline is temporarily unavailable.").waitFor();
+    assert.deepEqual(await page.evaluate(() => MVStudio.getState().project), beforeComparison);
+    assert.equal(imports.at(-1).download, true);
+    rejectStockImport = false;
     await page.getByRole("button", { name: "Open pre-mod MV" }).click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-3");
-    assert.deepEqual(archives.get("backup-0.zip"), beforeComparison);
+    assert.deepEqual(archives.get("backup-1.zip"), beforeComparison);
     assert.equal(imports.at(-1).originalBeforeMod, true);
+    assert.equal(imports.at(-1).download, true, "A failed comparison must keep the current import's download choice");
     assert.deepEqual(imports.at(-1).deck, { deckType: 1 });
     await page.getByRole("heading", { name: /Before modding/ }).waitFor();
     await page.locator('.mv-clip[data-event="floor:0"]').waitFor();
@@ -553,6 +568,9 @@ async function run() {
     await page.getByRole("button", { name: "Return to saved edits" }).click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-4");
     assert.deepEqual(await page.evaluate(() => MVStudio.getState().project), beforeComparison);
+    await page.getByRole("button", { name: "Open pre-mod MV" }).click();
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-5");
+    assert.equal(imports.at(-1).download, true, "Returning to the saved draft must restore its picker download choice");
     assert.deepEqual(writes, []);
     console.log("PASS: automatic original open, native free camera, and pure pre-mod reimport with draft recovery");
   } finally {
