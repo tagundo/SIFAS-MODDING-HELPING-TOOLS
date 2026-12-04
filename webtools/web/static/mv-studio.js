@@ -2526,10 +2526,11 @@
     const status = byId("mv-game-status");
     status.textContent = t("Loading MVs…");
     byId("mv-game-load").disabled = true;
-    const native = global.ElichikaPlatform && ElichikaPlatform.info().platform === "macos";
+    const host = global.ElichikaPlatform?.info().platform;
+    const defaultPlatform = host === "ios" || host === "macos" ? "ios" : "android";
     const profile = nativePlayback?.active ? nativePlayback.status : null;
     const query = new URLSearchParams({ region: region.value || profile?.region || (settings.language() === "ja" ? "jp" : "gl"),
-      platform: platform.value || profile?.platform || (native ? "ios" : "android") });
+      platform: platform.value || profile?.platform || defaultPlatform });
     try {
       const data = await request("catalog?" + query, undefined, controller.signal);
       if (catalogRequest !== controller || !dialog.open) return;
@@ -2695,9 +2696,7 @@
     if (!choice || !version || version.available === false) return;
     const payload = { region: byId("mv-game-region").value, platform: byId("mv-game-platform").value,
       liveId: choice.id, assetId: version.id ?? version.value, download: byId("mv-game-download").checked };
-    const profile = nativePlayback?.active && nativePlayback.status;
-    if (profile?.preferredRenderer === "original" && profile.region === payload.region && profile.platform === payload.platform
-        && Number.isInteger(version.pickerStageId)) payload.pickerStageId = version.pickerStageId;
+    if (version.source === "mv" && Number.isInteger(version.pickerStageId)) payload.pickerStageId = version.pickerStageId;
     // The client's first deck tab is Customize; only another choice is sent.
     const deckType = Number(byId("mv-game-deck").value) || 2, player = Number(byId("mv-game-player").value) || 0;
     if (deckType !== 2 || player) payload.deck = { deckType, ...(player ? { userId: player } : {}) };
@@ -2710,8 +2709,10 @@
     const recipe = payload;
     if (!previewProject) {
       const profile = nativePlayback?.active && nativePlayback.status;
-      if (profile?.preferredRenderer === "original" && profile.region === payload.region &&
-          profile.platform === payload.platform && !payload.pack) payload = { ...payload, timelineOnly: true };
+      if (profile?.preferredRenderer === "original" && profile.region === "gl" && profile.platform === "android" &&
+          payload.region === "gl" && payload.platform === "android" && !payload.pack) {
+        payload = { ...payload, timelineOnly: true };
+      }
     }
     let openCandidate;
     const completed = await operation("Preparing MV from game…", async (signal) => {

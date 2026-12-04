@@ -6,7 +6,6 @@
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
   const qualityModes = new Set([10, 20, 30, 40]);
   const closeTimeout = 15000;
-  const rendererChoiceKey = "elichika.mv.androidRenderer";
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
   const cameraPose = (pose) => Array.isArray(pose) && pose.length === 8 && pose.every(Number.isFinite)
@@ -161,15 +160,16 @@
     const time = Number.isFinite(value.time) ? Math.max(0, duration ? Math.min(value.time, duration) : value.time) : 0;
     const live = value.available && value.phase === "ready";
     const camera = value.freeCamera;
+    const platform = ["android", "ios"].includes(value.platform) ? value.platform : null;
     const freeCamera = live && cameraPose(camera?.pose) && typeof camera.active === "boolean"
       && Number.isSafeInteger(camera.completedRequestId) && camera.completedRequestId >= 0
       && [-1, 0, 1].includes(camera.commandResult) ? { pose: camera.pose.slice(), active: camera.active,
         completedRequestId: camera.completedRequestId, commandResult: camera.commandResult } : null;
     return { available: value.available, phase: value.phase, session, time, duration,
       playing: value.phase === "ready" && value.playing === true,
-      platform: ["android", "ios"].includes(value.platform) ? value.platform : null,
+      platform,
       region: ["gl", "jp"].includes(value.region) ? value.region : null,
-      preferredRenderer: value.available && value.platform === "android" && value.preferredRenderer === "original" ? "original" : null,
+      preferredRenderer: value.available && platform && value.preferredRenderer === "original" ? "original" : null,
       viewportComposited: value.available && value.platform === "android" && value.viewportComposited === true,
       stockCatalogAvailable: value.available && value.platform === "android" && value.stockCatalogAvailable === true,
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
@@ -225,7 +225,8 @@
     const choices = byId("mv-native-stage"), chooseRow = byId("mv-native-stage-row");
     const open = byId("mv-native-open"), apply = byId("mv-native-apply"), message = byId("mv-native-status");
     let send, status, visible = false, active = false, locked = false;
-    let prefersOriginal = false, rendererChosen = false;
+    let preferredPlatform = null, rendererChosen = false;
+    const rendererChoiceKey = () => preferredPlatform === "ios" ? "elichika.mv.iosRenderer" : "elichika.mv.androidRenderer";
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, closing = false, notice = "";
     let autoOpenProject = null;
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
@@ -308,7 +309,7 @@
       }
       if (next.viewportAttached === false && status?.viewportAttached === true) viewportKey = "";
       status = next;
-      prefersOriginal ||= next.preferredRenderer === "original";
+      if (next.preferredRenderer === "original") preferredPlatform = next.platform;
       applied = Math.max(applied, order);
       transportNotice = "";
       chooseDefaultRenderer();
@@ -460,16 +461,16 @@
     }
 
     function chooseDefaultRenderer() {
-      if (rendererChosen || locked || pending || !prefersOriginal || !capable("open")) return;
+      if (rendererChosen || locked || pending || !preferredPlatform || !capable("open")) return;
       rendererChosen = true;
-      try { if (global.sessionStorage.getItem(rendererChoiceKey) === "web") return; } catch (_) {}
+      try { if (global.sessionStorage.getItem(rendererChoiceKey()) === "web") return; } catch (_) {}
       selectOriginalRenderer();
     }
 
     function rememberRenderer() {
       rendererChosen = true;
-      if (prefersOriginal) {
-        try { global.sessionStorage.setItem(rendererChoiceKey, active ? "original" : "web"); } catch (_) {}
+      if (preferredPlatform) {
+        try { global.sessionStorage.setItem(rendererChoiceKey(), active ? "original" : "web"); } catch (_) {}
       }
     }
 
@@ -612,7 +613,9 @@
         if (!canPublish()) return;
         const rect = options.surface.getBoundingClientRect();
         const composited = status.viewportComposited;
-        const shown = visible && active && (composited || !document.querySelector("dialog[open]"));
+        // Older hosts place a native hole above the entire web layer. Release it while editor overlays are open.
+        const overlay = !composited && document.querySelector("dialog[open], #mv-panel-menu[open]");
+        const shown = visible && active && !overlay;
         const viewport = nativeViewport(options.surface, shown, rect);
         compositeViewport(composited && viewport.visible && ready() ? rect : null);
         const session = status.session;
@@ -666,7 +669,7 @@
       qualityChanged: render,
       seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command, setCamera,
       openImported: (value) => {
-        if (value !== project || value?.nativeTimeline !== true || !active || !prefersOriginal || !matchingProfile() || source.pack) return;
+        if (value !== project || value?.nativeTimeline !== true || !active || !preferredPlatform || !matchingProfile() || source.pack) return;
         autoOpenProject = value;
         render();
       },
