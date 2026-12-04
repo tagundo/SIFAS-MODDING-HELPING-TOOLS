@@ -398,6 +398,17 @@ class Handler(BaseHTTPRequestHandler):
                 result = mv_studio.import_asset(data["path"], data["kind"], motion_source=data.get("motionSource"))
                 self._label_mv_costume(result, data["path"])
                 return self._send_json(result)
+            if action == "camera-track":
+                from webtools.core import mv_studio_camera_import
+                limit = mv_studio_camera_import.MAX_FILE_BYTES
+                data = self._viewer_feature_request({"path", "shot", "fitToShot"}, token=False, max_bytes=limit)
+                path = mv_studio._path(data["path"])
+                if path.suffix.lower() != ".json":
+                    raise ValueError("Choose a camera track JSON file up to 16 MiB.")
+                with path.open("rb") as source:
+                    samples = mv_studio_camera_import.replace_shot_keyframes(
+                        source.read(limit + 1), data["shot"], fit_to_shot=data["fitToShot"])
+                return self._send_json({"keyframes": samples})
             if action in {"save", "export-timeline"}:
                 data = self._viewer_feature_request({"project"}, token=False, max_bytes=mv_studio.PROJECT_BYTES + 4096,
                                                     optional_fields={"name"} if action == "save" else ())

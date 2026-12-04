@@ -533,6 +533,37 @@
     ];
   }
 
+  function canImportCameraTrack(shot) {
+    return shot.native && shot.editable && !shot.user && !shot.partialFrame
+      && shot.event.values?.playableClass === "AnimationPlayableAsset"
+      && (shot.event.values.clipIn ?? 0) === 0 && (shot.event.values.timeScale ?? 1) === 1;
+  }
+
+  function importCameraTrack(ctx, shot, fitToShot) {
+    if (ctx.locked() || !canImportCameraTrack(shot)) return;
+    const project = ctx.project(), historyVersion = ctx.history.version;
+    ctx.pickFile((path) => {
+      const current = () => ctx.project() === project && ctx.history.version === historyVersion;
+      if (!current() || ctx.locked()) return;
+      const { event } = shot;
+      const { playableClass, clipIn, timeScale } = event.values;
+      const keyframes = shot.source.map(({ time }) => ({ time }));
+      const target = { duration: event.duration, editableValues: event.editableValues,
+        values: { playableClass, clipIn, timeScale, keyframes } };
+      return ctx.importCameraTrack({ path, shot: target, fitToShot }, (samples) => {
+        if (!current()) throw new Error(t(ctx, "The camera shot changed during import. Choose it again."));
+        const changes = [
+          { target: { kind: "editor" }, path: ["camera", "version"], after: 1 },
+          cameraBaselineChange(event, samples),
+          { target: { kind: "editor" }, path: ["camera", "shots", event.id], after: undefined },
+          { target: { kind: "event", track: shot.track.id, event: event.id }, path: ["values", "keyframes"], after: samples },
+        ];
+        ctx.history.apply({ label: "Import camera track", detail: event.label || "", changes });
+        return true;
+      });
+    }, t(ctx, "Import camera track"), ["json"]);
+  }
+
   // Writes a bake outside history (spec §7.5); true when the shot's samples changed.
   function writeBake(ctx, shot, result) {
     const event = shot.event;
@@ -2129,6 +2160,16 @@
     auto.append(refs.autoKey, ctx.make("span", t(ctx, "Auto key")));
     auto.title = t(ctx, "Keys the free camera view every time you finish moving it.");
     bar.append(auto);
+    if (ctx.importCameraTrack && canImportCameraTrack(shot)) {
+      const fit = ctx.make("label", null, { class: "mv-cam-autokey" });
+      refs.fitImport = ctx.make("input", null, { type: "checkbox", id: "mv-cam-fit-import" });
+      fit.append(refs.fitImport, ctx.make("span", t(ctx, "Fit to shot")));
+      refs.importTrack = tool("mv-cam-import", "Import camera track", "", () => {
+        const selected = editedShot(ctx);
+        if (selected) importCameraTrack(ctx, selected, refs.fitImport.checked);
+      });
+      bar.append(fit);
+    }
     root.append(bar);
 
     // Key selection: commands on every selected key, one undo step each. Right under the key tools,
@@ -2467,6 +2508,7 @@
     if (refs.previous) refs.previous.disabled = !keys.some((item) => item.frame < frame);
     if (refs.next) refs.next.disabled = !keys.some((item) => item.frame > frame);
     if (refs.revert) refs.revert.disabled = ctx.locked() || !(record || ctx.edited(shot.event.id));
+    if (refs.importTrack) refs.importTrack.disabled = refs.fitImport.disabled = locked;
     if (refs.chips) for (const chip of refs.chips.children) {
       const pressed = String(state.channels.includes(chip.dataset.mvCamChannel));
       if (chip.getAttribute("aria-pressed") !== pressed) chip.setAttribute("aria-pressed", pressed);
@@ -2676,6 +2718,8 @@
     "Original motion", "Offset keys", "Keyframes (replace)", "Camera mode", "Offset space", "View-relative", "World",
     "Camera keys", "Key current view", "Add key", "Duplicate key", "Delete key", "Previous key", "Next key",
     "Align view to game camera", "Revert shot", "Convert to keyframes", "Auto key",
+    "Import camera track", "Importing camera track…", "Camera track imported.", "Fit to shot",
+    "The camera shot changed during import. Choose it again.",
     "Keys the free camera view every time you finish moving it.", "At the playhead", "Value", "Offset", "Result",
     "X", "Y", "Z", "Pan", "Tilt", "Roll", "FOV", "Truck", "Pedestal", "Dolly",
     "Selected key", "Frame", "Interpolation", "Handles", "Constant", "Linear", "Bezier",

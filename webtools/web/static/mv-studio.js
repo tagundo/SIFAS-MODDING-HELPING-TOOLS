@@ -2110,6 +2110,11 @@
       // For the MV registration panel: the app's file picker, its UI language and the game import
       // (opening a registered song like any game MV).
       pickFile: (callback, title, extensions) => settings.pickFile(callback, title, extensions),
+      importCameraTrack: (payload, applySamples) => operation("Importing camera track…", async (signal) => {
+        const { keyframes } = await request("camera-track", payload, signal);
+        if (!Array.isArray(keyframes)) throw new Error("The camera track could not be imported.");
+        if (!signal.aborted && applySamples(keyframes)) report(t("Camera track imported."));
+      }),
       language: () => settings.language(),
       importGame: (payload) => { if (!pending && !gameImport) runGameImport(payload); },
     });

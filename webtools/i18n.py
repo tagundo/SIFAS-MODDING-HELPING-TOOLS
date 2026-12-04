@@ -2684,6 +2684,16 @@ _MV_EDITOR_C_TRANSLATIONS = {
     "Align view to game camera": ("시점을 게임 카메라에 맞추기", "視点をゲームカメラに合わせる"),
     "Revert shot": ("샷 되돌리기", "ショットを元に戻す"),
     "Convert to keyframes": ("키프레임으로 변환", "キーフレームに変換"),
+    "Import camera track": ("카메라 트랙 불러오기", "カメラトラックを読み込む"),
+    "Importing camera track…": ("카메라 트랙을 불러오는 중…", "カメラトラックを読み込み中…"),
+    "Camera track imported.": ("카메라 트랙을 불러왔습니다.", "カメラトラックを読み込みました。"),
+    "Fit to shot": ("샷 길이에 맞추기", "ショットの長さに合わせる"),
+    "The camera shot changed during import. Choose it again.": (
+        "불러오는 동안 카메라 샷이 변경됐습니다. 샷을 다시 선택하세요.",
+        "読み込み中にカメラショットが変更されました。ショットを選び直してください。"),
+    "The camera track duration differs from the shot. Choose Fit to shot or retime the source.": (
+        "카메라 트랙의 길이가 샷과 다릅니다. ‘샷 길이에 맞추기’를 선택하거나 원본 길이를 조정하세요.",
+        "カメラトラックとショットの長さが異なります。長さを合わせるか、元のトラックを調整してください。"),
     "Auto key": ("자동 키", "自動キー"),
     "Keys the free camera view every time you finish moving it.": (
         "자유 카메라를 움직일 때마다 그 시점을 키로 저장합니다.", "自由カメラを動かすたびに、その視点をキーにします。"),

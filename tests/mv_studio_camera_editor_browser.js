@@ -739,6 +739,52 @@ async function synthetic(browser, url) {
   await page.close();
 }
 
+async function importedCameraTrack(browser, url) {
+  const filename = 'authored-camera.json';
+  fs.writeFileSync(path.join(modded, filename), JSON.stringify({
+    format: 'mv-camera-track/1', coordinateSystem: 'unity-left-handed-y-up-z-forward',
+    timeUnit: 'seconds', positionUnit: 'meters', rotationFormat: 'quaternion-xyzw', fovUnit: 'vertical-degrees',
+    frames: [
+      { time: 0, position: [2, 3, -6], rotation: [0, 0, 0, 1], fov: 36 },
+      { time: 2, position: [4, 3, -6], rotation: [0, 0, 0, 1], fov: 48 },
+    ],
+  }));
+  const errors = [];
+  const page = await newPage(browser, errors);
+  await page.goto(url + '/#mv');
+  await page.waitForFunction(() => MVStudio.getState().visible);
+  const local = await page.request.post(url + '/api/mv-studio/open', { data: { path: path.join(modded, 'stage-fixture.glb') } }).then((reply) => reply.json());
+  const project = { ...gameProject(local), nativeTimeline: true };
+  await importGame(page, project);
+  await page.locator('.mv-clip[data-event="cam:0"]').click();
+  const chooseTrack = async () => {
+    await page.locator('#mv-cam-import').click();
+    await page.waitForFunction((folder) => document.getElementById('picker-crumb').textContent === folder, modded);
+    await page.locator('#picker-entries li').filter({ hasText: filename }).click();
+  };
+  // Source is two seconds, the selected shot four seconds. This first request
+  // should fail without creating any editor history entries.
+  await chooseTrack();
+  await page.locator('#mv-status.mv-error').waitFor();
+  assert.equal((await state(page)).history.undoLabel, null);
+
+  await page.locator('#mv-cam-fit-import').check();
+  await chooseTrack();
+  await page.waitForFunction(() => MVStudio.getState().history.undoLabel === 'Import camera track');
+  const currentFrames = async () => (await state(page)).project.tracks[0].events[0].values.keyframes;
+  const frames = await currentFrames();
+  const original = project.tracks[0].events[0].values.keyframes;
+  assert.deepEqual(frames.map((frame) => frame.time), original.map((frame) => frame.time));
+  assert.deepEqual(frames[120].position, [3, 3, -6]);
+  assert.equal(frames[120].fov, 42);
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await currentFrames(), original);
+  await page.keyboard.press('Control+Shift+z');
+  assert.deepEqual(await currentFrames(), frames);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 async function subCameras(browser, url) {
   const errors = [];
   const page = await newPage(browser, errors);
@@ -1449,6 +1495,7 @@ async function run() {
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined, headless: true,
       args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
     await synthetic(browser, server.url);
+    await importedCameraTrack(browser, server.url);
     await subCameras(browser, server.url);
     await shortenPastKeys(browser, server.url);
     await extrapolation(browser, server.url);
