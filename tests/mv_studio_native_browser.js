@@ -34,7 +34,7 @@ async function run() {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(() => {
       const calls = window.nativeCalls = [];
-      const actions = ["open", "close", "play", "pause", "seek", "viewport"];
+      const actions = ["open", "close", "play", "pause", "seek", "show", "viewport"];
       let session = null, playing = false, time = 0, serial = 0, phase = "idle";
       window.ElichikaOriginalMvNative = {
         postMessage(raw) {
@@ -49,7 +49,7 @@ async function run() {
           else if (request.command === "play") playing = true;
           else if (request.command === "pause") playing = false;
           else if (request.command === "seek") time = request.time;
-          const result = { available: true, phase, session, playing, time, duration: 25,
+          const result = { available: true, phase, session, playing, time, duration: 25, region: "gl", platform: "android",
             actions: window.nativeUseReload ? [...actions, "reload"] : actions };
           setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok: true, result }) }), 0);
         }
@@ -88,6 +88,8 @@ async function run() {
     await page.locator("#mv-native-stage").selectOption("5");
     await page.locator("#mv-native-open").click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-1");
+    await page.locator("#mv-native-show").click();
+    await page.waitForFunction(() => nativeCalls.some((call) => call.command === "show" && call.session === "native-1"));
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
     assert.equal(await page.locator("#mv-scene canvas").count(), 0);
     await page.locator("#mv-play").click();

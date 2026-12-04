@@ -2,7 +2,7 @@
 (function (global) {
   "use strict";
 
-  const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "viewport"]);
+  const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "show", "viewport"]);
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
@@ -10,12 +10,14 @@
     "Original renderer": ["원본 엔진", "元のゲームエンジン"],
     "Web preview": ["웹 미리보기", "Webプレビュー"],
     "Open native MV": ["원본 엔진으로 열기", "ゲームエンジンで開く"],
+    "Show original MV": ["원본 MV 보기", "元のMVを表示"],
     "Native MV stage": ["원본 MV 스테이지", "元のMVステージ"],
     "Choose a stage": ["스테이지를 선택하세요", "ステージを選択"],
     "Loading original engine…": ["원본 엔진 불러오는 중…", "元のゲームエンジンを読み込み中…"],
     "Original engine ready": ["원본 엔진 준비됨", "元のゲームエンジンの準備完了"],
     "This MV has no available game stage.": ["이 MV에 실행할 수 있는 게임 스테이지가 없습니다.", "このMVには再生できるゲームステージがありません。"],
     "Load a game MV to use the original renderer.": ["원본 엔진을 사용하려면 게임 MV를 불러오세요.", "元のゲームエンジンを使うにはゲームのMVを読み込んでください。"],
+    "Import this MV for the connected game's region and platform.": ["연결된 게임의 리전과 플랫폼으로 이 MV를 불러오세요.", "接続中のゲームと同じ地域・プラットフォームのMVを読み込んでください。"],
     "Reload native MV": ["원본 MV 다시 열기", "ゲームのMVを再読み込み"],
     "Apply edits to game": ["게임에 편집 적용", "編集をゲームに適用"],
     "Apply your timeline edits to the game, then reload the native MV.": ["타임라인 편집을 게임에 적용한 다음 원본 MV를 다시 여세요.", "タイムラインの編集をゲームに適用してから、MVを再読み込みしてください。"],
@@ -66,6 +68,8 @@
     const time = Number.isFinite(value.time) ? Math.max(0, duration ? Math.min(value.time, duration) : value.time) : 0;
     return { available: value.available, phase: value.phase, session, time, duration,
       playing: value.phase === "ready" && value.playing === true,
+      platform: ["android", "ios"].includes(value.platform) ? value.platform : null,
+      region: ["gl", "jp"].includes(value.region) ? value.region : null,
       actions: value.actions.filter((action) => actions.has(action)) };
   }
 
@@ -104,14 +108,17 @@
     const controls = byId("mv-native-controls"), toggle = byId("mv-native-toggle");
     const choices = byId("mv-native-stage"), chooseRow = byId("mv-native-stage-row");
     const open = byId("mv-native-open"), apply = byId("mv-native-apply"), message = byId("mv-native-status");
+    const show = byId("mv-native-show");
     let send, status, visible = false, active = false, locked = false;
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, notice = "";
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
     let queuedSeek = null, seeking = false;
     const tr = (key) => labels[key]?.[options.language() === "ko" ? 0 : options.language() === "ja" ? 1 : -1] || key;
     const capable = (name) => status?.available && status.actions.includes(name);
+    const matchingProfile = () => source && (!status?.platform || status.platform === source.platform)
+      && (!status?.region || status.region === source.region);
     const ready = () => active && status?.phase === "ready" && status.session && opened
-      && opened.region === source?.region && opened.liveId === source.liveId && opened.assetId === source.assetId;
+      && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId;
     const can = (command) => Boolean(ready() && capable(command));
     const sameStage = () => ready() && opened === selected;
 
@@ -125,11 +132,15 @@
       open.hidden = !active || !list.length;
       open.textContent = tr(sameStage() ? "Reload native MV" : "Open native MV");
       const canOpen = capable("open") && (!opened || capable("close"));
-      open.disabled = pending || locked || !selected || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
-      apply.hidden = !active || !project?.nativeTimeline || !source;
+      open.disabled = pending || locked || !selected || !matchingProfile() || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
+      show.hidden = !can("show");
+      show.disabled = pending || locked;
+      show.textContent = tr("Show original MV");
+      apply.hidden = !active || !project?.nativeTimeline || !matchingProfile();
       apply.disabled = pending || locked;
       apply.textContent = tr("Apply edits to game");
-      const key = notice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
+      const key = active && source && !matchingProfile() ? "Import this MV for the connected game's region and platform."
+        : notice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
         : ready() ? "Original engine ready" : "");
       message.textContent = tr(key);
       message.hidden = !key;
@@ -203,9 +214,9 @@
       const owner = ++generation;
       list = []; selected = null; fillChoices();
       notice = source ? "" : "Load a game MV to use the original renderer.";
-      pending = !!source;
+      pending = Boolean(matchingProfile());
       render();
-      if (!source) return;
+      if (!matchingProfile()) return;
       const request = catalog = new AbortController(), expected = source;
       try {
         const data = await options.catalog(expected.region, request.signal);
@@ -333,6 +344,7 @@
 
     toggle.addEventListener("click", changeMode);
     open.addEventListener("click", openStage);
+    show.addEventListener("click", () => command("show"));
     apply.addEventListener("click", () => {
       options.openApply();
       notice = "Apply your timeline edits to the game, then reload the native MV.";

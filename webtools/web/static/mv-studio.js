@@ -2371,8 +2371,9 @@
     status.textContent = t("Loading MVs…");
     byId("mv-game-load").disabled = true;
     const native = global.ElichikaPlatform && ElichikaPlatform.info().platform === "macos";
-    const query = new URLSearchParams({ region: region.value || (settings.language() === "ja" ? "jp" : "gl"),
-      platform: platform.value || (native ? "ios" : "android") });
+    const profile = nativeEditor?.active ? nativeEditor.status : null;
+    const query = new URLSearchParams({ region: region.value || profile?.region || (settings.language() === "ja" ? "jp" : "gl"),
+      platform: platform.value || profile?.platform || (native ? "ios" : "android") });
     try {
       const data = await request("catalog?" + query, undefined, controller.signal);
       if (catalogRequest !== controller || !dialog.open) return;
@@ -2401,6 +2402,9 @@
   function showCatalog() {
     if (pending) return;
     const picker = byId("mv-game-picker");
+    const profile = nativeEditor?.active ? nativeEditor.status : null;
+    if (profile?.region) byId("mv-game-region").value = profile.region;
+    if (profile?.platform) byId("mv-game-platform").value = profile.platform;
     byId("mv-game-download").checked = false;
     picker.showModal();
     loadCatalog();
