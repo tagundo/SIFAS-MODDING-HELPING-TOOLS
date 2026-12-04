@@ -33,7 +33,7 @@
   let nativePlayback, nativeCamera;
   let visible = false, playing = false, time = 0, frame = 0, pixelsPerSecond = 1;
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
-  let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer;
+  let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer, timelineFollow;
   let lastGamePayload = null;
   let beforeModReturn = null;
   let inspectorResizer;
@@ -235,8 +235,10 @@
 
   function syncPosition(now) {
     if (playheadNode) {
-      const transform = `translateX(${time * pixelsPerSecond}px)`;
+      const position = time * pixelsPerSecond;
+      const transform = `translateX(${position}px)`;
       if (transform !== playheadTransform) playheadNode.style.transform = playheadTransform = transform;
+      timelineFollow?.update(position);
     }
     if (now !== undefined && now - lastReadout < 100) return;
     lastReadout = now ?? performance.now();
@@ -252,6 +254,7 @@
   }
 
   function seek(seconds, changeAudio = true, deferDraw = false) {
+    if (changeAudio) timelineFollow?.resume();
     if (nativePlayback?.active) {
       if (changeAudio) nativePlayback.seek(seconds);
       return;
@@ -271,6 +274,7 @@
   // the latest time, and draw in that frame. Playback keeps the direct seek.
   let scrubTime = null, scrubFrame = 0;
   function scrubTo(seconds) {
+    timelineFollow?.resume();
     if (nativePlayback?.active) return nativePlayback.seek(seconds);
     if (playing || !global.requestAnimationFrame) return seek(seconds, true, true);
     time = clamp(finite(seconds) ? seconds : 0, 0, project ? project.duration : 0);
@@ -372,8 +376,10 @@
   }
 
   function togglePlayback() {
-    if (nativePlayback?.active) return nativePlayback.command(currentPlaying() ? "pause" : "play");
-    if (playing) return pause();
+    const running = currentPlaying();
+    if (!running) timelineFollow?.resume();
+    if (nativePlayback?.active) return nativePlayback.command(running ? "pause" : "play");
+    if (running) return pause();
     if (!project || !project.duration || !visible || previewLoading || gameImport) return;
     flushScrub();
     if (time >= project.duration) seek(0);
@@ -1672,6 +1678,7 @@
     lastPlan = null;
     renderTimelineTabs();
     if (!project) {
+      timelineFollow?.layout();
       scroll.removeAttribute("role");
       scroll.removeAttribute("aria-labelledby");
       return;
@@ -1681,8 +1688,10 @@
     const scale = byId("mv-zoom").value;
     grid.append(heading, ruler);
     const duration = Math.max(1, project.duration);
-    pixelsPerSecond = scale === "fit" ? Math.max(.1, (scroll.clientWidth - heading.offsetWidth) / duration) : Number(scale);
-    grid.style.setProperty("--mv-grid-width", `${Math.round(pixelsPerSecond * duration)}px`);
+    const labelWidth = heading.offsetWidth;
+    pixelsPerSecond = scale === "fit" ? Math.max(.1, (scroll.clientWidth - labelWidth) / duration) : Number(scale);
+    const timelineWidth = Math.round(pixelsPerSecond * duration);
+    grid.style.setProperty("--mv-grid-width", `${timelineWidth}px`);
     const interval = [0.5, 1, 2, 5, 10, 15, 30, 60].find((value) => value * pixelsPerSecond >= 56) || 120;
     grid.style.setProperty("--mv-tick-width", `${interval * pixelsPerSecond}px`);
     for (let mark = 0; mark <= project.duration; mark += interval) {
@@ -1693,6 +1702,7 @@
     ruler.addEventListener("pointerdown", (event) => { ruler.setPointerCapture(event.pointerId); scrub(event, true); });
     ruler.addEventListener("pointermove", (event) => { if (ruler.hasPointerCapture(event.pointerId)) scrub(event, true); });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) ruler.addEventListener(type, flushScrub);
+    ruler.addEventListener("pointerup", () => timelineFollow?.update(time * pixelsPerSecond));
     // A remembered member that this MV does not have is ignored (and kept for the next MV).
     const member = Tabs.memberChoices(project).some((choice) => choice.slot === preferredMember) ? preferredMember : null;
     const plan = Tabs.plan(project.tracks, { tab: activeTab, member, search: searchText,
@@ -1734,6 +1744,7 @@
     scroll.setAttribute("role", "tabpanel");
     scroll.setAttribute("aria-labelledby", "mv-tab-" + activeTab);
     syncTrackControls();
+    timelineFollow?.layout(labelWidth, timelineWidth);
     syncPosition();
     const clip = focused && grid.querySelector(`.mv-clip[data-track="${CSS.escape(focused.track)}"][data-event="${CSS.escape(focused.event)}"]`);
     if (clip) focusClip(clip, focused.follow);
@@ -2232,6 +2243,7 @@
     if (!nativePlayback?.active) setWebSoundtrack(next);
     const previous = selected;
     project = next;
+    timelineFollow?.resume();
     nativePlayback?.setProject(next);
     // Gates are decided on the data as loaded, before any carried edit (blends: or on the
     // clips' originals, for a project saved with edits).
@@ -3116,6 +3128,49 @@
     if (typeof panelOpen.assets !== "boolean") byId("mv-assets").open = false;
   }
 
+  function setupPlayheadFollow(scroll) {
+    const toggle = byId("mv-follow-playhead"), key = "elichika.mv.followPlayhead.v1";
+    let enabled = false, suspended = false, left = 0, laneWidth = 0, limit = 0;
+    try { enabled = global.localStorage.getItem(key) === "1"; } catch (_) {}
+    toggle.setAttribute("aria-pressed", String(enabled));
+
+    function update(position) {
+      if (!enabled || suspended || !visible || document.hidden || laneWidth <= 0 || limit <= 0 ||
+          (press?.held && scroll.contains(press.target))) return;
+      const margin = Math.min(64, laneWidth / 5);
+      if (position >= left && position < left + laneWidth - margin) return;
+      const target = clamp(Math.round(position - laneWidth / 3), 0, limit);
+      if (target === left) return;
+      scroll.scrollLeft = target;
+      left = scroll.scrollLeft;
+    }
+
+    // Only horizontal movement from outside the follow control pauses tracking.
+    scroll.addEventListener("scroll", () => {
+      const next = scroll.scrollLeft;
+      if (next === left) return;
+      left = next;
+      suspended = enabled;
+    }, { passive: true });
+    toggle.addEventListener("click", () => {
+      enabled = !enabled;
+      suspended = false;
+      toggle.setAttribute("aria-pressed", String(enabled));
+      try { global.localStorage.setItem(key, enabled ? "1" : "0"); } catch (_) {}
+      update(time * pixelsPerSecond);
+    });
+    return {
+      layout(labelWidth, timelineWidth) {
+        toggle.disabled = labelWidth === undefined;
+        laneWidth = scroll.clientWidth - (labelWidth ?? 0);
+        limit = timelineWidth > laneWidth ? Math.max(0, scroll.scrollWidth - scroll.clientWidth) : 0;
+        left = scroll.scrollLeft;
+      },
+      resume: () => { suspended = false; },
+      update,
+    };
+  }
+
   // Timeline tabs, member chips and the name search (tab and filters are remembered per session).
   function mountTimelineNav() {
     const stored = session(tabKey);
@@ -3180,6 +3235,7 @@
     mountPanelMemory();
     const timelineScroll = byId("mv-timeline-scroll");
     timelineResizer = setupTimelineResizer(timelineScroll);
+    timelineFollow = setupPlayheadFollow(timelineScroll);
     inspectorResizer = setupInspectorResizer();
     try { hidden = (JSON.parse(localStorage.getItem("elichika.mv.panels.v1")) || []).filter((key) => panelList.some((panel) => panel.key === key)); } catch (_) {}
     mountTimelineNav();
@@ -3203,7 +3259,7 @@
     });
     seekInput.addEventListener("input", (event) => scrubTo(event.target.valueAsNumber));
     seekInput.addEventListener("change", flushScrub);
-    byId("mv-zoom").addEventListener("change", renderTimeline);
+    byId("mv-zoom").addEventListener("change", () => { timelineFollow.resume(); renderTimeline(); });
     byId("mv-game-region").addEventListener("change", loadCatalog);
     byId("mv-game-platform").addEventListener("change", loadCatalog);
     byId("mv-game-song").addEventListener("change", syncVariants);

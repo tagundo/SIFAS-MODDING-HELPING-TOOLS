@@ -95,6 +95,7 @@ body:has(#tab-mv.active) > .tools-console-layout > main { padding: 6px; }
 #tab-mv button:disabled, .mv-dialog button:disabled { cursor: default; opacity: .5; }
 #tab-mv :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #tab-mv #mv-import-game, #tab-mv #mv-play:not(:disabled) { background: var(--accent2); color: white; border-color: var(--accent2); }
+#tab-mv #mv-follow-playhead[aria-pressed="true"] { background: var(--accent2); color: white; border-color: var(--accent2); }
 .mv-panel-menu { position: relative; }
 .mv-panel-menu > summary { display: inline-grid; place-items: center; min-width: var(--mv-control-h); padding-inline: 0; list-style: none; }
 .mv-panel-menu > summary::-webkit-details-marker { display: none; }

@@ -3061,6 +3061,7 @@ _MV_STUDIO_TRANSLATIONS = {
     ),
     "Go to start": ("처음으로", "先頭へ"),
     "Playhead": ("재생 위치", "再生位置"),
+    "Follow playhead": ("재생 위치 따라가기", "再生位置に追従"),
     "Timeline scale": ("타임라인 배율", "タイムライン倍率"),
     "Fit to width": ("폭에 맞추기", "幅に合わせる"),
     "Search MVs": ("MV 검색", "MVを検索"),
