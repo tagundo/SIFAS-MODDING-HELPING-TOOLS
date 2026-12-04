@@ -34,6 +34,30 @@
 .mv-freecam > * { flex: none; }
 .mv-scene.mv-native-free-camera { touch-action: none; cursor: grab; }
 .mv-scene.mv-native-free-camera:active { cursor: grabbing; }
+.mv-native-camera, .mv-native-camera-adjust {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mv-native-camera-modes {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--mv-radius);
+}
+#tab-mv .mv-native-camera-modes button { border: 0; border-radius: 0; white-space: nowrap; }
+#tab-mv .mv-native-camera-modes button + button { border-inline-start: 1px solid var(--line); }
+#tab-mv .mv-native-camera-modes button[aria-pressed="true"] { background: var(--accent2); color: #fff; }
+#tab-mv .mv-native-camera-modes button:focus-visible { outline-offset: -2px; }
+.mv-native-camera-lens { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .78rem; }
+.mv-native-camera-lens input { width: clamp(72px, 17vw, 110px); height: var(--mv-control-h-sm); margin: 0; }
+.mv-native-camera-lens output { min-width: 3em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mv-native-camera-hint { color: var(--muted); font-size: .75rem; }
+/* Keep the viewport stable while the camera mode changes. */
+.mv-native-camera:has(#mv-native-camera-free[aria-pressed="false"]) .mv-native-camera-hint { visibility: hidden; }
 .mv-freecam[hidden], .mv-preview-controls[hidden] ~ .mv-freecam { display: none; }
 .mv-freecam-field { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .mv-freecam-field > span:first-child { color: var(--muted); }

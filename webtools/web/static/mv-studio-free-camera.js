@@ -335,7 +335,9 @@
   function createNative(transport, surface) {
     const select = modeSelect(), label = select.closest("label");
     const previewControls = label.parentElement, nextControl = label.nextSibling;
-    const statusLabel = global.document.getElementById("mv-native-status");
+    const byId = (id) => global.document.getElementById(id);
+    const controls = byId("mv-native-camera-controls"), game = byId("mv-native-camera-game"), free = byId("mv-native-camera-free");
+    const lens = byId("mv-native-camera-fov"), readout = byId("mv-native-camera-fov-value"), reset = byId("mv-native-camera-reset");
     const math = global.MVStudioCameraMath;
     const pointers = new Map();
     let webMode = select.value, state = null, frame = 0;
@@ -350,25 +352,39 @@
         label.hidden = false;
       } else if (label.parentElement === previewControls) {
         webMode = select.value;
-        statusLabel.before(label);
+        controls.append(label);
       }
       const status = transport.status, camera = status?.freeCamera;
-      const supported = Boolean(camera && transport.can("camera"));
-      if (transport.active) label.hidden = !supported;
+      const supported = Boolean(transport.active && camera && transport.can("camera"));
+      if (transport.active) label.hidden = true;
+      controls.toggleAttribute("hidden", !supported);
       if (!supported || state?.session !== status.session) {
         global.cancelAnimationFrame(frame);
         frame = 0;
         pointers.clear();
         state = supported ? { session: status.session, pose: camera.pose, distance: 4, active: camera.active,
-          queued: undefined, sending: false, awaiting: 0 } : null;
+          initialPose: camera.pose, queued: undefined, sending: false, awaiting: 0 } : null;
       }
       if (state && !state.sending && state.queued === undefined && camera.completedRequestId >= state.awaiting) {
         state.pose = camera.pose;
         if (!camera.active || camera.commandResult === -1) state.distance = 4;
         state.active = camera.active;
       }
-      if (transport.active) select.value = state?.active ? "orbit" : "live";
-      surface.classList.toggle("mv-native-free-camera", state?.active === true);
+      const active = state?.active === true;
+      if (transport.active) select.value = active ? "orbit" : "live";
+      surface.classList.toggle("mv-native-free-camera", active);
+      if (!supported) return;
+      if (free.getAttribute("aria-pressed") !== String(active)) {
+        game.setAttribute("aria-pressed", String(!active));
+        free.setAttribute("aria-pressed", String(active));
+        lens.disabled = reset.disabled = !active;
+      }
+      const degrees = active ? `${Math.round(state.pose[7])}°` : "—";
+      if (readout.value !== degrees) readout.value = degrees;
+      if (active) {
+        const value = String(clamp(Math.round(state.pose[7]), FOV.min, FOV.max));
+        if (lens.value !== value) lens.value = value;
+      }
     }
 
     function queue(pose) {
@@ -391,13 +407,36 @@
       sync();
     }
 
-    select.addEventListener("change", () => {
-      if (!transport.active || !state) return;
-      state.active = select.value === "orbit";
-      if (!state.active) pointers.clear();
-      queue(state.active ? state.pose : null);
+    function changeMode(active) {
+      if (!state || active === state.active) return;
+      state.active = active;
+      if (active) state.initialPose = state.pose;
+      else pointers.clear();
+      queue(active ? state.pose : null);
+      sync();
+    }
+
+    select.addEventListener("change", () => { if (transport.active) changeMode(select.value === "orbit"); });
+    game.addEventListener("click", () => changeMode(false));
+    free.addEventListener("click", () => changeMode(true));
+    reset.addEventListener("click", () => {
+      if (!state?.active) return;
+      pointers.clear();
+      state.pose = state.initialPose;
+      state.distance = 4;
+      queue(state.pose);
       sync();
     });
+    lens.addEventListener("input", () => setFov(lens.valueAsNumber));
+
+    function setFov(value) {
+      if (!state?.active || !finite(value)) return;
+      const degrees = clamp(value, FOV.min, FOV.max);
+      if (state.pose[7] === degrees) return;
+      state.pose = [...state.pose.slice(0, 7), degrees];
+      queue(state.pose);
+      sync();
+    }
 
     function move(dx, dy, pan, zoom = 1) {
       if (!dx && !dy && zoom === 1) return;
@@ -447,10 +486,8 @@
       if (!delta) return;
       event.preventDefault();
       const zoom = Math.exp(clamp(delta, -400, 400) * .002);
-      if (event.shiftKey) {
-        state.pose = [...state.pose.slice(0, 7), clamp(state.pose[7] * zoom, FOV.min, FOV.max)];
-        queue(state.pose);
-      } else move(0, 0, false, zoom);
+      if (event.shiftKey) setFov(state.pose[7] * zoom);
+      else move(0, 0, false, zoom);
     }, { passive: false });
 
     return Object.freeze({ sync });

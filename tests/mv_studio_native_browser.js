@@ -274,15 +274,23 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().time === 8.25);
     await page.locator("#mv-play").click();
     await page.waitForFunction(() => !MVStudio.getState().playing);
-    assert(await page.locator("#mv-camera-mode").isHidden());
+    assert(await page.locator("#mv-native-camera-controls").isHidden());
     const beforeCamera = await page.evaluate(() => MVStudio.getState());
     await page.evaluate(() => { nativeControls.reportCamera = true; });
-    const cameraMode = page.locator("#mv-native-controls #mv-camera-mode");
-    await cameraMode.selectOption("orbit");
+    const gameCameraButton = page.locator("#mv-native-camera-game"), freeCameraButton = page.locator("#mv-native-camera-free");
+    const lens = page.locator("#mv-native-camera-fov"), resetView = page.locator("#mv-native-camera-reset");
+    await gameCameraButton.waitFor();
+    assert.equal(await gameCameraButton.getAttribute("aria-pressed"), "true");
+    assert(await lens.isDisabled());
+    const gameViewport = await page.locator("#mv-scene").boundingBox();
+    await freeCameraButton.click();
     await page.waitForFunction(() => MVStudio.getState().native.freeCamera?.active);
+    assert.equal(await freeCameraButton.getAttribute("aria-pressed"), "true");
+    assert.equal(await lens.inputValue(), "43");
     const startupCamera = await page.evaluate(() => MVStudio.getState().native.freeCamera);
     assert.deepEqual(startupCamera.pose, [1, 2, -5, 0, 0, 0, 1, 43]);
     const viewport = await page.locator("#mv-scene").boundingBox();
+    assert.deepEqual(viewport, gameViewport, "The free camera tools should not push or resize the preview");
     await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
     await page.mouse.down();
     await page.mouse.move(viewport.x + viewport.width / 2 + 37, viewport.y + viewport.height / 2 - 13, { steps: 5 });
@@ -304,11 +312,29 @@ async function run() {
     const dollyCamera = await page.evaluate(() => MVStudio.getState().native.freeCamera);
     assert.notDeepEqual(dollyCamera.pose.slice(0, 3), panCamera.pose.slice(0, 3));
     assert.deepEqual(dollyCamera.pose.slice(3), panCamera.pose.slice(3));
-    await cameraMode.selectOption("live");
+    await lens.press("End");
+    await page.waitForFunction((id) => MVStudio.getState().native.freeCamera?.completedRequestId > id &&
+      MVStudio.getState().native.freeCamera.pose[7] === 120, dollyCamera.completedRequestId);
+    assert.equal(await page.locator("#mv-native-camera-fov-value").textContent(), "120°");
+    const zoomedCamera = await page.evaluate(() => MVStudio.getState().native.freeCamera);
+    await resetView.click();
+    await page.waitForFunction(({ id, pose }) => {
+      const camera = MVStudio.getState().native.freeCamera;
+      return camera?.active && camera.completedRequestId > id && camera.pose.every((value, index) => value === pose[index]);
+    }, { id: zoomedCamera.completedRequestId, pose: startupCamera.pose });
+    await page.setViewportSize({ width: 360, height: 840 });
+    assert(await page.locator("#mv-native-camera-controls").evaluate((toolbar) => {
+      const { left, right } = toolbar.getBoundingClientRect();
+      return left >= 0 && right <= document.documentElement.clientWidth && toolbar.scrollWidth <= toolbar.clientWidth;
+    }), "The camera toolbar should fit a narrow screen");
+    await page.setViewportSize({ width: 800, height: 840 });
+    await gameCameraButton.click();
     await page.waitForFunction(() => MVStudio.getState().native.freeCamera?.active === false && nativeCalls.some((call) =>
       call.command === "camera" && call.session === "native-1" && call.pose === null));
+    assert.equal(await gameCameraButton.getAttribute("aria-pressed"), "true");
+    assert(await lens.isDisabled());
     await page.evaluate(() => { nativeControls.rejectCamera = true; });
-    await cameraMode.selectOption("orbit");
+    await freeCameraButton.click();
     await page.waitForFunction(() => MVStudio.getState().native.freeCamera?.commandResult === -1 &&
       document.querySelector("#mv-camera-mode").value === "live");
     const afterCamera = await page.evaluate(() => MVStudio.getState());

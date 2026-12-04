@@ -3360,6 +3360,9 @@ for _source, (_korean, _japanese) in _MV_EDITOR_E2_TRANSLATIONS.items():
 # and FOV are the 3D model tab's and the camera editor's strings.
 _MV_FREE_CAMERA_TRANSLATIONS = {
     "Free camera views": ("자유 카메라 시점", "自由カメラの視点"),
+    "Reset view": ("시점 초기화", "視点をリセット"),
+    "Return to the view where free camera started.": (
+        "자유 카메라를 켰을 때의 시점으로 돌아갑니다.", "自由カメラを有効にしたときの視点に戻します。"),
     "Views": ("시점", "視点"),
     "Show or hide the free camera views. A short preview keeps them folded so the view stays visible.": (
         "자유 카메라 시점 조절을 펼치거나 접습니다. 미리보기 높이가 낮으면 화면이 가려지지 않도록 접어 둡니다.",

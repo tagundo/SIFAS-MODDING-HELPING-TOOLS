@@ -476,6 +476,23 @@
         <button id="mv-native-open" type="button" hidden>Open native MV</button>
         <button id="mv-native-apply" type="button" hidden>Apply edits to game</button>
         <span id="mv-native-status" class="mv-native-status" role="status" hidden></span>
+        <div id="mv-native-camera-controls" class="mv-native-camera" hidden>
+          <div class="mv-native-camera-modes" role="group" aria-label="Preview camera" data-i18n-aria-label="Preview camera">
+            <button id="mv-native-camera-game" type="button" aria-pressed="true" data-i18n="Game camera">Game camera</button>
+            <button id="mv-native-camera-free" type="button" aria-pressed="false" data-i18n="Free camera">Free camera</button>
+          </div>
+          <div class="mv-native-camera-adjust">
+            <label class="mv-native-camera-lens">
+              <span data-i18n="FOV">FOV</span>
+              <input id="mv-native-camera-fov" type="range" min="5" max="120" step="1" disabled>
+              <output id="mv-native-camera-fov-value" for="mv-native-camera-fov" aria-hidden="true"></output>
+            </label>
+            <button id="mv-native-camera-reset" type="button" disabled data-i18n="Reset view"
+                    title="Return to the view where free camera started."
+                    data-i18n-title="Return to the view where free camera started.">Reset view</button>
+          </div>
+          <span class="mv-native-camera-hint" data-i18n="Drag to rotate · Pinch or scroll to zoom · Two fingers to move">Drag to rotate · Pinch or scroll to zoom · Two fingers to move</span>
+        </div>
       </div>
       <p id="mv-status" class="mv-status" role="status" hidden></p>
       <div id="mv-save-result" class="mv-save-result" hidden></div>
