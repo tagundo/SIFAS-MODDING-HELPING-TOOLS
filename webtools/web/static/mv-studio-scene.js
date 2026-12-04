@@ -1247,6 +1247,7 @@
           record.prop = global.MVStudioProps?.create(gltf.scene, entry.spec.attachment);
           if (!record.prop) throw new Error("The animated prop preview could not be opened.");
           record.propMember = entry.spec.attachment.member;
+          record.propPerformer = entry.spec.attachment.performer;
         }
         if (entry.role === "stage" && entry.spec.animationDuration > 0) {
           record.stageTake = global.MVStudioStageMotion?.gltfTake(T, record.root, gltf.animations[0]);
@@ -1330,6 +1331,17 @@
           if (!active()) return null;
         }
         if (entry.group === actors) {
+          const bones = Array.isArray(record.rig?.bones) ? record.rig.bones : [];
+          const authoredNodes = new Set(bones.map((bone) => bone?.gltfNode).filter(Number.isInteger));
+          if (authoredNodes.size) {
+            record.gltfNodes = new Map();
+            gltf.scene.traverse((node) => {
+              const association = gltf.parser.associations?.get(node);
+              if (association?.type !== "nodes" || !authoredNodes.has(association.index)) return;
+              const { index } = association;
+              record.gltfNodes.set(index, record.gltfNodes.has(index) ? null : node);
+            });
+          }
           record.actorVisible = record.root.visible;
           actorPose(record, entry.spec);
           record.nodeScaling = savedNodeScaling(T, gltf.scene, entry.spec.rig);
@@ -2325,7 +2337,9 @@
         record.spotlightArea?.frame(clips, currentTime, project);
       }
       for (const record of records) if (record.prop) {
-        record.prop.bind(records.find((actor) => actor.group === actors && actor.position === record.propMember) || null);
+        const owner = records.find((actor) => actor.group === actors && (record.propPerformer == null
+          ? actor.position === record.propMember : actor.id === record.propPerformer));
+        record.prop.bind(owner || null);
         record.prop.evaluate(currentTime);
         if (record.propMaterial) {
           // The prop's ambient mixer writes its component every frame, shown or not: the

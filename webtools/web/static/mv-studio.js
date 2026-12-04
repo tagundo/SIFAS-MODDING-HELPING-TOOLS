@@ -496,6 +496,48 @@
     const change = button(t("Replace outfit"), () => importAsset("outfit", actor.id), { id: "mv-replace-outfit" });
     change.disabled = !!pending;
     box.append(change);
+    renderPerformerProps(box, actor);
+  }
+
+  function renderPerformerProps(box, actor) {
+    const rig = actor.rig?.bones;
+    const bones = Array.isArray(rig) ? rig.filter((bone) => typeof bone?.path === "string" && bone.path.length) : [];
+    if (!bones.length) return;
+    const hand = (bone) => /(?:hand|wrist|손|手首)/i.test(bone.name || bone.path.slice(bone.path.lastIndexOf("/") + 1));
+    bones.sort((first, second) => Number(hand(second)) - Number(hand(first)));
+    const socket = make("select", null, { id: "mv-hand-prop-bone" });
+    replaceOptions(socket, bones.map((bone) => ({ id: bone.path, label: bone.path })), bones[0].path);
+    const add = button(t("Import hand prop (GLB)"), () => importPerformerProp(actor.id, socket.value), { id: "mv-add-hand-prop" });
+    add.disabled = socket.disabled = !!pending;
+    box.append(field("Prop attachment bone", socket), add,
+      make("p", t("Hand props are available in Web preview."), { class: "mv-field-note" }));
+    for (const asset of project.assets || []) {
+      if (asset.attachment?.kind !== "rigid" || asset.attachment.performer !== actor.id) continue;
+      const remove = button(t("Remove"), () => {
+        if (!pending) operation("Removing hand prop…", async (signal) => {
+          const next = copy(project);
+          next.assets = next.assets.filter((entry) => entry.id !== asset.id);
+          if (!signal.aborted) await commit(next, true);
+        });
+      });
+      remove.disabled = !!pending;
+      box.append(field(asset.label || t("Hand prop"), remove));
+    }
+  }
+
+  function importPerformerProp(performer, bone) {
+    if (pending || !bone) return;
+    const original = project;
+    settings.pickFile((path) => {
+      if (project !== original || !visible) return;
+      operation("Importing hand prop…", async (signal) => {
+        const { asset } = await request("asset", { path, kind: "props" }, signal);
+        if (!asset?.previewUrl || typeof asset.id !== "string") throw new Error("The hand prop could not be imported.");
+        const next = copy(original);
+        next.assets.push({ ...asset, attachment: { kind: "rigid", performer, bone } });
+        if (!signal.aborted) await commit(next, true);
+      });
+    }, t("Import hand prop (GLB)"), ["glb"]);
   }
 
   // The costume override of a game MV member: re-imports the MV with that suit (and
@@ -2367,6 +2409,9 @@
             ? { ...response.performer, id: actor.id, position: actor.position, themeColor: actor.themeColor,
                 transform: actor.transform || response.performer.transform,
                 ...(motionSource ? { motionSource, motion: { ...actor.motion, facialClips: [] } } : {}) } : actor);
+          if (next.source?.kind === "mod" && !next.nativeTimeline && Number.isFinite(response.performer.animationDuration)) {
+            next.duration = Math.max(next.duration, response.performer.animationDuration);
+          }
         }
         if (response.soundtrack) next.soundtrack = response.soundtrack;
         await commit(next, true, kind === "outfit" && response.performer ? replaceActor : null);

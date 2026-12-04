@@ -85,4 +85,41 @@ fan.bind({ root: merged.root, rig: { bones: [{ path: hand2, node: 5 }] } });
 fan.evaluate(0);
 assert.equal(fanRoot.parent, null);
 assert.equal(fanRoot.visible, false);
-console.log("MV prop native coverage: exact merged node, dance-driven attach, shader rotation limits, activation, and detach.");
+
+// An authored rigid prop preserves its local grip while the performer animates.
+const gripPath = "Rig/Arm/Hand";
+const grip = new T.Bone(), rehearsal = new T.Group(), marker = new T.Group();
+grip.name = "RehearsalHand";
+rehearsal.add(grip);
+marker.position.set(0, .25, 0);
+marker.updateMatrix();
+marker.matrixAutoUpdate = false;
+const performer = { root: rehearsal, rig: { bones: [
+  { path: gripPath, gltfNode: 2 }, { path: "Other/" + gripPath, gltfNode: 3 }
+] }, gltfNodes: new Map([[2, grip]]) };
+assert.equal(MVStudioProps.create(marker, { kind: "rigid", bone: gripPath }), null);
+const rigid = MVStudioProps.create(marker, { kind: "rigid", performer: "rehearsal", bone: gripPath });
+assert.ok(rigid);
+rigid.bind(performer);
+assert.equal(marker.parent, grip, "exact authored path selects the GLB joint even with a shared suffix");
+rigid.setTracks([]);
+const mixer = new T.AnimationMixer(rehearsal);
+const turn = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), Math.PI / 2);
+mixer.clipAction(new T.AnimationClip("Rehearsal arm", 2, [
+  new T.VectorKeyframeTrack("RehearsalHand.position", [0, 2], [0, 1, 0, 2, 2, 0]),
+  new T.QuaternionKeyframeTrack("RehearsalHand.quaternion", [0, 2], [0, 0, 0, 1, ...turn.toArray()])
+])).play();
+for (const time of [0, 1.5, .5, 1.75]) {
+  mixer.setTime(time);
+  rigid.evaluate(time);
+  rehearsal.updateMatrixWorld(true);
+  const world = marker.getWorldPosition(new T.Vector3());
+  const expected = new T.Vector3(0, .25, 0).applyQuaternion(grip.quaternion).add(grip.position);
+  assert.ok(world.distanceTo(expected) < 1e-6, "authored prop follows hand pose across forward and backward seeks");
+  assert.equal(marker.visible, true);
+}
+rigid.bind({ ...performer, rig: { bones: [{ path: "Other/" + gripPath, gltfNode: 2 }] } });
+rigid.evaluate(1);
+assert.equal(marker.parent, null, "rigid attachments never select a suffix-only path after outfit replacement");
+assert.equal(marker.visible, false);
+console.log("MV props: native fan activation and deformation, plus authored rigid hand tracking across seeks and detach.");

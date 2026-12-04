@@ -1,5 +1,5 @@
 """Shared MV workbench project, preview assets, and native timeline copies."""
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from copy import deepcopy
 import hashlib
 import json
@@ -145,6 +145,58 @@ def _stage_take_duration(document):
             return None
         duration = max(duration, end[0])
     return duration or None
+
+
+def _glb_actor_rig(document):
+    """Expose socket paths for skinned GLBs and explicitly marked rigid rigs."""
+    nodes = document.get("nodes")
+    if not isinstance(nodes, list) or not 0 < len(nodes) <= 4096 or any(not isinstance(node, dict) for node in nodes):
+        return {}
+    parents = {}
+    for index, node in enumerate(nodes):
+        children = node.get("children", [])
+        if not isinstance(children, list):
+            return {}
+        for child in children:
+            if type(child) is not int or not 0 <= child < len(nodes) or child in parents:
+                return {}
+            parents[child] = index
+
+    tags, names = {}, []
+    for index, node in enumerate(nodes):
+        extras = node.get("extras")
+        marker = extras.get("elichika_node") if isinstance(extras, dict) else None
+        if type(marker) is int and 0 <= marker < 2**31:
+            tags[index] = marker
+        name = node.get("name")
+        names.append(name if isinstance(name, str) and 0 < len(name) <= 120 and "/" not in name else f"Node {index + 1}")
+    joints = set(tags)
+    skins = document.get("skins")
+    for skin in skins if isinstance(skins, list) else ():
+        members = skin.get("joints") if isinstance(skin, dict) else None
+        if isinstance(members, list):
+            joints.update(index for index in members if type(index) is int and 0 <= index < len(nodes))
+    if not joints:
+        return {}
+
+    bones, paths = [], Counter()
+    for index in range(len(nodes)):
+        hierarchy = [index]
+        while hierarchy[-1] in parents and len(hierarchy) < 128:
+            hierarchy.append(parents[hierarchy[-1]])
+        if hierarchy[-1] in parents:
+            continue
+        path = "/".join(names[parent] for parent in reversed(hierarchy))
+        paths[path] += 1
+        if index in joints and len(path) <= 2048:
+            bones.append({"path": path, "name": names[index], "gltfNode": index})
+    counts = Counter(tags.values())
+    for bone in bones:
+        marker = tags.get(bone["gltfNode"])
+        if counts[marker] == 1:
+            bone["node"] = marker
+    sockets = [bone for bone in bones if paths[bone["path"]] == 1]
+    return {"bones": sockets} if sockets else {}
 
 
 def media(name):
@@ -333,8 +385,9 @@ def _preview_file(path, kind, *, stage_bindings=()):
     if path.suffix.lower() == ".glb":
         data = path.read_bytes()
         document = _check_media(data, "glb")
-        duration = _stage_take_duration(document) if kind == "stage" else None
-        return _save_media(data, "glb"), {}, duration
+        performer = kind in {"performer", "outfit"}
+        duration = _stage_take_duration(document) if kind == "stage" or performer else None
+        return _save_media(data, "glb"), _glb_actor_rig(document) if performer else {}, duration
     url, rig = _preview(path, performer=kind in {"performer", "outfit"}, stage_bindings=stage_bindings,
                         native_stage_effect=kind == "effect" and bool(stage_bindings))
     return url, rig, None
@@ -373,6 +426,8 @@ def _asset(path, kind, *, stage_bindings=()):
         elif kind in {"performer", "outfit"}:
             result["performer"] = {"id": row["id"], "label": label, "glb": url, "rig": rig,
                                    "transform": {"position": [0, 0, 0]}}
+            if duration is not None:
+                result["performer"]["animationDuration"] = duration
     else:
         raise ValueError("Open a timeline with Open mod. Choose a model or an audio file for an asset override.")
     return result
@@ -1699,6 +1754,8 @@ def _mod_files(project, files):
             project["duration"] = max(project["duration"], project["soundtrack"].get("duration", 0))
         if "performer" in result and len(project["performers"]) < _MEMBER_MAX:
             project["performers"].append(result["performer"])
+            if native is None:
+                project["duration"] = max(project["duration"], result["performer"].get("animationDuration", 0))
     if native is None and not project["stage"] and not project["performers"] and not project["soundtrack"]:
         raise ValueError("No supported live timeline, stage model, character or soundtrack was found in this mod.")
     if native is None and project["stage"]:

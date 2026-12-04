@@ -24,16 +24,21 @@
   // The prop renderer's own node in the member rig: LiveCoreMember.Initialize
   // merges the ske_ prop skeleton into the member (MergeHierarchy keeps each
   // moved node's authored local TRS), and the member's dance clips animate
-  // the merged chp*/Attach_* nodes. spec.bone is that node's path below Model.
-  function findNode(actor, path) {
-    const bones = (actor.rig?.bones || []).filter((bone) => bone.path === path ||
-      (typeof bone.path === "string" && bone.path.endsWith("/" + path)));
+  // the merged chp*/Attach_* nodes. Rigid props use the selected rig's exact path.
+  function findNode(actor, path, exact) {
+    if (!Array.isArray(actor.rig?.bones)) return null;
+    const bones = actor.rig.bones.filter((bone) => bone?.path === path ||
+      (!exact && typeof bone?.path === "string" && bone.path.endsWith("/" + path)));
     if (bones.length !== 1) return null;
-    let found = null;
+    const { node: nativeId, gltfNode } = bones[0];
+    if (!Number.isInteger(nativeId)) return actor.gltfNodes?.get(gltfNode) || null;
+    let found = null, ambiguous = false;
     actor.root.traverse((node) => {
-      if (node.userData.elichika_node === bones[0].node) found = node;
+      if (node.userData.elichika_node !== nativeId) return;
+      if (found) ambiguous = true;
+      found = node;
     });
-    return found;
+    return exact && ambiguous ? null : found;
   }
 
   function deformation(root, limit) {
@@ -75,10 +80,16 @@
   }
 
   function create(root, spec) {
-    if (spec?.kind !== "fan" || !Number.isFinite(spec.limit) || !Number.isFinite(spec.defaultAngle) ||
-        typeof spec.bone !== "string" || !Array.isArray(spec.activation) || !spec.curves) return null;
-    const deform = deformation(root, spec.limit);
-    if (!deform) return null;
+    if (typeof spec?.bone !== "string" || !spec.bone) return null;
+    const rigid = spec.kind === "rigid";
+    if (rigid && (typeof spec.performer !== "string" || !spec.performer)) return null;
+    let deform = null;
+    if (!rigid) {
+      if (spec.kind !== "fan" || !Number.isFinite(spec.limit) || !Number.isFinite(spec.defaultAngle) ||
+          !Array.isArray(spec.activation) || !spec.curves) return null;
+      deform = deformation(root, spec.limit);
+      if (!deform) return null;
+    }
     let owner = null, motion = null, activation = [];
     root.visible = false;
     function detach(actor = owner) {
@@ -91,20 +102,21 @@
       bind(actor) {
         if (owner === actor) return;
         detach();
-        const node = actor && findNode(actor, spec.bone);
+        const node = actor && findNode(actor, spec.bone, rigid);
         if (!node) return;
         owner = actor;
         node.add(root);
       },
       detach,
       setTracks(tracks) {
+        if (rigid) return;
         motion = tracks.find((track) => track.id === spec.track && !track.muted) || null;
         activation = tracks.filter((track) => spec.activation.includes(track.id) && !track.muted);
       },
       evaluate(time) {
-        root.visible = !!owner && (activation.length
-          ? activation.some((track) => track.events.some((event) => active(event, time))) : !!spec.defaultVisible);
-        if (!root.visible) return;
+        root.visible = !!owner && (rigid || (activation.length
+          ? activation.some((track) => track.events.some((event) => active(event, time))) : !!spec.defaultVisible));
+        if (rigid || !root.visible) return;
         const event = motion?.events.find((candidate) => active(candidate, time) && spec.curves[candidate.sourceEvent || candidate.id]);
         if (!event) {
           deform(spec.defaultAngle);
