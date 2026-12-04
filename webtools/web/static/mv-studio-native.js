@@ -201,6 +201,7 @@
     let send, status, visible = false, active = false, locked = false;
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, closing = false, notice = "";
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
+    let visibilityVersion = 0, transportNotice = "";
     let queuedSeek = null, seeking = false, commandQueue = Promise.resolve();
     let previewTimer = 0, previewPending = false, previewMayNeedClear = false;
     let previewSignature = "", previewAttempt = "", previewNotice = "";
@@ -243,7 +244,7 @@
       const key = active && source && !matchingProfile() ? "Import this MV for the connected game's region and platform."
         : closing ? "Closing original engine…"
         : active && unsupportedQuality() ? "Choose a supported 3D preset in MV quality settings."
-        : notice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
+        : notice || transportNotice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
         : ready() ? qualityNotice || (capable("previewEdits") && previewNotice)
           || (presetName ? "Original MV quality: {preset}" : "Original engine ready") : "");
       message.textContent = key === "Original MV quality: {preset}" ? tr(key).replace("{preset}", () => presetName) : tr(key);
@@ -275,6 +276,7 @@
       if (next.viewportAttached === false && status?.viewportAttached === true) viewportKey = "";
       status = next;
       applied = Math.max(applied, order);
+      transportNotice = "";
       render();
       if (ready()) options.onTime(status);
       if (can("previewEdits") && !previewSignature) schedulePreviewEdits();
@@ -290,15 +292,18 @@
 
     async function poll() {
       if (!visible || closing || !connect()) return;
-      const owner = generation, order = ++sequence;
+      const owner = generation, visibility = visibilityVersion, order = ++sequence;
       try {
         const session = status?.session;
         const value = await send("status", active && session ? { session } : {});
-        setStatus(value, owner, order);
+        if (visibility === visibilityVersion) setStatus(value, owner, order);
       } catch (error) {
-        if (owner === generation && active) { notice = error.message; render(); }
+        if (owner === generation && visibility === visibilityVersion && active && order >= applied) {
+          transportNotice = error.message;
+          render();
+        }
       }
-      if (visible && active && !closing && owner === generation) schedulePoll();
+      if (visible && active && !closing && owner === generation && visibility === visibilityVersion) schedulePoll();
     }
 
     function schedulePoll() {
@@ -437,9 +442,9 @@
     }
 
     function command(name, values = {}) {
-      const owner = generation, session = status?.session;
+      const owner = generation, visibility = visibilityVersion, session = status?.session;
       const result = commandQueue.then(async () => {
-        if (owner !== generation || session !== status?.session || !can(name)) return false;
+        if (owner !== generation || visibility !== visibilityVersion || session !== status?.session || !can(name)) return false;
         const order = ++sequence;
         try {
           const next = receiveStatus(await send(name, { session, ...values }));
@@ -448,7 +453,7 @@
           return next.available && next.phase === "ready" && next.session === session
             && owner === generation && session === status?.session && Boolean(ready());
         } catch (error) {
-          if (owner === generation) { notice = error.message; render(); }
+          if (owner === generation && visibility === visibilityVersion) { notice = error.message; render(); }
           return false;
         }
       });
@@ -512,6 +517,13 @@
     function updateViewport() {
       const canPublish = () => !closing && opened && capable("viewport") && status?.session
         && (status.phase === "opening" || status.phase === "ready");
+      if (status?.platform === "android" && document.hidden) {
+        // Activity lifecycle owns the viewport while the Android task is in the background.
+        global.cancelAnimationFrame(viewportFrame);
+        viewportFrame = 0;
+        viewportKey = "";
+        return;
+      }
       if (!canPublish() || viewportFrame && visible) return;
       const publish = () => {
         viewportFrame = 0;
@@ -521,14 +533,16 @@
         const key = session + JSON.stringify(viewport);
         if (key === viewportKey) return;
         viewportKey = key;
-        const owner = generation, order = ++sequence;
+        const owner = generation, visibility = visibilityVersion, order = ++sequence;
         send("viewport", { session, viewport }).then((response) => {
-          if (closing || owner !== generation || viewportKey !== key) return;
+          if (closing || owner !== generation || visibility !== visibilityVersion || viewportKey !== key) return;
           const next = receiveStatus(response);
           if (next?.session === session) setStatus(next, owner, order);
           else viewportKey = "";
         }).catch((error) => {
-          if (owner === generation && viewportKey === key) { viewportKey = ""; notice = error.message; render(); }
+          if (owner !== generation || visibility !== visibilityVersion || viewportKey !== key) return;
+          viewportKey = "";
+          if (visible && order >= applied) { transportNotice = error.message; render(); }
         });
       };
       if (visible) viewportFrame = global.requestAnimationFrame(publish);
@@ -582,9 +596,13 @@
       setVisible: (value) => {
         if (visible === value) return;
         visible = value;
+        visibilityVersion++;
+        transportNotice = "";
         global.clearTimeout(pollTimer);
-        if (visible) poll();
-        else if (can("pause")) command("pause");
+        if (visible) {
+          render();
+          poll();
+        } else if (can("pause") && !(status?.platform === "android" && document.hidden)) command("pause");
         updateViewport();
       },
       updateLanguage: () => { fillChoices(); render(); }

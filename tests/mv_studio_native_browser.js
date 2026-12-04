@@ -54,11 +54,12 @@ async function run() {
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
             actions: window.nativeUseReload ? [...actions, "reload"] : actions });
-          const reply = (result, ok = true) => setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1,
-            id: request.id, ok, result, error: ok ? undefined : "Native bridge could not acknowledge close" }) }), 0);
+          const reply = (result, ok = true, error = "Native bridge could not acknowledge close") => setTimeout(() =>
+            this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok, result, error: ok ? undefined : error }) }), 0);
           if (request.command === "open" || request.command === "reload") {
             session = "native-" + ++serial;
-            phase = "ready";
+            phase = controls.deferStartup ? "opening" : "ready";
+            controls.finishStartup = () => { phase = "ready"; };
             playing = false;
             time = .25;
             viewportAttached = false;
@@ -74,6 +75,10 @@ async function run() {
             release("closed");
           } else if (request.command === "previewEdits" && controls.deferPreview) {
             controls.finishPreview = (valid = true) => reply(valid ? snapshot() : null);
+            return;
+          } else if (request.command === "status" && controls.deferStatus) {
+            controls.deferStatus = false;
+            controls.rejectStatus = () => reply(null, false, "The original MV engine did not respond.");
             return;
           } else if (request.command === "viewport") viewportAttached = request.viewport.visible && phase === "ready";
           else if (request.command === "play") playing = true;
@@ -147,8 +152,30 @@ async function run() {
     assert(await page.locator("#mv-native-open").isDisabled(), "A duplicate native stage must be selected explicitly");
     assert.equal(await page.locator('#mv-native-stage option[value="0"]').count(), 1);
     await page.locator("#mv-native-stage").selectOption("5");
+    await page.evaluate(() => { nativeControls.deferStartup = true; });
     await page.locator("#mv-native-open").click();
-    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-1");
+    await page.waitForFunction(() => MVStudio.getState().native?.phase === "opening" && nativeCalls.some((call) =>
+      call.command === "viewport" && call.session === "native-1" && call.viewport.visible));
+    await page.evaluate(() => { nativeControls.deferStatus = true; });
+    await page.waitForFunction(() => typeof nativeControls.rejectStatus === "function");
+    const beforeBackground = await page.evaluate(() => {
+      const index = nativeCalls.length;
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      return index;
+    });
+    await page.evaluate(() => {
+      nativeControls.deferStartup = false;
+      nativeControls.finishStartup();
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+      nativeControls.rejectStatus();
+    });
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-1" &&
+      MVStudio.getState().native?.phase === "ready");
+    await page.locator("#mv-native-status").getByText("Original engine ready").waitFor();
+    assert(await page.evaluate((index) => nativeCalls.slice(index).every((call) =>
+      call.command !== "close" && (call.command !== "viewport" || call.viewport.visible)), beforeBackground));
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
     assert.equal(await page.locator("#mv-scene canvas").count(), 0);
     await page.locator("#mv-play").click();
