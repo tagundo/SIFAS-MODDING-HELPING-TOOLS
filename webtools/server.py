@@ -358,12 +358,13 @@ class Handler(BaseHTTPRequestHandler):
             if action in {"game", "game-stream"}:
                 data = self._viewer_feature_request({"region", "platform", "liveId", "assetId"}, token=False,
                                                     optional_fields={"download", "costumes", "deck", "pack", "timelineOnly", "previewOf",
-                                                                     "pickerStageId"})
+                                                                     "pickerStageId", "originalBeforeMod"})
                 options = {"language": self._lang(), "region": data["region"], "platform": data["platform"],
                            "live_id": data["liveId"], "asset_id": data["assetId"], "download": data.get("download", False),
                            **({"timeline_only": data["timelineOnly"]} if "timelineOnly" in data else {}),
                            **({"preview_of": data["previewOf"]} if "previewOf" in data else {}),
                            **({"picker_stage_id": data["pickerStageId"]} if "pickerStageId" in data else {}),
+                           **({"original_before_mod": data["originalBeforeMod"]} if "originalBeforeMod" in data else {}),
                            **{field: data[field] for field in ("costumes", "deck", "pack") if field in data}}
                 native_pack_roots = getattr(self.server, "native_mv_pack_roots", None)
                 if native_pack_roots is not None and (options["region"], options["platform"]) == ("gl", "android"):

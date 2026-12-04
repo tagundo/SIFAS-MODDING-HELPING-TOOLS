@@ -50,7 +50,8 @@
     if (catalog?.region !== source.region || !Array.isArray(catalog?.songs)) return [];
     const song = catalog.songs.find((value) => value?.id === source.liveId);
     const androidDeck = source.platform === "android" && source.region === "gl"
-      ? { deckType: source.deck?.deckType === 1 ? 1 : 2 } : {};
+      ? { deckType: source.deck?.deckType === 1 ? 1 : 2,
+          ...(source.originalBeforeMod === true ? { stockCatalog: true } : {}) } : {};
     const seen = new Set();
     return (Array.isArray(song?.variants) ? song.variants : []).filter((stage) => {
       if (stage?.source !== "mv" || stage.id !== source.assetId || !int(stage.nativeDifficultyId, 1)
@@ -170,6 +171,7 @@
       region: ["gl", "jp"].includes(value.region) ? value.region : null,
       preferredRenderer: value.available && value.platform === "android" && value.preferredRenderer === "original" ? "original" : null,
       viewportComposited: value.available && value.platform === "android" && value.viewportComposited === true,
+      stockCatalogAvailable: value.available && value.platform === "android" && value.stockCatalogAvailable === true,
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
       qualityModes: Array.isArray(value.qualityModes) ? [...new Set(value.qualityModes.filter((mode) => qualityModes.has(mode)))] : [],
       qualityMode: live && qualityModes.has(value.qualityMode) ? value.qualityMode : null,
@@ -234,9 +236,10 @@
     const tr = (key) => labels[key]?.[options.language() === "ko" ? 0 : options.language() === "ja" ? 1 : -1] || key;
     const capable = (name) => status?.available && status.actions.includes(name);
     const matchingProfile = () => source && (!status?.platform || status.platform === source.platform)
-      && (!status?.region || status.region === source.region);
+      && (!status?.region || status.region === source.region) && (!source.originalBeforeMod || status?.stockCatalogAvailable);
     const ready = () => active && status?.available && status.phase === "ready" && status.session && opened
-      && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId;
+      && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId
+      && (opened.stockCatalog === true) === (source.originalBeforeMod === true);
     const can = (command) => Boolean(!closing && ready() && capable(command));
     const sameStage = () => ready() && opened === selected;
     const selectedQuality = () => project?.quality?.mode ?? null;

@@ -573,9 +573,21 @@ def _finish_game_import(project, native, progress, receipts, later):
     return result
 
 
+def _resolve_stock_mv(repo_root, progress, **selection):
+    from . import mv_studio_game
+    try:
+        from mv_studio_stock import prepare_stock_mv_snapshot
+    except ImportError as exc:
+        raise ValueError("The pre-mod MV is unavailable on this host.") from exc
+    with tempfile.TemporaryDirectory(prefix="stock-catalog-", dir=_root()) as folder:
+        catalog = Path(folder).resolve() / "gl"
+        prepare_stock_mv_snapshot(repo_root, asset_id=selection["asset_id"], destination=catalog, cancelled=progress.alive)
+        return mv_studio_game.resolve(repo_root, catalog_path=catalog, **selection)
+
+
 def load_game(repo_root, *, region, platform, live_id, asset_id, language, download=False, on_stage=None, costumes=None,
               deck=None, on_progress=None, later=None, pack=None, timeline_only=False, preview_of=None,
-              native_pack_roots=(), picker_stage_id=None):
+              native_pack_roots=(), picker_stage_id=None, original_before_mod=False):
     """Import the complete project, optionally publishing its renderable stage first.
 
     Performers follow the client's MV deck chain (mv_studio_suits); `deck` gives the
@@ -594,13 +606,16 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
     pack's timeline instead of the catalogued one; the project records it in source.pack.
     `timeline_only` leaves Web preview media unbuilt. `preview_of` requires the same
     original timeline as the open project before building its Web preview.
-    `native_pack_roots` are supplied by the embedded Android host."""
+    `native_pack_roots` are supplied by the embedded Android host.
+    `original_before_mod` reads a private snapshot of the stock MV's original catalog entries."""
     from . import (mv_studio_actor_cache, mv_studio_game, mv_studio_import_cache, mv_studio_progress, mv_studio_quality,
                    mv_studio_suits)
 
     if type(download) is not bool:
         raise ValueError("Choose whether to download missing game assets.")
-    original_profile = timeline_only or preview_of is not None
+    if type(original_before_mod) is not bool:
+        raise ValueError("Choose a valid MV source.")
+    original_profile = timeline_only or preview_of is not None or original_before_mod
     if (type(timeline_only) is not bool or original_profile and (region != "gl" or platform != "android" or pack is not None)
             or timeline_only and preview_of is not None):
         raise ValueError("Choose a Global Android game MV for an original timeline import.")
@@ -629,19 +644,22 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
         # Decoded textures are reused across MVs: a costume's are the same in every song.
         if not timeline_only:
             model_viewer.set_texture_store(mv_studio_import_cache.open_texture_cache(media))
-        selected = mv_studio_game.resolve(repo_root, region=region, platform=platform,
-                                          live_id=live_id, asset_id=asset_id, language=language, costumes=costumes,
-                                          deck=deck, **({"catalog_language": "en"} if original_profile else {}),
-                                          **({"picker_stage_id": picker_stage_id} if picker_stage_id is not None else {}))
+        selection = dict(region=region, platform=platform, live_id=live_id, asset_id=asset_id, language=language,
+                         costumes=costumes, deck=deck,
+                         **({"catalog_language": "en"} if original_profile else {}),
+                         **({"picker_stage_id": picker_stage_id} if picker_stage_id is not None else {}))
+        selected = (_resolve_stock_mv(repo_root, progress, **selection) if original_before_mod
+                    else mv_studio_game.resolve(repo_root, **selection))
         steps, members, total_bytes = _progress_plan(selected, timeline_only)
         progress.plan(steps, members, total_bytes)
         progress.state("resolve", "done")
         selected_stage = selected.get("pickerStageId")
         source = {"kind": "game", "region": selected["region"], "platform": selected["platform"],
                   "liveId": selected["liveId"], "assetId": selected["assetId"], "mvOnly": selected.get("mvOnly", False),
-                  **({"pickerStageId": selected_stage} if (timeline_only or picker_stage_id is not None)
+                  **({"pickerStageId": selected_stage} if (timeline_only or picker_stage_id is not None or original_before_mod)
                      and type(selected_stage) is int and 0 <= selected_stage < 1 << 31 else {}),
                   "registered": selected.get("registered", False),
+                  **({"originalBeforeMod": True} if original_before_mod else {}),
                   # Which registered song this is (its revision and base): the store reuses removed songs' IDs.
                   **({"registeredSong": selected["registeredSong"]} if selected.get("registeredSong") else {}),
                   # The timeline key this import read, and the MV Studio version it was when MV Studio had

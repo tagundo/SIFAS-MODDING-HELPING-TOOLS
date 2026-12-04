@@ -472,7 +472,7 @@ def _deck(root, deck, live_id):
 
 
 def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", costumes=None, deck=None, picker_stage_id=None,
-            catalog_language=None):
+            catalog_language=None, catalog_path=None):
     """Performers follow the client's MV deck chain (mv_studio_suits).
 
     `deck` optionally gives the player state: {"deckType": 1 (Original) | 2 (Customize, the
@@ -480,18 +480,26 @@ def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", co
     ({"original"/"custom": {"members", "suits"}, "ownedSuits", "members": {id: {"viewStatus"}}}).
     `costumes` optionally pins {position: suit id or {"suit", "viewStatus"}} over the chain.
     `picker_stage_id` selects an exact original MV menu row. `catalog_language` pins
-    the original player's asset catalog while keeping the requested display language."""
+    the original player's asset catalog while keeping the requested display language.
+    `catalog_path` selects the app's private GL Android stock catalog for this import."""
     costumes = _pinned_costumes(costumes)
     root, region, _, language = _selection(repo_root, region, platform, language)
     ids = _identity(live_id), _identity(asset_id)
     deck = _deck(root, deck, ids[0])
-    catalogs = _asset_catalogs(root, region, platform, language)
+    master_path = root / "assets/db" / region / "masterdata.db"
+    if catalog_path is None:
+        catalogs = _asset_catalogs(root, region, platform, language)
+    else:
+        if (region, platform) != ("gl", "android"):
+            raise ValueError("The pre-mod MV is only available for Global Android.")
+        master_path = Path(catalog_path) / "masterdata.db"
+        catalogs = [Path(catalog_path) / "asset_a_en.db"]
     if catalog_language is not None:
         catalogs = [path for path in catalogs if path.name.endswith("_" + catalog_language + ".db")]
     if not catalogs:
         raise ValueError("The selected region has no " + PLATFORMS[platform] + " asset catalog.")
     extractor = game._extractor()
-    with closing(game._readonly(root / "assets/db" / region / "masterdata.db")) as master:
+    with closing(game._readonly(master_path)) as master:
         master.execute("BEGIN")
         variants = _variant_rows(master, ids)
         if picker_stage_id is not None:

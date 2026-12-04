@@ -35,6 +35,7 @@
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
   let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer;
   let lastGamePayload = null;
+  let beforeModReturn = null;
   let inspectorResizer;
   // Runtime notes from the 3D preview of the open project (for example a
   // depth-of-field clip whose focus target the preview cannot find). They are
@@ -521,7 +522,8 @@
   function samePayload(payload) {
     const source = project && project.source || {};
     return !!payload && payload.region === source.region && payload.platform === source.platform &&
-      String(payload.liveId) === String(source.liveId) && String(payload.assetId) === String(source.assetId);
+      String(payload.liveId) === String(source.liveId) && String(payload.assetId) === String(source.assetId) &&
+      (payload.originalBeforeMod === true) === (source.originalBeforeMod === true);
   }
 
   function renderSoundtrack() {
@@ -2102,7 +2104,9 @@
     translateAria();
     inspectorResizer.sync();
     foldAssets();
-    byId("mv-project-title").textContent = project && project.name || t("3D MV");
+    const title = project?.name || t("3D MV");
+    byId("mv-project-title").textContent = project?.source?.originalBeforeMod ? format("{name} · Before modding", { name: title }) : title;
+    renderStockView();
     renderPreviewStatus();
     renderWarnings();
     byId("mv-save").disabled = !project || !!pending;
@@ -2164,11 +2168,12 @@
     }
     if (!project) { renderPreviewStatus(); updatePlayButton(); return; }
     if (project.webPreviewPending === true) {
-      const { region, platform, liveId, assetId, pickerStageId, deck, suits } = project.source;
+      const { region, platform, liveId, assetId, pickerStageId, deck, suits, originalBeforeMod } = project.source;
       const costumes = Object.fromEntries((suits || []).filter((suit) => suit.suitSource === "pinned")
         .map((suit) => [suit.position, { suit: suit.costumeId, viewStatus: suit.viewStatus }]));
       runGameImport({ region, platform, liveId, assetId, costumes,
         ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}),
+        ...(originalBeforeMod ? { originalBeforeMod: true } : {}),
         ...(deck ? { deck: { deckType: deck.deckType, ...(deck.userId ? { userId: deck.userId } : {}) } } : {}),
         download: samePayload(lastGamePayload) && lastGamePayload.download === true, previewOf: project.token }, false, project);
       return;
@@ -2261,6 +2266,7 @@
     if (pending) return false;
     const controller = new AbortController();
     pending = controller;
+    renderStockView();
     nativePlayback?.setLocked(true);
     byId("mv-save-result").hidden = true;
     byId("mv-import-game").disabled = byId("mv-open").disabled = byId("mv-save").disabled = byId("mv-export-timeline").disabled = true;
@@ -2270,6 +2276,7 @@
     catch (error) { showError(error); return false; }
     finally {
       pending = null;
+      renderStockView();
       byId("mv-import-game").disabled = byId("mv-open").disabled = false;
       byId("mv-save").disabled = !project;
       byId("mv-export-timeline").disabled = false;
@@ -2343,17 +2350,20 @@
       ? ["m4a", "mp3", "ogg", "wav", "flac"] : ["unity", "bundle", "asset", "bytes", "zip", "glb"]);
   }
 
+  async function writeProject(endpoint, signal) {
+    // Plugins finish pending work (camera bakes) or refuse with an error first.
+    for (const plugin of plugins) {
+      const hook = plugin[endpoint === "export-timeline" ? "beforeExport" : "beforeSave"];
+      if (typeof hook === "function") await hook.call(plugin, ctx);
+      if (signal.aborted) throw new DOMException("The MV request was cancelled.", "AbortError");
+    }
+    return request(endpoint, { project: copy(project) }, signal);
+  }
+
   function saveResult(endpoint, pendingLabel, doneLabel) {
     if (!project || pending) return;
     operation(pendingLabel, async (signal) => {
-      // Plugins finish pending work (camera bakes) or refuse with an Error first.
-      for (const plugin of plugins) {
-        const hook = plugin[endpoint === "export-timeline" ? "beforeExport" : "beforeSave"];
-        if (typeof hook === "function") await hook.call(plugin, ctx);
-        if (signal.aborted) throw new DOMException("The MV request was cancelled.", "AbortError");
-      }
-      const snapshot = copy(project);
-      const receipt = await request(endpoint, { project: snapshot }, signal);
+      const receipt = await writeProject(endpoint, signal);
       const href = resource(receipt.download);
       if (!href) throw new Error("The MV project could not be saved.");
       const result = byId("mv-save-result"), name = basename(receipt.path);
@@ -2367,6 +2377,57 @@
   }
 
   function save() { return saveResult("save", "Saving MV project…", "MV project saved."); }
+
+  function stockReturnPath(source) {
+    return source?.originalBeforeMod && beforeModReturn && beforeModReturn.liveId === source.liveId &&
+      beforeModReturn.assetId === source.assetId ? beforeModReturn.path : null;
+  }
+
+  function renderStockView() {
+    const button = byId("mv-stock-view"), source = project?.source;
+    if (!button) return;
+    const returning = stockReturnPath(source);
+    const available = nativePlayback?.status?.stockCatalogAvailable && source?.kind === "game" &&
+      source.region === "gl" && source.platform === "android" && source.timelineOverride &&
+      !source.registered && !source.originalBeforeMod;
+    button.hidden = !returning && !available;
+    button.disabled = !!pending;
+    button.textContent = t(returning ? "Return to saved edits" : "Open pre-mod MV");
+    button.title = t("Saves the current MV project before switching.");
+  }
+
+  async function switchStockView() {
+    const current = project;
+    if (!current || pending || byId("mv-stock-view").hidden) return;
+    const returnPath = stockReturnPath(current.source);
+    let savedPath, restored;
+    const saved = await operation("Saving MV project…", async (signal) => {
+      savedPath = (await writeProject("save", signal)).path;
+      if (!savedPath) throw new Error("The MV project could not be saved.");
+      if (returnPath) {
+        restored = checkedProject(await request("open", { path: returnPath }, signal));
+        await commit(restored);
+        report("");
+      }
+    });
+    if (!saved) return;
+    if (restored && restored === project) {
+      beforeModReturn = null;
+      renderStockView();
+      if (restored.webPreviewPending === true && !nativePlayback?.active) changeRenderer(false);
+      else nativePlayback?.openImported(restored);
+      return;
+    }
+    if (current !== project || returnPath) return;
+    const selection = gameRecipe(current);
+    if (!selection) return;
+    const { pack, ...recipe } = selection;
+    await runGameImport({ ...recipe, originalBeforeMod: true });
+    if (project?.source?.originalBeforeMod && project.source.liveId === recipe.liveId && project.source.assetId === recipe.assetId) {
+      beforeModReturn = { path: savedPath, liveId: recipe.liveId, assetId: recipe.assetId };
+      renderStockView();
+    }
+  }
 
   // "MV 3 · 특별 스테이지 · bg0018_02 · 3D 1012003": the slot in the client's MV stage list (or
   // live-only 3D), the stage name, its scene (same-named stages differ there) and the 3D asset id.
@@ -3086,7 +3147,7 @@
         syncPosition();
         emitTime(performance.now());
       },
-      onControls: () => { updatePlayButton(); nativeCamera?.sync(); }
+      onControls: () => { updatePlayButton(); nativeCamera?.sync(); renderStockView(); }
     });
     if (nativePlayback) nativeCamera = global.MVStudioFreeCamera?.createNative?.(nativePlayback, byId("mv-scene"));
     history = global.MVStudioEditHistory.create({ getProject: () => project, onChange: historyChanged, limit: 200, onBegin: gestureBegan,
@@ -3114,6 +3175,7 @@
     byId("mv-game-close").addEventListener("click", () => byId("mv-game-picker").close());
     byId("mv-open").addEventListener("click", open);
     byId("mv-save").addEventListener("click", save);
+    byId("mv-stock-view").addEventListener("click", switchStockView);
     byId("mv-export-timeline").addEventListener("click", () => {
       if (project && project.nativeTimeline) saveResult("export-timeline", "Exporting native timeline…", "Native timeline exported.");
     });
