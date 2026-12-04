@@ -129,9 +129,9 @@ async function run() {
     await page.route("**/api/mv-studio/game-stream?*", (route) => {
       const request = route.request().postDataJSON();
       imports.push(request);
-      const project = request.timelineOnly
-        ? { ...fullProject, webPreviewPending: true, stage: null, soundtrack: null }
-        : fullProject;
+      const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false } };
+      const project = { ...fullProject, source, ...(request.timelineOnly
+        ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
     });
     await page.route("**/api/unused-native-browser-*", (route) => {
@@ -178,10 +178,12 @@ async function run() {
     await page.locator("#mv-import-game").click();
     await page.waitForFunction(() => document.querySelector("#mv-game-platform")?.value === "android");
     await page.locator("#mv-game-song").selectOption("7");
+    await page.locator("#mv-game-deck").selectOption("1");
     await page.locator("#mv-game-load").click();
     await page.waitForFunction(() => MVStudio.getState().project?.source.assetId === 71);
     assert.equal(imports.length, 1);
     assert.equal(imports[0].timelineOnly, true);
+    assert.deepEqual(imports[0].deck, { deckType: 1 });
     assert.equal(await page.evaluate(() => MVStudio.getState().project.webPreviewPending), true);
     await page.locator("#mv-native-stage").waitFor({ state: "visible" });
     assert(await page.locator("#mv-native-open").isDisabled(), "A duplicate native stage must be selected explicitly");
@@ -330,7 +332,7 @@ async function run() {
     assert.equal(launches.length, 2);
     assert(launches.every((request) => !Object.hasOwn(request, "qualityMode")), "Legacy native receivers keep the existing envelope");
     assert.deepEqual(launches.map(({ target }) => target), Array.from({ length: 2 }, () =>
-      ({ region: "gl", liveId: 7, nativeDifficultyId: 70003, pickerStageId: 5, assetId: 71 })));
+      ({ region: "gl", liveId: 7, nativeDifficultyId: 70003, pickerStageId: 5, assetId: 71, deckType: 1 })));
     assert(calls.some(({ command, session, time }) => command === "seek" && session === "native-1" && time === 8.25));
     assert(calls.some(({ command, viewport }) => command === "viewport" && viewport.visible &&
       viewport.width > 0 && viewport.width <= viewport.viewportWidth));

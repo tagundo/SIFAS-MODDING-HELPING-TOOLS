@@ -22,7 +22,7 @@ class NativeMVCacheTests(unittest.TestCase):
                       for name in ("abc123", "def456")}
         self.raw = raw
         self.start = dict(live_id=1, asset_id=2, stage_id=3, destination=self.target)
-        self.enterContext(patch.object(cache, "_catalogue_packs", return_value=self.packs))
+        self.catalogue = self.enterContext(patch.object(cache, "_catalogue_packs", return_value=self.packs))
         self.enterContext(patch.object(cache.game, "_extractor", return_value=object()))
         self.enterContext(patch.object(cache.game, "_source", return_value=(None, None)))
 
@@ -35,6 +35,14 @@ class NativeMVCacheTests(unittest.TestCase):
             self.assertEqual(cache.prepare_native_mv_packs(self.root, **self.start),
                              {"packCount": 2, "cacheHits": 2, "installed": 0})
             self.assertEqual(remote.call_count, 2)
+
+    def test_uses_the_selected_costume_deck_for_the_pack_plan(self):
+        with patch.object(cache.game, "_remote_pack", return_value=self.raw):
+            cache.prepare_native_mv_packs(self.root, **self.start, deck_type=1)
+        self.catalogue.assert_called_once_with(
+            self.root, 1, 2, 3, self.root / "assets/db/gl/masterdata.db",
+            self.root / "assets/db/gl/asset_a_en.db", deck_type=1,
+        )
 
     def test_corrupt_or_cancelled_download_leaves_no_published_files(self):
         with patch.object(cache.game, "_remote_pack", side_effect=(self.raw, b"!UTFaudio")):
