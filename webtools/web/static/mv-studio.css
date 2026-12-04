@@ -149,7 +149,7 @@ body:has(#tab-mv.active) > .tools-console-layout > main { padding: 6px; }
   background: #151925;
   color: #f1f4ff;
 }
-/* The Android owner surface is behind the WebView. Leave only its stage
+/* The native owner surface is behind the WebView. Leave only its stage
    transparent so the WebView still paints controls and modal backdrops. */
 body.mv-composited-preview { background: transparent; isolation: isolate; }
 body.mv-composited-preview::before {

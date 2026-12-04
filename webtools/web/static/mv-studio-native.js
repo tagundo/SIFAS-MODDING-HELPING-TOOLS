@@ -170,7 +170,7 @@
       platform,
       region: ["gl", "jp"].includes(value.region) ? value.region : null,
       preferredRenderer: value.available && platform && value.preferredRenderer === "original" ? "original" : null,
-      viewportComposited: value.available && value.platform === "android" && value.viewportComposited === true,
+      viewportComposited: value.available && !!platform && value.viewportComposited === true,
       stockCatalogAvailable: value.available && value.platform === "android" && value.stockCatalogAvailable === true,
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
       qualityModes: Array.isArray(value.qualityModes) ? [...new Set(value.qualityModes.filter((mode) => qualityModes.has(mode)))] : [],
@@ -617,6 +617,7 @@
         const overlay = !composited && document.querySelector("dialog[open], #mv-panel-menu[open]");
         const shown = visible && active && !overlay;
         const viewport = nativeViewport(options.surface, shown, rect);
+        if (composited && status.platform === "ios") viewport.composited = true;
         compositeViewport(composited && viewport.visible && ready() ? rect : null);
         const session = status.session;
         const key = session + JSON.stringify(viewport);

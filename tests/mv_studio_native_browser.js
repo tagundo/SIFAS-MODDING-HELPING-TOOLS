@@ -12,7 +12,7 @@ async function testAppleRenderer(browser, url, fullProject, host) {
   const page = await browser.newPage({ viewport: { width: 800, height: 840 } });
   try {
     const imports = [];
-    const bridge = host === "legacy" || host === "preferred";
+    const bridge = ["legacy", "preferred", "composited"].includes(host);
     await page.addInitScript((host) => {
       if (host === "macos") {
         window.ElichikaDesktop = { platform: "macos", version: 1 };
@@ -34,14 +34,17 @@ async function testAppleRenderer(browser, url, fullProject, host) {
           const request = JSON.parse(raw);
           calls.push(request);
           if (request.command === "open") phase = "ready";
-          if (request.command === "viewport") viewportAttached = request.viewport.visible;
+          if (request.command === "viewport") {
+            viewportAttached = request.viewport.visible && (host !== "composited" || request.viewport.composited === true);
+          }
           if (request.command === "close") { viewportAttached = false; phase = "closed"; }
           if (request.command === "status" && phase === "closed") phase = "idle";
           const actions = ["status", ...(phase !== "closed" ? ["open"] : []),
             ...(phase === "ready" ? ["close", "seek", "pause", "viewport"] : [])];
           const result = { available: true, platform: "ios", region: "gl", phase, actions,
             session: phase === "ready" ? "ios-preview" : null, duration: 25, time: 0, viewportAttached,
-            ...(host === "preferred" ? { preferredRenderer: "original" } : {}) };
+            ...(host === "legacy" ? {} : { preferredRenderer: "original" }),
+            ...(host === "composited" ? { viewportComposited: true } : {}) };
           setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok: true, result }) }), 0);
         }
       };
@@ -65,7 +68,7 @@ async function testAppleRenderer(browser, url, fullProject, host) {
     if (bridge) await page.waitForFunction(() => MVStudio.getState().native?.available);
     const renderer = () => page.evaluate(() => MVStudio.getState().renderer);
     const toggle = page.locator("#mv-native-toggle");
-    assert.equal(await renderer(), host === "preferred" ? "native" : "web");
+    assert.equal(await renderer(), bridge && host !== "legacy" ? "native" : "web");
     assert.equal(await toggle.isVisible(), bridge);
     if (host === "legacy") await toggle.click();
     await page.locator("#mv-import-game").click();
@@ -86,19 +89,21 @@ async function testAppleRenderer(browser, url, fullProject, host) {
     const launch = await page.evaluate(() => appleNativeCalls.find(({ command }) => command === "open"));
     assert.deepEqual(launch.target, { region: "gl", liveId: 7, nativeDifficultyId: 70003, pickerStageId: 5, assetId: 71 });
     assert(!Object.hasOwn(launch, "qualityMode"));
-    assert.equal(await page.locator("body.mv-composited-preview").count(), 0);
+    const composited = host === "composited";
+    assert.equal(await page.locator("body.mv-composited-preview").count(), Number(composited));
     const panelMenu = page.locator("#mv-panel-menu > summary");
     await panelMenu.click();
-    await page.waitForFunction(() => MVStudio.getState().native?.viewportAttached === false);
+    await page.waitForFunction((composited) => MVStudio.getState().native?.viewportAttached === composited, composited);
     await panelMenu.click();
     await page.waitForFunction(() => MVStudio.getState().native?.viewportAttached);
     await page.locator("#mv-import-game").click();
-    await page.waitForFunction(() => MVStudio.getState().native?.viewportAttached === false);
+    await page.waitForFunction((composited) => MVStudio.getState().native?.viewportAttached === composited, composited);
     await page.locator("#mv-game-close").click();
     await page.waitForFunction(() => MVStudio.getState().native?.viewportAttached);
     await toggle.click();
     await page.waitForFunction(() => MVStudio.getState().renderer === "web");
-    if (host === "preferred") {
+    assert.equal(await page.locator("body.mv-composited-preview").count(), 0);
+    if (host === "preferred" || composited) {
       assert.equal(await page.evaluate(() => sessionStorage.getItem("elichika.mv.iosRenderer")), "web");
       assert.equal(await page.evaluate(() => sessionStorage.getItem("elichika.mv.androidRenderer")), null);
     }
@@ -758,8 +763,8 @@ async function run() {
     assert.equal(imports.at(-1).download, true, "Returning to the saved draft must restore its picker download choice");
     assert.deepEqual(writes, []);
     console.log("PASS: automatic original open, playhead follow, native free camera, and pre-mod draft recovery");
-    for (const host of ["macos", "web", "legacy", "preferred"]) await testAppleRenderer(browser, url, fullProject, host);
-    console.log("PASS: Apple bundles, capability-gated native playback, and legacy inline viewport handoff");
+    for (const host of ["macos", "web", "legacy", "preferred", "composited"]) await testAppleRenderer(browser, url, fullProject, host);
+    console.log("PASS: Apple bundles, capability-gated native playback, and supported inline viewport composition");
   } finally {
     if (browser) await browser.close();
     server.kill();
