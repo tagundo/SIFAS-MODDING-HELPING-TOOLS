@@ -18,8 +18,9 @@ function fixture(visible = true, options = {}) {
   const fetched = [], parsing = new Map();
   let world, renderer, onResize, serial = 0;
   THREE.WebGLRenderer = class {
-    constructor() {
+    constructor(config) {
       renderer = this;
+      this.config = config;
       this.domElement = { setAttribute() {}, remove() {}, width: 1280, height: 720 };
       this.shadowMap = { enabled: false }; this.capabilities = { isWebGL2: true };
       this.size = new THREE.Vector2();
@@ -93,8 +94,9 @@ function fixture(visible = true, options = {}) {
       observe() {}
       disconnect() {}
     },
-    SifasMaterial: { ...shader, apply(root) {
+    SifasMaterial: { ...shader, apply(root, _renderer, materialOptions) {
       const id = root.userData.id, info = models.get(id), mesh = info.mesh;
+      info.materialOptions = materialOptions;
       const outline = new THREE.SkinnedMesh(mesh.geometry, new THREE.ShaderMaterial({
         vertexShader: shader.outlineVertexShader, uniforms: { uOutlineEdited: { value: 0 } }
       }));
@@ -1124,6 +1126,15 @@ async function checkWarmScene() {
 
 (async () => {
   checkResizeDraws();
+  const android = fixture();
+  android.window.ElichikaNavigationNative = { postMessage() {} };
+  await android.app.load(project(1));
+  assert.equal(android.models.get(1).materialOptions.mouthCentroidDepth, false);
+  assert.equal(android.models.get(1).materialOptions.nativeMemberDepth, true);
+  assert.equal(android.models.get(1).materialOptions.rimlight, true);
+  assert.equal(android.renderer.config.antialias, true);
+  assert.equal(android.renderer.config.stencil, true);
+  android.app.dispose();
   await checkWarmScene();
   await checkNativeRenderHeight();
   await checkAdaptivePreview();
@@ -1145,6 +1156,7 @@ async function checkWarmScene() {
   await checkTwelvePerformers();
   const f = fixture(), first = project(1);
   await f.app.load(first);
+  assert.equal(f.models.get(1).materialOptions.mouthCentroidDepth, true);
   assert.deepEqual(f.frames.at(-1), ['model-1', 'outline-1']);
   const rendered = f.frames.length, sampled = f.samples.length;
   for (const time of [1, 2, 3]) f.app.seek(time, first, true);

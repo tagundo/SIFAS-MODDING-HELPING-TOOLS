@@ -1347,10 +1347,15 @@
                 ? new T.Vector3(-world[0], world[1], world[2]) : null;
             if (point) record.focusParts[part] = point;
           }
-          if (global.SifasMaterial) record.materials = global.SifasMaterial.apply(gltf.scene, renderer, {
-            parser: gltf.parser, enabled: true, rimlight: true, onChange: requestDraw, liveMember: true,
-            mouthCentroidDepth: renderer.capabilities.isWebGL2 === true, nativeMemberDepth: true, releaseParserAfterLoad: true
-          });
+          if (global.SifasMaterial) {
+            const androidWebView = typeof global.ElichikaNavigationNative?.postMessage === "function";
+            // The Android in-app preview uses raster depth for inner-mouth meshes.
+            record.materials = global.SifasMaterial.apply(gltf.scene, renderer, {
+              parser: gltf.parser, enabled: true, rimlight: true, onChange: requestDraw, liveMember: true,
+              mouthCentroidDepth: renderer.capabilities.isWebGL2 === true && !androidWebView,
+              nativeMemberDepth: true, releaseParserAfterLoad: true
+            });
+          }
           if (record.materials && record.materials.ready) await record.materials.ready;
           if (!active()) return null;
           const authoredMotion = entry.spec.motion && global.ViewerMotionTimeline;
