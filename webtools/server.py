@@ -357,9 +357,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if action in {"game", "game-stream"}:
                 data = self._viewer_feature_request({"region", "platform", "liveId", "assetId"}, token=False,
-                                                    optional_fields={"download", "costumes", "deck", "pack"})
+                                                    optional_fields={"download", "costumes", "deck", "pack", "timelineOnly", "previewOf"})
                 options = {"language": self._lang(), "region": data["region"], "platform": data["platform"],
                            "live_id": data["liveId"], "asset_id": data["assetId"], "download": data.get("download", False),
+                           **({"timeline_only": data["timelineOnly"]} if "timelineOnly" in data else {}),
+                           **({"preview_of": data["previewOf"]} if "previewOf" in data else {}),
                            **{field: data[field] for field in ("costumes", "deck", "pack") if field in data}}
                 if action == "game-stream":
                     # ?progress=1 adds plan/progress records. Older servers ignore the

@@ -2163,19 +2163,51 @@
       return;
     }
     if (!project) { renderPreviewStatus(); updatePlayButton(); return; }
-    const current = project, restored = ensureScene();
+    if (project.webPreviewPending === true) {
+      const { region, platform, liveId, assetId, deck, suits } = project.source;
+      const costumes = Object.fromEntries((suits || []).filter((suit) => suit.suitSource === "pinned")
+        .map((suit) => [suit.position, { suit: suit.costumeId, viewStatus: suit.viewStatus }]));
+      runGameImport({ region, platform, liveId, assetId, costumes,
+        ...(deck ? { deck: { deckType: deck.deckType, ...(deck.userId ? { userId: deck.userId } : {}) } } : {}),
+        download: samePayload(lastGamePayload) && lastGamePayload.download === true, previewOf: project.token }, false, project);
+      return;
+    }
+    try { await showWebPreview(project); } catch (error) { showError(error); }
+  }
+
+  async function showWebPreview(current, preferences) {
+    const restored = ensureScene();
     setWebSoundtrack(current);
     previewLoading = !!restored;
     renderPreviewStatus(); updatePlayButton();
     try {
-      await restored?.load(current);
+      await restored?.load(current, preferences);
       if (restored === scene && current === project) seek(time);
-    } catch (error) { showError(error); }
-    finally {
+    } finally {
       if (restored === scene && current === project) {
         previewLoading = false; renderPreviewStatus(); updatePlayButton();
       }
     }
+  }
+
+  function mergeWebPreview(current, prepared) {
+    const { version, name, source, token, nativeTimeline, webPreviewPending, editor, quality, tracks,
+      stage, soundtrack, assets, performers, duration, warnings, ...previewData } = prepared;
+    const stable = global.MVStudioEditHistory.stable;
+    if (!nativeTimeline || stable(source) !== stable(current.source)) {
+      throw new Error("The installed MV changed. Reopen it to prepare its Web preview.");
+    }
+    const generatedAssets = new Set(assets.map((asset) => asset.id));
+    const generatedPerformers = new Map(performers.map((actor) => [actor.id, actor]));
+    Object.assign(current, previewData, {
+      stage: current.stage?.glb ? current.stage : stage,
+      soundtrack: current.soundtrack || soundtrack,
+      assets: [...assets, ...current.assets.filter((asset) => !generatedAssets.has(asset.id))],
+      performers: current.performers.map((actor) => actor.glb ? actor : { ...generatedPerformers.get(actor.id), ...actor }),
+      duration: Math.max(current.duration, duration),
+      warnings: [...new Set([...current.warnings, ...warnings])]
+    });
+    delete current.webPreviewPending;
   }
 
   // carry: a costume re-import of the same MV keeps the timeline edits and history (§5.5).
@@ -2186,7 +2218,7 @@
     const before = project;
     cancelScrub();
     pause();
-    ensureScene();
+    if (!next.webPreviewPending) ensureScene();
     if (!nativePlayback?.active) setWebSoundtrack(next);
     const previous = selected;
     project = next;
@@ -2250,12 +2282,13 @@
 
   function open() {
     if (pending) return;
-    settings.pickFile((path) => {
+    settings.pickFile(async (path) => {
       if (!visible) return;
-      operation("Opening MV…", async (signal) => {
+      const opened = await operation("Opening MV…", async (signal) => {
         await commit(await request("open", { path }, signal));
         report("");
       });
+      if (opened && project?.webPreviewPending === true && !nativePlayback?.active) changeRenderer(false);
     }, t("Open mod or project"), ["zip", "unity", "bundle", "asset", "bytes", "json", "glb"]);
   }
 
@@ -2545,9 +2578,14 @@
     runGameImport(payload);
   }
 
-  function runGameImport(payload, carry = false) {
+  function runGameImport(payload, carry = false, previewProject = null) {
     if (pending) return;
-    lastGamePayload = payload;
+    if (!previewProject) {
+      lastGamePayload = payload;
+      const profile = nativePlayback?.active && nativePlayback.status;
+      if (profile?.preferredRenderer === "original" && profile.region === payload.region &&
+          profile.platform === payload.platform && !payload.pack) payload = { ...payload, timelineOnly: true };
+    }
     operation("Preparing MV from game…", async (signal) => {
       const load = { controller: pending, stageRequested: false, stageReady: false, finishing: false };
       gameImport = load;
@@ -2566,17 +2604,27 @@
       };
       try {
         requireCurrent();
-        let imported = await requestGameStream(payload, signal, (preview) => showGameStage(load, preview), progressed);
+        let imported = await requestGameStream(payload, signal, (preview) => {
+          if (!previewProject?.stage?.glb) showGameStage(load, preview);
+        }, progressed);
         requireCurrent();
         if (imported === null) imported = checkedProject(await request("game", payload, signal));
         requireCurrent();
         load.finishing = true;
         load.progress?.complete();
         renderImportProgress(load);
-        const complete = await commit(imported, false, null, load.stageRequested, carry, (update) => {
+        const onProgress = (update) => {
           load.progress?.page(update);
           renderImportProgress(load);
-        });
+        };
+        let complete = true;
+        if (previewProject) {
+          mergeWebPreview(previewProject, imported);
+          render();
+          await showWebPreview(previewProject, { reuseStage: load.stageRequested, onProgress });
+        } else {
+          complete = await commit(imported, false, null, load.stageRequested, carry, onProgress);
+        }
         committed = true;
         // The scene is ready: the bar shows 100% before the card goes.
         load.progress?.page({ phase: "ready" });

@@ -371,11 +371,12 @@ def import_asset(path, kind, *, motion_source=None):
     return result
 
 
-def _timeline(path, store=None, reused=None):
+def _timeline(path, store=None, reused=None, *, timeline_only=False):
     """(raw bytes, parsed timeline); ``store`` keeps restart-safe receipts of the parse."""
     from . import mv_studio_import_cache, mv_studio_timeline
     raw = path.read_bytes()
-    receipt = store.key("timeline", mv_studio_import_cache.digest(raw), path.name) if store is not None else None
+    cache_fields = (path.name, "tracks") if timeline_only else (path.name,)
+    receipt = store.key("timeline", mv_studio_import_cache.digest(raw), *cache_fields) if store is not None else None
     parsed = store.get(receipt) if receipt is not None else None
     hit = parsed is not None and bool(parsed.get("tracks"))
     if reused is not None:
@@ -383,18 +384,19 @@ def _timeline(path, store=None, reused=None):
     if hit:
         return raw, parsed
     watch = transient_failures.Watch()
-    parsed = mv_studio_timeline.parse_timeline(raw, path.name, preview_split=True, preview_stage_motion=True,
-                                               preview_member_shafts=True, preview_stage_title=True,
-                                               preview_stage_particles=True, preview_stage_ribbons=True,
-                                               preview_stage_spotlight=True, preview_stage_butterfly=True,
-                                               preview_stage_rain=True, preview_stage_leaves=True, preview_stage_momiji=True,
-                                               preview_stage_confetti=True, preview_stage_glow=True, preview_stage_lens=True,
-                                               preview_stage_speed_back=True,
-                                               preview_stage_display_lights=True, preview_stage_falling_effects=True,
-                                               preview_stage_break=True, preview_stage_finale_floor=True,
-                                               preview_stage_sparks_a=True, preview_stage_sparks_b=True,
-                                               preview_stage_sparks_roop=True, preview_particle_systems=True,
-                                               preview_control_prefabs=True)
+    if timeline_only:
+        parsed = mv_studio_timeline.parse_timeline(raw, path.name, preview_member_shafts=True)
+    else:
+        parsed = mv_studio_timeline.parse_timeline(
+            raw, path.name, preview_split=True, preview_stage_motion=True,
+            preview_member_shafts=True, preview_stage_title=True, preview_stage_particles=True, preview_stage_ribbons=True,
+            preview_stage_spotlight=True, preview_stage_butterfly=True, preview_stage_rain=True, preview_stage_leaves=True,
+            preview_stage_momiji=True, preview_stage_confetti=True, preview_stage_glow=True, preview_stage_lens=True,
+            preview_stage_speed_back=True, preview_stage_display_lights=True, preview_stage_falling_effects=True,
+            preview_stage_break=True, preview_stage_finale_floor=True, preview_stage_sparks_a=True,
+            preview_stage_sparks_b=True, preview_stage_sparks_roop=True, preview_particle_systems=True,
+            preview_control_prefabs=True,
+        )
     if not parsed.get("tracks"):
         raise ValueError("This file does not contain an original live timeline.")
     # A texture or template given up for want of time, memory or a working decoder
@@ -530,15 +532,17 @@ def _descriptor_bytes(*descriptors):
                if isinstance(item, dict) and type(item.get("size")) is int and item.get("available") is not False)
 
 
-def _progress_plan(selected):
+def _progress_plan(selected, timeline_only=False):
     """The steps of this import, in order, for the progress plan."""
     stage = selected.get("stage") or {}
     audio = selected.get("audio") or {}
     performers = selected.get("performers", [])[:_MEMBER_MAX]
     steps = [{"id": "resolve"},
-             {"id": "timeline", "bytes": _descriptor_bytes(selected.get("timeline"), *selected.get("choreography", []))},
-             {"id": "stage", "bytes": _descriptor_bytes(selected.get("stageModel") or stage.get("model"))},
-             {"id": "effect", "bytes": _descriptor_bytes(selected.get("stageEffect") or stage.get("effect"))}]
+             {"id": "timeline", "bytes": _descriptor_bytes(selected.get("timeline"), *selected.get("choreography", []))}]
+    if timeline_only:
+        return [*steps, {"id": "finish"}], 0, steps[1]["bytes"]
+    steps.extend([{"id": "stage", "bytes": _descriptor_bytes(selected.get("stageModel") or stage.get("model"))},
+                  {"id": "effect", "bytes": _descriptor_bytes(selected.get("stageEffect") or stage.get("effect"))}])
     if stage.get("props"):
         steps.append({"id": "props", "bytes": _descriptor_bytes(stage["props"])})
     for index, entry in enumerate(performers, 1):
@@ -550,8 +554,27 @@ def _progress_plan(selected):
     return steps, len(performers), sum(step.get("bytes", 0) for step in steps)
 
 
+def _game_performer(entry, label):
+    number = entry["position"]
+    return {"id": f"member-{number}", "position": number, "label": label,
+            "memberId": entry.get("memberId"), "costumeId": entry.get("costumeId"),
+            **{field: entry[field] for field in ("viewStatus", "suitSource", "costumes", "attachKey", "themeColor")
+               if field in entry and (field != "attachKey" or entry[field])}}
+
+
+def _finish_game_import(project, native, progress, receipts, later):
+    with progress.step("finish"):
+        result = _register(project, native)
+    if receipts is not None:
+        if later is None:
+            receipts.flush()
+        else:
+            later.append(receipts.flush)
+    return result
+
+
 def load_game(repo_root, *, region, platform, live_id, asset_id, language, download=False, on_stage=None, costumes=None,
-              deck=None, on_progress=None, later=None, pack=None):
+              deck=None, on_progress=None, later=None, pack=None, timeline_only=False, preview_of=None):
     """Import the complete project, optionally publishing its renderable stage first.
 
     Performers follow the client's MV deck chain (mv_studio_suits); `deck` gives the
@@ -567,12 +590,21 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
     writes none of them.
 
     `pack` (a token from mv_studio_pack.open_pack) loads the MV with an opened MV timeline
-    pack's timeline instead of the catalogued one; the project records it in source.pack."""
+    pack's timeline instead of the catalogued one; the project records it in source.pack.
+    `timeline_only` leaves Web preview media unbuilt. `preview_of` requires the same
+    original timeline as the open project before building its Web preview."""
     from . import (mv_studio_actor_cache, mv_studio_game, mv_studio_import_cache, mv_studio_progress, mv_studio_quality,
                    mv_studio_suits)
 
     if type(download) is not bool:
         raise ValueError("Choose whether to download missing game assets.")
+    original_profile = timeline_only or preview_of is not None
+    if (type(timeline_only) is not bool or original_profile and (region != "gl" or platform != "android" or pack is not None)
+            or timeline_only and preview_of is not None):
+        raise ValueError("Choose a Global Android game MV for an original timeline import.")
+    expected_timeline = _native({"token": preview_of}) if preview_of is not None else None
+    if preview_of is not None and expected_timeline is None:
+        raise ValueError("The installed MV changed. Reopen it to prepare its Web preview.")
     if on_stage is not None and not callable(on_stage):
         raise TypeError("The stage preview callback must be callable.")
     if on_progress is not None and not callable(on_progress):
@@ -593,11 +625,12 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
     previous_textures = model_viewer.set_texture_store(None)
     try:
         # Decoded textures are reused across MVs: a costume's are the same in every song.
-        model_viewer.set_texture_store(mv_studio_import_cache.open_texture_cache(media))
+        if not timeline_only:
+            model_viewer.set_texture_store(mv_studio_import_cache.open_texture_cache(media))
         selected = mv_studio_game.resolve(repo_root, region=region, platform=platform,
                                           live_id=live_id, asset_id=asset_id, language=language, costumes=costumes,
-                                          deck=deck)
-        steps, members, total_bytes = _progress_plan(selected)
+                                          deck=deck, **({"catalog_language": "en"} if original_profile else {}))
+        steps, members, total_bytes = _progress_plan(selected, timeline_only)
         progress.plan(steps, members, total_bytes)
         progress.state("resolve", "done")
         source = {"kind": "game", "region": selected["region"], "platform": selected["platform"],
@@ -671,9 +704,15 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                 timeline_row, timeline = load(selected.get("timeline"), "timeline", "Live timeline")
             if timeline is None:
                 raise ValueError("The original MV timeline pack is missing. Download its missing assets or choose a local mod file.")
+            if expected_timeline is not None:
+                if timeline.read_bytes() != expected_timeline:
+                    raise ValueError("The installed MV changed. Reopen it to prepare its Web preview.")
+                expected_timeline = None
             timeline_reused = []
-            native, parsed = (_timeline(timeline) if receipts is None else
-                              _timeline(timeline, store=receipts, reused=timeline_reused))
+            timeline_options = {"store": receipts, "reused": timeline_reused} if receipts is not None else {}
+            if timeline_only:
+                timeline_options["timeline_only"] = True
+            native, parsed = _timeline(timeline, **timeline_options)
             project.update({field: parsed[field] for field in
                             ("duration", "tracks", "splitScreen", "stageMotion", "stageTitle", "stageParticles",
                              "stageRibbons", "stageSpotlight", "stageButterfly", "stageRain", "stageLeaves", "stageMomiji",
@@ -689,6 +728,11 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                                                         cache=receipts, reused=timeline_reused)
             performers = _cast_in_timeline_order(original_cast, project["tracks"], clip_names)
             progress.state("timeline", "cached" if timeline_reused and all(timeline_reused) else "done")
+            if timeline_only:
+                project.update(webPreviewPending=True, assets=list(rows.values()), performers=[
+                    _game_performer(entry, entry.get("memberName") or f"Member {entry['position']}") for entry in performers
+                ])
+                return _finish_game_import(project, native, progress, receipts, later)
             stage = selected.get("stage") or {}
             stage_row, stage_file = load(selected.get("stageModel") or stage.get("model"), "stage", stage.get("name") or "Stage model")
             effect_row, effect_file = load(selected.get("stageEffect") or stage.get("effect"), "effect", "Stage effects")
@@ -806,13 +850,8 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                 # Position is a workbench starting pose until native rig
                 # translations replace it. Never treat it as a stage bind.
                 attach = entry.get("attachKey") or ""
-                result = {"id": f"member-{number}", "position": number, "label": label,
-                          "memberId": entry.get("memberId"), "costumeId": entry.get("costumeId"),
-                          **{field: entry[field] for field in ("viewStatus", "suitSource", "costumes")
-                             if field in entry}, **({"attachKey": attach} if attach else {}),
-                          "transform": {"position": [0 if entry.get("isCenter") else ((-1 if number % 2 == 0 else 1) * ((number + 1) // 2)), 0, 0]}}
-                if "themeColor" in entry:
-                    result["themeColor"] = entry["themeColor"]
+                result = _game_performer(entry, label)
+                result["transform"] = {"position": [0 if entry.get("isCenter") else ((-1 if number % 2 == 0 else 1) * ((number + 1) // 2)), 0, 0]}
                 if model is not None:
                     facial_files, companions = [], []
                     for descriptor in entry.get("companions", []):
@@ -926,14 +965,7 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
             project["assets"] = list(rows.values())
             # After the assets: only an attached performer prop plays its tracks.
             mv_studio_import_coverage.apply(project, prop_gap, shadow_gap, display_gaps)
-        with progress.step("finish"):
-            result = _register(project, native)
-        if receipts is not None:
-            if later is None:
-                receipts.flush()
-            else:
-                later.append(receipts.flush)
-        return result
+        return _finish_game_import(project, native, progress, receipts, later)
     finally:
         model_viewer.set_texture_store(previous_textures)
         mv_studio_progress.restore(previous_progress)
@@ -1273,6 +1305,10 @@ def _open_saved(archive, entries):
     if timeline is not None and not 0 < timeline.file_size <= MEDIA_BYTES:
         raise ValueError("The saved project contains an invalid original timeline.")
     source = archive.read(timeline) if timeline is not None else None
+    if project.get("webPreviewPending") is True:
+        if source is None:
+            raise ValueError("The saved project contains an invalid original timeline.")
+        return _register(project, source)
     restore_split = "splitScreen" not in project and any(
         track.get("nativeClass") == "LiveSplitScreenTrack" for track in project["tracks"])
     title = project.get("stageTitle")

@@ -55,7 +55,7 @@ class StagePreviewTests(unittest.TestCase):
         patch.object(mv_studio_quality, "read_quality", side_effect=lambda *a, **kw: deepcopy(self.quality)).start()
         patch.object(mv_studio_actor_cache, "open_cache", return_value=None).start()
         patch.object(mv_studio, "_root", return_value=self.root).start()
-        patch.object(mv_studio, "_timeline", side_effect=lambda path: (path.read_bytes(), {
+        patch.object(mv_studio, "_timeline", side_effect=lambda path, **_: (path.read_bytes(), {
             "duration": 12.0, "tracks": deepcopy(self.tracks),
         })).start()
         patch.object(mv_studio, "_preview", side_effect=self.preview).start()
@@ -189,6 +189,33 @@ class StagePreviewTests(unittest.TestCase):
             self.import_game(on_stage=callback)
         callback.assert_not_called()
         self.assertNotIn(("preview", "stage"), self.history)
+
+    def test_original_import_keeps_the_timeline_and_defers_web_media(self):
+        callback = Mock()
+        project = self.import_game(timeline_only=True, download=True, on_stage=callback)
+        self.assertTrue(project["webPreviewPending"])
+        self.assertEqual(project["tracks"], self.tracks)
+        self.assertEqual(project["quality"], self.quality)
+        self.assertEqual(project["performers"][0]["memberId"], 210)
+        self.assertNotIn("glb", project["performers"][0])
+        self.assertIsNone(project["stage"])
+        self.assertIsNone(project["soundtrack"])
+        self.assertEqual(self.history, [("load", "timeline")])
+        callback.assert_not_called()
+        mv_studio._timeline.assert_called_once()
+        self.assertTrue(mv_studio._timeline.call_args.kwargs["timeline_only"])
+
+    def test_web_preview_requires_the_original_timeline_before_conversion(self):
+        with patch.object(mv_studio, "_native", return_value=b"updated timeline"):
+            with self.assertRaisesRegex(ValueError, "installed MV changed"):
+                self.import_game(preview_of="a" * 32)
+        self.assertEqual(self.history, [("load", "timeline")])
+        with patch.object(mv_studio, "_native", return_value=b"timeline"):
+            project = self.import_game(preview_of="a" * 32)
+        self.assertNotIn("webPreviewPending", project)
+        self.assertTrue(project["stage"]["glb"])
+        self.assertTrue(project["performers"][0]["glb"])
+        self.assertTrue(project["soundtrack"]["url"])
 
     def test_callback_failure_releases_import_and_does_not_continue_cast(self):
         callback = Mock(side_effect=BrokenPipeError("preview client disconnected"))

@@ -471,19 +471,23 @@ def _deck(root, deck, live_id):
     return deck
 
 
-def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", costumes=None, deck=None, picker_stage_id=None):
+def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", costumes=None, deck=None, picker_stage_id=None,
+            catalog_language=None):
     """Performers follow the client's MV deck chain (mv_studio_suits).
 
     `deck` optionally gives the player state: {"deckType": 1 (Original) | 2 (Customize, the
     client's first tab), "userId": local Elichika player} or the same state read elsewhere
     ({"original"/"custom": {"members", "suits"}, "ownedSuits", "members": {id: {"viewStatus"}}}).
     `costumes` optionally pins {position: suit id or {"suit", "viewStatus"}} over the chain.
-    `picker_stage_id` selects an exact original MV menu row."""
+    `picker_stage_id` selects an exact original MV menu row. `catalog_language` pins
+    the original player's asset catalog while keeping the requested display language."""
     costumes = _pinned_costumes(costumes)
     root, region, _, language = _selection(repo_root, region, platform, language)
     ids = _identity(live_id), _identity(asset_id)
     deck = _deck(root, deck, ids[0])
     catalogs = _asset_catalogs(root, region, platform, language)
+    if catalog_language is not None:
+        catalogs = [path for path in catalogs if path.name.endswith("_" + catalog_language + ".db")]
     if not catalogs:
         raise ValueError("The selected region has no " + PLATFORMS[platform] + " asset catalog.")
     extractor = game._extractor()

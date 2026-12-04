@@ -3170,6 +3170,12 @@ _MV_STUDIO_TRANSLATIONS = {
     "Cancel import": ("불러오기 취소", "読み込みをキャンセル"),
     "Cancelling…": ("취소하는 중…", "キャンセル中…"),
     "MV import cancelled.": ("MV 불러오기를 취소했습니다.", "MVの読み込みをキャンセルしました。"),
+    "Choose a Global Android game MV for an original timeline import.": (
+        "원본 타임라인을 불러오려면 글로벌 안드로이드 게임 MV를 선택하세요.",
+        "元のタイムラインを読み込むには、グローバル版AndroidのゲームMVを選択してください。"),
+    "The installed MV changed. Reopen it to prepare its Web preview.": (
+        "설치된 MV가 변경되었습니다. 웹 미리보기를 준비하려면 MV를 다시 여세요.",
+        "インストール済みのMVが変更されました。Webプレビューを準備するにはMVを開き直してください。"),
     # Game import errors (mv_studio.load_game and mv_studio_game) a person can meet.
     "An MV is already being prepared. Try again when it finishes.": (
         "다른 MV를 준비하는 중입니다. 끝난 뒤 다시 시도하세요.", "別のMVを準備中です。終わってからもう一度お試しください。"),

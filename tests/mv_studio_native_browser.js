@@ -11,7 +11,6 @@ const { chromium } = require("playwright");
 async function run() {
   const library = fs.mkdtempSync(path.join(os.tmpdir(), "mv-native-editor-"));
   fs.mkdirSync(path.join(library, "modded"));
-  fs.writeFileSync(path.join(library, "modded/original.json"), "{}");
   const socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
   const port = socket.address().port, url = `http://127.0.0.1:${port}`;
@@ -30,7 +29,7 @@ async function run() {
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
       headless: true, args: ["--no-sandbox"] });
     const page = await browser.newPage({ viewport: { width: 800, height: 840 } });
-    const errors = [], browserPreview = [], writes = [];
+    const errors = [], browserPreview = [], writes = [], imports = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(() => {
       const calls = window.nativeCalls = [];
@@ -109,12 +108,12 @@ async function run() {
       assert.equal(query.get("platform"), "android");
       await route.fulfill({ json: { region: "gl", platform: "android",
         regions: [{ id: "gl", label: "Global" }], platforms: [{ id: "android", label: "Android" }],
-        songs: [{ id: 7, variants: [0, 5].map((pickerStageId) => ({
+        songs: [{ id: 7, title: "Test MV", variants: [0, 5].map((pickerStageId) => ({
         id: 71, label: "Same stage", source: "mv", pickerStageId, nativeDifficultyId: 70003
       })) }] } });
     });
-    await page.route("**/api/mv-studio/open?*", (route) => route.fulfill({ json: { project: {
-      version: 1, duration: 25, name: "Original engine test", nativeTimeline: true,
+    const fullProject = {
+      version: 1, duration: 25, name: "Original engine test", nativeTimeline: true, token: "a".repeat(32), warnings: [],
       source: { kind: "game", region: "gl", liveId: 7, assetId: 71, platform: "android" },
       quality: { mode: 30, values: { stage_control: true }, options: [{ key: "stage_control", label: "Stage controls", type: "boolean" }],
         modes: [[10, "Max 3D"], [20, "High 3D"], [30, "Normal 3D"], [40, "Performance 3D"], [50, "2D"]]
@@ -126,7 +125,15 @@ async function run() {
       { id: "floor", kind: "effects", label: "StageEffect/Expert/Control/Floor", nativeClass: "CustomControlTrack",
         events: [{ id: "floor:0", label: "Floor effect", start: 8, duration: 2,
           values: { asset: "local-effect", playableClass: "CustomControlClip" } }] }]
-    } } }));
+    };
+    await page.route("**/api/mv-studio/game-stream?*", (route) => {
+      const request = route.request().postDataJSON();
+      imports.push(request);
+      const project = request.timelineOnly
+        ? { ...fullProject, webPreviewPending: true, stage: null, soundtrack: null }
+        : fullProject;
+      return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
+    });
     await page.route("**/api/unused-native-browser-*", (route) => {
       browserPreview.push(route.request().url()); return route.abort();
     });
@@ -170,10 +177,12 @@ async function run() {
     assert.deepEqual(wire[1], { remaining: true, edits: wire[0].edits.filter(({ kind }) => kind !== 5) });
     await page.locator("#mv-import-game").click();
     await page.waitForFunction(() => document.querySelector("#mv-game-platform")?.value === "android");
-    await page.keyboard.press("Escape");
-    await page.locator("#mv-open").click();
-    await page.locator("#picker-entries li").filter({ hasText: "original.json" }).click();
+    await page.locator("#mv-game-song").selectOption("7");
+    await page.locator("#mv-game-load").click();
     await page.waitForFunction(() => MVStudio.getState().project?.source.assetId === 71);
+    assert.equal(imports.length, 1);
+    assert.equal(imports[0].timelineOnly, true);
+    assert.equal(await page.evaluate(() => MVStudio.getState().project.webPreviewPending), true);
     await page.locator("#mv-native-stage").waitFor({ state: "visible" });
     assert(await page.locator("#mv-native-open").isDisabled(), "A duplicate native stage must be selected explicitly");
     assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
@@ -384,8 +393,17 @@ async function run() {
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
     await page.evaluate(() => nativeControls.finishClose("closed"));
     await page.waitForFunction(() => MVStudio.getState().renderer === "web");
+    await page.waitForFunction(() => MVStudio.getState().project?.stage?.glb);
+    assert.equal(imports.length, 2);
+    assert.equal(imports[1].previewOf, fullProject.token);
+    assert.equal(imports[1].timelineOnly, undefined);
     const restored = await page.evaluate(() => MVStudio.getState());
-    assert.deepEqual(restored.project, edited.project);
+    assert.deepEqual(restored.project.tracks, edited.project.tracks);
+    assert.deepEqual(restored.project.editor, edited.project.editor);
+    assert.deepEqual(restored.project.quality, edited.project.quality);
+    assert.equal(restored.project.stage.glb, fullProject.stage.glb);
+    assert.equal(restored.project.soundtrack.url, fullProject.soundtrack.url);
+    assert.equal(restored.project.webPreviewPending, undefined);
     assert.deepEqual(restored.history, edited.history);
     assert.deepEqual({ errors, writes }, { errors: [], writes: [] });
     await page.locator('.tab[data-tab="viewer"]').click();
