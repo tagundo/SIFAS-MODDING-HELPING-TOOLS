@@ -14,6 +14,8 @@ Positions and rotations describe the camera in Unity world coordinates. With
 the identity rotation, the camera looks towards +Z and its up axis is +Y.
 The returned frames retain the selected shot's native sample times. Fields of
 view and positions interpolate linearly, and rotations use the shortest arc.
+The native rig looks along its local -Z, so its stored rotation includes a
+half turn around local +Y.
 """
 
 import json
@@ -61,6 +63,12 @@ def _dot(left, right):
     return sum(a * b for a, b in zip(left, right))
 
 
+def _reverse_facing(rotation):
+    """Right-multiply an XYZW rotation by a half turn around its local +Y."""
+    x, y, z, w = rotation
+    return [-z, w, x, -y]
+
+
 def _read_frames(raw):
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_FILE_BYTES:
         raise ValueError("Choose a camera track JSON file up to 16 MiB.")
@@ -86,7 +94,7 @@ def _read_frames(raw):
         rotation = _vector(source["rotation"], 4, 1_000_000, "rotation")
         if math.hypot(*rotation) < 1e-10:
             raise ValueError("The camera rotation quaternion must be nonzero.")
-        rotation = _camera_rotation(rotation)
+        rotation = _camera_rotation(_reverse_facing(rotation))
         if frames and _dot(frames[-1]["rotation"], rotation) < 0:
             rotation = [-axis for axis in rotation]
         fov = _number(source["fov"], 0.01, 179.99, "field of view")

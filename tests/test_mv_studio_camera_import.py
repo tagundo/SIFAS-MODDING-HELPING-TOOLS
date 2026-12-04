@@ -48,8 +48,8 @@ class CameraTrackImportTests(unittest.TestCase):
         self.assertAlmostEqual(middle["position"][0], 2, places=4)
         self.assertAlmostEqual(middle["position"][1], 3, places=4)
         self.assertAlmostEqual(middle["position"][2], 0, places=4)
-        self.assertAlmostEqual(middle["rotation"][1], 0.5, places=4)
-        self.assertAlmostEqual(middle["rotation"][3], math.sqrt(3) / 2, places=4)
+        self.assertAlmostEqual(middle["rotation"][1], math.sqrt(3) / 2, places=4)
+        self.assertAlmostEqual(middle["rotation"][3], -0.5, places=4)
         self.assertAlmostEqual(middle["fov"], 46, places=4)
 
         revised = deepcopy(shot)
@@ -73,10 +73,32 @@ class CameraTrackImportTests(unittest.TestCase):
         result = importer.replace_shot_keyframes(encode(track), shot, fit_to_shot=True)
         self.assertEqual([point["time"] for point in result], [0, 0.25, 0.5, 0.75, 1])
         self.assertEqual(result[1]["position"], [10, 10, -10])
-        self.assertEqual(result[1]["rotation"], [0, 0, 0, 1])
+        self.assertEqual(result[1]["rotation"], [0, 1, 0, 0])
         self.assertEqual(result[1]["fov"], 60)
         self.assertAlmostEqual(result[2]["fov"], 60 + (52 - 60) / 3)
         self.assertEqual(result[-1]["fov"], 52)
+
+    def test_native_rig_faces_where_the_authored_camera_looks(self):
+        tree = quaternion_camera(5, rate=4.0)
+        shot = synthetic_shot(tree, 5)
+        track = source(1)
+        pitch = math.radians(30)
+        track["frames"][1]["rotation"] = [math.sin(pitch / 2), 0, 0, math.cos(pitch / 2)]
+        frames = importer.replace_shot_keyframes(encode(track), shot)
+        revised = deepcopy(shot)
+        revised["values"]["keyframes"] = frames
+        studio._write_camera(tree, {}, shot, revised)
+        stored_frames = points(saved(tree), shot["duration"])
+
+        def native_forward(rotation):
+            x, y, z, w = rotation
+            return [-2 * (x * z + y * w), -2 * (y * z - x * w), 2 * (x * x + y * y) - 1]
+
+        self.assertEqual(native_forward(stored_frames[0]["rotation"]), [0, 0, 1])
+        pitched = native_forward(stored_frames[-1]["rotation"])
+        self.assertAlmostEqual(pitched[0], 0)
+        self.assertAlmostEqual(pitched[1], -math.sin(pitch))
+        self.assertAlmostEqual(pitched[2], math.cos(pitch))
 
     def test_rejects_ambiguous_coordinates_and_invalid_samples(self):
         shot = synthetic_shot(quaternion_camera(5, rate=4.0), 5)
