@@ -3018,6 +3018,13 @@ for _source, (_korean, _japanese) in _MV_EDITOR_D_TRANSLATIONS.items():
 _MV_STUDIO_TRANSLATIONS = {
     "Panel settings": ("패널 설정", "パネル設定"),
     "Load MV from game": ("게임에서 MV 불러오기", "ゲームからMVを読み込む"),
+    "Reimport current MV": ("현재 MV 다시 불러오기", "現在のMVを再読み込み"),
+    "MV reimported.": ("MV를 다시 불러왔습니다.", "MVを再読み込みしました。"),
+    "Some MV edits could not be carried over.": (
+        "일부 MV 편집 내용을 옮기지 못했습니다.", "一部のMV編集を引き継げませんでした。"),
+    "The selected MV source changed. Load it from the game picker to open it.": (
+        "선택한 MV 소스가 변경되었습니다. 게임 목록에서 다시 선택해 주세요.",
+        "選択したMVのソースが変わりました。ゲームの一覧から選び直してください。"),
     "Open mod or project": ("모드 또는 프로젝트 열기", "Modまたはプロジェクトを開く"),
     "Save MV project": ("MV 프로젝트 저장", "MVプロジェクトを保存"),
     "Export native timeline": ("게임용 타임라인 내보내기", "ゲーム用タイムラインを書き出す"),

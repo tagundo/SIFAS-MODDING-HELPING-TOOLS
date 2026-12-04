@@ -215,6 +215,7 @@ class StagePreviewTests(unittest.TestCase):
             legacy = self.import_game(preview_of="a" * 32)
         self.assertEqual(preview["source"], original["source"])
         self.assertNotIn("pickerStageId", legacy["source"])
+        self.assertEqual(self.import_game()["source"]["pickerStageId"], 0)
 
     def test_web_preview_requires_the_original_timeline_before_conversion(self):
         with patch.object(mv_studio, "_native", return_value=b"updated timeline"):

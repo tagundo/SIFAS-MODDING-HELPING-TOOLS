@@ -656,7 +656,8 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
         selected_stage = selected.get("pickerStageId")
         source = {"kind": "game", "region": selected["region"], "platform": selected["platform"],
                   "liveId": selected["liveId"], "assetId": selected["assetId"], "mvOnly": selected.get("mvOnly", False),
-                  **({"pickerStageId": selected_stage} if (timeline_only or picker_stage_id is not None or original_before_mod)
+                  # Legacy Web hydration must match the source of a draft saved without a picker stage.
+                  **({"pickerStageId": selected_stage} if (preview_of is None or picker_stage_id is not None)
                      and type(selected_stage) is int and 0 <= selected_stage < 1 << 31 else {}),
                   "registered": selected.get("registered", False),
                   **({"originalBeforeMod": True} if original_before_mod else {}),

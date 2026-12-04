@@ -136,12 +136,13 @@ async function run() {
         events: [{ id: "floor:0", label: "Floor effect", start: 8, duration: 2,
           values: { asset: "local-effect", playableClass: "CustomControlClip" } }] }]
     };
+    let replacement = null;
     await page.route("**/api/mv-studio/game-stream?*", (route) => {
       const request = route.request().postDataJSON();
       imports.push(request);
       const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false },
         ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}) };
-      const project = { ...fullProject, source,
+      const project = { ...fullProject, ...replacement, source: { ...source, ...replacement?.source },
         ...(request.timelineOnly ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
     });
@@ -488,6 +489,24 @@ async function run() {
     await page.locator('.tab[data-tab="viewer"]').click();
     await page.locator('.tab[data-tab="mv"]').click();
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
+    const webDraft = await page.evaluate(() => MVStudio.getState());
+    replacement = { token: "c".repeat(32), name: "Updated MV with same stage", tracks: fullProject.tracks.map((track) =>
+      track.id === "floor" ? { ...track, events: track.events.map((event) => ({ ...event, start: 9 })) } : track) };
+    await page.locator("#mv-reimport").click();
+    await page.getByText("Some MV edits could not be carried over.").waitFor();
+    const refreshedWeb = await page.evaluate(() => MVStudio.getState());
+    assert.equal(refreshedWeb.renderer, "web");
+    assert.equal(refreshedWeb.project.token, replacement.token);
+    assert.equal(refreshedWeb.project.tracks.find(({ id }) => id === "floor").events[0].start, 9,
+      "A deletion cannot silently target a changed backing clip with the same ID");
+    assert.deepEqual(refreshedWeb.project.quality, webDraft.project.quality);
+    assert.equal(refreshedWeb.history.undo, 0);
+    assert.equal(refreshedWeb.history.redo, 0);
+    assert.equal(imports.at(-1).pickerStageId, 5);
+    assert.deepEqual(imports.at(-1).deck, { deckType: 1 });
+    assert.equal(imports.at(-1).timelineOnly, undefined);
+    assert.equal(imports.at(-1).previewOf, undefined);
+    replacement = null;
     await page.reload();
     await page.waitForFunction(() => MVStudio.getState().native?.preferredRenderer === "original");
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
@@ -509,6 +528,7 @@ async function run() {
     await started;
     await openDraft("local.json");
     await page.waitForFunction(() => MVStudio.getState().project?.source.kind === "mod");
+    assert(await page.locator("#mv-reimport").isHidden());
     deferredCatalog = null;
     releaseCatalog();
     assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
@@ -522,7 +542,37 @@ async function run() {
     assert.deepEqual(await page.evaluate(() => nativeCalls.filter(({ command }) => command === "open").map(({ target }) => target)), [
       { region: "gl", liveId: 7, nativeDifficultyId: 70003, pickerStageId: 5, assetId: 71, deckType: 2 }
     ]);
-    console.log("PASS: automatic original open, stage selection and stale draft guards, explicit Web mode, native free camera, and draft retention in the real editor with a mock runtime");
+    await page.locator("#mv-import-game").click();
+    await page.locator("#mv-game-song").selectOption("7");
+    await page.locator("#mv-game-deck").selectOption("1");
+    await page.locator("#mv-game-load").click();
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-2");
+    await page.locator('.mv-clip[data-event="floor:0"]').click();
+    await page.locator("#mv-delete-clip").click();
+    const beforeRefresh = await page.evaluate(() => MVStudio.getState());
+    replacement = { token: "d".repeat(32), name: "Refreshed native MV" };
+    await page.locator("#mv-reimport").click();
+    await page.getByText("MV reimported.").waitFor();
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-3");
+    const refreshedNative = await page.evaluate(() => MVStudio.getState());
+    assert.equal(refreshedNative.project.token, replacement.token);
+    assert.deepEqual(refreshedNative.project.source, beforeRefresh.project.source);
+    assert.deepEqual(refreshedNative.project.tracks, beforeRefresh.project.tracks);
+    assert.deepEqual(refreshedNative.project.editor, beforeRefresh.project.editor);
+    assert.deepEqual(refreshedNative.history, { ...beforeRefresh.history, version: refreshedNative.history.version });
+    assert.equal(imports.at(-1).timelineOnly, true);
+    assert.equal(imports.at(-1).pickerStageId, 5);
+    await page.locator("#mv-undo").click();
+    await page.locator('.mv-clip[data-event="floor:0"]').waitFor();
+    const beforeMismatch = await page.evaluate(() => MVStudio.getState());
+    replacement = { token: "e".repeat(32), source: { pickerStageId: 0 } };
+    await page.locator("#mv-reimport").click();
+    await page.getByText("The selected MV source changed. Load it from the game picker to open it.").waitFor();
+    const afterMismatch = await page.evaluate(() => MVStudio.getState());
+    assert.deepEqual(afterMismatch.project, beforeMismatch.project);
+    assert.deepEqual(afterMismatch.history, beforeMismatch.history);
+    assert.equal(afterMismatch.native.session, "native-3");
+    console.log("PASS: automatic original open, stage selection and stale draft guards, explicit Web mode, native free camera, and exact-source reimport in the real editor with a mock runtime");
   } finally {
     if (browser) await browser.close();
     server.kill();
