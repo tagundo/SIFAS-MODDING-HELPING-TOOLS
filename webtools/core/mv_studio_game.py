@@ -1,7 +1,7 @@
 """Read a selected 3D MV from the game's regional master and asset indexes."""
 
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import html
 import os
 from pathlib import Path
@@ -577,6 +577,46 @@ def _cached_pack(extractor, root, name):
     return Path(candidate).resolve() if candidate else None
 
 
+def _read_pack_section(handle, offset, size, expected):
+    before = os.fstat(handle.fileno())
+    if (not stat.S_ISREG(before.st_mode) or expected is not None and before.st_size != expected
+            or before.st_size < offset + size):
+        return None
+    handle.seek(offset)
+    payload = handle.read(size)
+    after = os.fstat(handle.fileno())
+    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        raise ValueError("The selected game pack changed during import. Try again.")
+    return payload
+
+
+def _native_pack_sections(roots, descriptor, deadline):
+    # The app stages exact logical packs, never enclosing metapacks. Open every
+    # component below its canonical Context directory without following links.
+    if descriptor.get("pack_size") is None:
+        return
+    name = descriptor["pack_name"]
+    for root in roots:
+        _check_deadline(deadline)
+        root = Path(root)
+        try:
+            if root.resolve(strict=True) != root:
+                continue
+            file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            directory_flags = file_flags | os.O_DIRECTORY
+            with ExitStack() as opened:
+                directory = os.open(root, directory_flags)
+                opened.callback(os.close, directory)
+                bucket = os.open("pkg" + name[0], directory_flags, dir_fd=directory)
+                opened.callback(os.close, bucket)
+                pack = opened.enter_context(os.fdopen(os.open(name, file_flags, dir_fd=bucket), "rb"))
+                payload = _read_pack_section(pack, descriptor["head"], descriptor["size"], descriptor["pack_size"])
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if payload is not None:
+            yield payload
+
+
 def _local_section(extractor, root, descriptor, deadline):
     game_roots = [path for path, status in extractor.detect_game_candidates() if status == "found"]
     sources = [(descriptor["pack_name"], 0, descriptor.get("pack_size"))]
@@ -594,15 +634,8 @@ def _local_section(extractor, root, descriptor, deadline):
             except (FileNotFoundError, PermissionError):
                 continue
             with os.fdopen(fd, "rb") as handle:
-                before = os.fstat(handle.fileno())
-                if (not stat.S_ISREG(before.st_mode) or expected is not None and before.st_size != expected or
-                        before.st_size < offset + descriptor["head"] + descriptor["size"]):
-                    continue
-                handle.seek(offset + descriptor["head"])
-                payload = handle.read(descriptor["size"])
-                after = os.fstat(handle.fileno())
-                if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                    raise ValueError("The selected game pack changed during import. Try again.")
+                payload = _read_pack_section(handle, offset + descriptor["head"], descriptor["size"], expected)
+            if payload is not None:
                 return payload
     return None
 
@@ -652,7 +685,24 @@ def _remote_pack(descriptor, extractor, deadline):
     return pack
 
 
-def load_asset(repo_root, descriptor, *, download=False, deadline=None):
+def _decode_section(extractor, descriptor, payload):
+    if len(payload) != descriptor["size"]:
+        raise ValueError("The selected game pack section is incomplete.")
+    format_name = descriptor["format"]
+    if format_name == "unity":
+        if any(type(descriptor.get(key)) is not int or not -(1 << 31) <= descriptor[key] < 1 << 32 for key in ("key1", "key2")):
+            raise ValueError("The selected Unity asset has invalid catalog keys.")
+        plain = bytearray(payload)
+        extractor.decrypt_section(plain, extractor.FIXED_KEY0, descriptor["key1"], descriptor["key2"])
+        from .model_viewer import _preflight_bundle
+        _preflight_bundle(plain)
+        return bytes(plain)
+    if format_name in ("acb", "awb") and payload[:4] != {"acb": b"@UTF", "awb": b"AFS2"}[format_name]:
+        raise ValueError("The selected sound pack has an invalid CRI header.")
+    return payload
+
+
+def load_asset(repo_root, descriptor, *, download=False, deadline=None, native_pack_roots=()):
     """Read one bounded section by catalog identity. Missing local assets return None."""
     if descriptor is None or isinstance(descriptor, dict) and descriptor.get("available") is False:
         return None
@@ -671,6 +721,13 @@ def load_asset(repo_root, descriptor, *, download=False, deadline=None):
         raise ValueError("Choose a valid game asset descriptor.")
     deadline = time.monotonic()+20 if deadline is None else deadline
     extractor = game._extractor()
+    for payload in _native_pack_sections(native_pack_roots, descriptor, deadline):
+        _check_deadline(deadline)
+        try:
+            return _decode_section(extractor, descriptor, payload)
+        except ValueError:
+            # A stale or damaged Unity cache entry must not shadow a valid source.
+            continue
     payload = _local_section(extractor, Path(repo_root).resolve(), descriptor, deadline)
     if payload is None and download:
         try:
@@ -681,18 +738,4 @@ def load_asset(repo_root, descriptor, *, download=False, deadline=None):
             raise
         payload = pack[head:head+size]
     _check_deadline(deadline)
-    if payload is None:
-        return None
-    if len(payload) != size:
-        raise ValueError("The selected game pack section is incomplete.")
-    if format_name == "unity":
-        if any(type(descriptor.get(key)) is not int or not -(1 << 31) <= descriptor[key] < 1 << 32 for key in ("key1", "key2")):
-            raise ValueError("The selected Unity asset has invalid catalog keys.")
-        plain = bytearray(payload)
-        extractor.decrypt_section(plain, extractor.FIXED_KEY0, descriptor["key1"], descriptor["key2"])
-        from .model_viewer import _preflight_bundle
-        _preflight_bundle(plain)
-        payload = bytes(plain)
-    elif format_name in ("acb", "awb") and payload[:4] != {"acb": b"@UTF", "awb": b"AFS2"}[format_name]:
-        raise ValueError("The selected sound pack has an invalid CRI header.")
-    return payload
+    return _decode_section(extractor, descriptor, payload) if payload is not None else None

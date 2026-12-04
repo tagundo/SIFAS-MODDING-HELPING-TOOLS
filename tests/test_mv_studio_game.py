@@ -267,6 +267,29 @@ class MVGameCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "asset descriptor"):
             studio.load_asset(self.root, dict(descriptor, pack_name="../../arbitrary"))
 
+    def test_reads_canonical_app_packs_with_validation_and_no_implicit_download(self):
+        descriptor = self.selection()["timeline"]
+        external = self.root / "external" / "files"
+        internal = self.root / "files"
+        native_roots = (external, internal)
+        name = descriptor["pack_name"]
+        copies = [root / ("pkg" + name[0]) / name for root in native_roots]
+        original = b"head" + self.encrypted
+        for copy in copies:
+            copy.parent.mkdir(parents=True)
+            copy.write_bytes(original)
+        with patch.object(studio.game, "_remote_pack", side_effect=AssertionError("No implicit network")):
+            self.assertIsNone(studio.load_asset(self.root, descriptor))
+            self.assertEqual(studio.load_asset(self.root, descriptor, native_pack_roots=native_roots), self.plain)
+            copies[0].write_bytes(original[:-1])
+            self.assertEqual(studio.load_asset(self.root, descriptor, native_pack_roots=native_roots), self.plain)
+            copies[0].write_bytes(b"\0" * len(original))
+            self.assertEqual(studio.load_asset(self.root, descriptor, native_pack_roots=native_roots), self.plain)
+            copies[0].unlink()
+            copies[0].symlink_to(copies[1])
+            self.assertIsNone(studio.load_asset(self.root, descriptor, native_pack_roots=(external,)))
+            self.assertEqual(copies[1].read_bytes(), original)
+
     def test_exact_game_actor_reuses_only_verified_media_for_matching_inputs(self):
         model = self.root / "model.unity"
         companion = self.root / "face.unity"

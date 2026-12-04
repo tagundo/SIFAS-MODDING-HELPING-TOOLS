@@ -363,6 +363,9 @@ class Handler(BaseHTTPRequestHandler):
                            **({"timeline_only": data["timelineOnly"]} if "timelineOnly" in data else {}),
                            **({"preview_of": data["previewOf"]} if "previewOf" in data else {}),
                            **{field: data[field] for field in ("costumes", "deck", "pack") if field in data}}
+                native_pack_roots = getattr(self.server, "native_mv_pack_roots", None)
+                if native_pack_roots is not None and (options["region"], options["platform"]) == ("gl", "android"):
+                    options["native_pack_roots"] = tuple(native_pack_roots())
                 if action == "game-stream":
                     # ?progress=1 adds plan/progress records. Older servers ignore the
                     # query, so a newer page still works with them (without progress).

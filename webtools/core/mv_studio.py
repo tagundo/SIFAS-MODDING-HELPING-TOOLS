@@ -574,7 +574,8 @@ def _finish_game_import(project, native, progress, receipts, later):
 
 
 def load_game(repo_root, *, region, platform, live_id, asset_id, language, download=False, on_stage=None, costumes=None,
-              deck=None, on_progress=None, later=None, pack=None, timeline_only=False, preview_of=None):
+              deck=None, on_progress=None, later=None, pack=None, timeline_only=False, preview_of=None,
+              native_pack_roots=()):
     """Import the complete project, optionally publishing its renderable stage first.
 
     Performers follow the client's MV deck chain (mv_studio_suits); `deck` gives the
@@ -592,7 +593,8 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
     `pack` (a token from mv_studio_pack.open_pack) loads the MV with an opened MV timeline
     pack's timeline instead of the catalogued one; the project records it in source.pack.
     `timeline_only` leaves Web preview media unbuilt. `preview_of` requires the same
-    original timeline as the open project before building its Web preview."""
+    original timeline as the open project before building its Web preview.
+    `native_pack_roots` are supplied by the embedded Android host."""
     from . import (mv_studio_actor_cache, mv_studio_game, mv_studio_import_cache, mv_studio_progress, mv_studio_quality,
                    mv_studio_suits)
 
@@ -662,8 +664,11 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
             directory = Path(name)
             local, rows = {}, {}
             from . import mv_studio_external_clips
+            pack_options = ({"native_pack_roots": native_pack_roots}
+                            if native_pack_roots and (region, platform) == ("gl", "android") else {})
             read_asset = mv_studio_external_clips.SharedReads(
-                lambda descriptor: mv_studio_game.load_asset(repo_root, descriptor, download=download, deadline=deadline))
+                lambda descriptor: mv_studio_game.load_asset(repo_root, descriptor, download=download, deadline=deadline,
+                                                             **pack_options))
 
             def describe(descriptor, kind, label=None):
                 if not descriptor:

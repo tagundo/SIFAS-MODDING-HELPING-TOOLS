@@ -451,6 +451,28 @@ class ServerProgressTests(unittest.TestCase):
         self.assertEqual([json.loads(line) for line in legacy.split(b"\n") if line],
                          [{"type": "stage", "preview": self.stage}, {"type": "complete", "project": self.project}])
 
+    def test_native_pack_roots_come_only_from_the_embedded_server(self):
+        roots = ("/app-external/files/files", "/app-internal/files/files")
+        with (patch.object(self.server, "native_mv_pack_roots", return_value=roots, create=True) as provide,
+              patch.object(mv_studio, "load_game", side_effect=self.fake_import) as load):
+            self.request["previewOf"] = "a" * 32
+            with self.connect() as response:
+                self.assertEqual(response.status, 200)
+                response.read()
+            self.assertEqual(load.call_args.kwargs["native_pack_roots"], roots)
+            self.assertFalse(load.call_args.kwargs["download"])
+            self.request["platform"] = "ios"
+            with self.connect() as response:
+                self.assertEqual(response.status, 200)
+                response.read()
+            self.assertNotIn("native_pack_roots", load.call_args.kwargs)
+            self.request["nativePackRoots"] = ["/not-from-the-app"]
+            with self.connect() as response:
+                self.assertEqual(response.status, 400)
+                response.read()
+            provide.assert_called_once_with()
+            self.assertEqual(load.call_count, 2)
+
     def test_the_stream_ends_before_the_deferred_receipt_writes(self):
         # The page waits for the end of the stream; slow deferred writes must not hold it.
         written = threading.Event()
