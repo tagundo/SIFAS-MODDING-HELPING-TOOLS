@@ -316,7 +316,7 @@ async function localAndGame(page, url) {
     quality: { mode: 1, modes: [{ id: 1, label: 'Medium', values: { shadow: true } }],
       options: [{ key: 'shadow', label: 'Shadow', type: 'boolean' }], values: { shadow: true } },
   };
-  let catalogRequests = 0, catalogPlayers = [];
+  let catalogRequests = 0, catalogPlayers = [], showPickerFixtures = true;
   await page.route('**/api/mv-studio/catalog?*', route => {
     catalogRequests++;
     return route.fulfill({ json: { region: 'gl', platform: 'android',
@@ -326,10 +326,10 @@ async function localAndGame(page, url) {
         { id: 34, label: 'MV', source: 'mv' }, { id: 36, label: '라이브 전용 무대', source: 'difficulty' }] },
         { id: 13, title: '다른 노래', performance: 'group', group: { id: 'group:1', label: 'μ’s' },
           unit: { id: 'unit:2', label: 'BiBi' }, variants: [{ id: 35, label: '별빛 무대' }] },
-        { id: 14, title: '목록 밖 곡', inMvList: false, performance: 'group', group: { id: 'group:2', label: 'Aqours' },
+        ...(showPickerFixtures ? [{ id: 14, title: '목록 밖 곡', inMvList: false, performance: 'group', group: { id: 'group:2', label: 'Aqours' },
           variants: [{ id: 37, label: '라이브', source: 'difficulty' }] },
         { id: 15, title: '선택 불가', variants: [{ id: 38, label: 'MV', source: 'mv', available: false }] },
-        { id: 16, title: '편성 미확인', variants: [{ id: 39, label: 'MV', source: 'mv' }] }],
+        { id: 16, title: '편성 미확인', variants: [{ id: 39, label: 'MV', source: 'mv' }] }] : [])],
       players: catalogPlayers,
     } });
   });
@@ -387,6 +387,7 @@ async function localAndGame(page, url) {
   await page.locator('.mv-clip[data-event=sample-clip]').waitFor();
   assert.equal(catalogRequests, 1);
   assert.deepEqual(request, { region: 'gl', platform: 'android', liveId: 12, assetId: 34, download: false });
+  showPickerFixtures = false;
   await page.locator('#mv-performers summary').click();
   // The costume override re-imports the game MV with the suit and m_suit_view model pinned.
   const costume = page.locator('#mv-performer-costume');
