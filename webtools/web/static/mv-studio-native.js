@@ -128,6 +128,7 @@
       for (const [id, before] of originalEntries) {
         if (!before || !id.startsWith(track.id + ":") || current.has(id)) continue;
         if (trackCode === 2) include(4, trackCode, before);
+        else if (trackCode === 1) include(5, trackCode, before);
         else remaining = true;
       }
     }

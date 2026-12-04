@@ -50,7 +50,7 @@ async function run() {
           const request = JSON.parse(raw);
           calls.push(request);
           const snapshot = () => ({ available: true, phase, session, playing, time, duration: 25,
-            region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4],
+            region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4, 5],
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
             actions: window.nativeUseReload ? [...actions, "reload"] : actions });
@@ -106,7 +106,8 @@ async function run() {
           .map(([id, label]) => ({ id, label, values: { stage_control: id < 40 } })) },
       stage: { glb: "/api/unused-native-browser-model.glb", name: "Stage" },
       soundtrack: { url: "/api/unused-native-browser-audio.wav" }, performers: [], assets: [], tracks: [{ id: "camera",
-        kind: "camera", label: "Camera", events: [{ id: "shot", label: "Shot", start: 0, duration: 25, values: {} }] },
+        kind: "camera", label: "CameraMotion/Camera1", nativeClass: "AnimationTrack",
+        events: [{ id: "camera:0", label: "Shot", start: 1, duration: 4, values: {} }] },
       { id: "floor", kind: "effects", label: "StageEffect/Expert/Control/Floor", nativeClass: "CustomControlTrack",
         events: [{ id: "floor:0", label: "Floor effect", start: 8, duration: 2,
           values: { asset: "local-effect", playableClass: "CustomControlClip" } }] }]
@@ -121,26 +122,28 @@ async function run() {
     await page.goto(url + "/#mv");
     const wire = await page.evaluate(() => {
       const camera = { id: "camera:0", label: "Original camera", start: 1, duration: 4, values: { keyframes: [{ fov: 40 }] } };
+      const deletedCamera = { ...camera, id: "camera:1", start: 5 };
       const floor = { id: "floor:0", label: "Original effect", start: 8, duration: 2, values: { asset: "floor" } };
       const deleted = { ...floor, id: "floor:1", start: 19 };
       const clone = { ...floor, id: "floor:u2", sourceEvent: floor.id, start: 16, duration: 3 };
-      const project = { editor: { originals: { [camera.id]: camera, [floor.id]: floor, [deleted.id]: deleted,
-        [clone.id]: null } }, tracks: [
+      const project = { editor: { originals: { [camera.id]: camera, [deletedCamera.id]: deletedCamera,
+        [floor.id]: floor, [deleted.id]: deleted, [clone.id]: null } }, tracks: [
         { id: "camera", label: "CameraMotion/Camera1", nativeClass: "AnimationTrack",
           events: [{ ...camera, values: { keyframes: [{ fov: 42 }] } }] },
         { id: "floor", label: "StageEffect/Expert/Control/Floor", nativeClass: "CustomControlTrack",
           events: [{ ...floor, start: 12, duration: 1.5 }, clone] }
       ] };
-      return [MVStudioNative.liveTimelineEdits(project, [1, 2, 3, 4]),
-        MVStudioNative.liveTimelineEdits(project, [2, 3, 4])];
+      return [MVStudioNative.liveTimelineEdits(project, [1, 2, 3, 4, 5]),
+        MVStudioNative.liveTimelineEdits(project, [1, 2, 3, 4])];
     });
     assert.deepEqual(wire[0], { remaining: false, edits: [
       { kind: 1, track: 1, sourceStartSeconds: 1, sourceDurationSeconds: 4, startSeconds: 0, durationSeconds: 0, value: 42 },
+      { kind: 5, track: 1, sourceStartSeconds: 5, sourceDurationSeconds: 4, startSeconds: 0, durationSeconds: 0, value: 0 },
       { kind: 2, track: 2, sourceStartSeconds: 8, sourceDurationSeconds: 2, startSeconds: 12, durationSeconds: 1.5, value: 0 },
       { kind: 3, track: 2, sourceStartSeconds: 8, sourceDurationSeconds: 2, startSeconds: 16, durationSeconds: 3, value: 0 },
       { kind: 4, track: 2, sourceStartSeconds: 19, sourceDurationSeconds: 2, startSeconds: 0, durationSeconds: 0, value: 0 }
     ] });
-    assert.deepEqual(wire[1], { remaining: true, edits: wire[0].edits.slice(1) });
+    assert.deepEqual(wire[1], { remaining: true, edits: wire[0].edits.filter(({ kind }) => kind !== 5) });
     await page.locator("#mv-native-toggle").click();
     await page.locator("#mv-import-game").click();
     await page.waitForFunction(() => document.querySelector("#mv-game-platform")?.value === "android");
@@ -212,6 +215,19 @@ async function run() {
       && call.session === "native-1" && call.edits.length === 0).length === 2);
     assert(!(await page.locator("#mv-native-status").textContent()).includes("preview updated"),
       "An empty success payload did not prove that the deletion was previewed");
+    await page.locator('.mv-clip[data-event="camera:0"]').click();
+    await page.locator("#mv-delete-clip").click();
+    await page.waitForFunction(() => nativeCalls.some((call) => call.command === "previewEdits"
+      && call.session === "native-1" && call.edits.some(({ kind }) => kind === 5)));
+    const cameraDeletion = await page.evaluate(() => nativeCalls.find((call) => call.command === "previewEdits"
+      && call.session === "native-1" && call.edits.some(({ kind }) => kind === 5)));
+    assert.deepEqual(cameraDeletion.edits, [
+      { kind: 5, track: 1, sourceStartSeconds: 1, sourceDurationSeconds: 4, startSeconds: 0, durationSeconds: 0, value: 0 }
+    ]);
+    await page.locator("#mv-undo").click();
+    await page.waitForFunction((id) => nativeCalls.slice(nativeCalls.findIndex((call) => call.id === id) + 1)
+      .some((call) => call.command === "previewEdits" && call.session === "native-1" && call.edits.length === 0), cameraDeletion.id);
+    await page.locator('.mv-clip[data-event="camera:0"]').waitFor();
     await page.locator("#mv-native-apply").click();
     assert(await page.locator("#mv-panel-apply").evaluate((element) => element.open));
     await page.locator("#mv-native-open").click();
