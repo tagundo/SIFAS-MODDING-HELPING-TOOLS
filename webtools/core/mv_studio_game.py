@@ -88,7 +88,7 @@ def _variant_rows(db, selected=None):
         if len(found) > MAX_ROWS:
             raise ValueError("The game contains too many 3D MV catalog rows.")
         rows.extend(found)
-    return sorted(rows, key=lambda row: (row[0], row[8], row[6] or 0, row[1]))
+    return sorted(rows, key=lambda row: (row[0], row[8], row[6] or 0, row[1], row[9] if type(row[9]) is int else -1))
 
 
 def _display(extractor, dictionary, raw, fallback):
@@ -525,6 +525,7 @@ def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", co
                   "userId": (deck or {}).get("userId"),
                   "saved": any(name in (deck or {}) for name in ("original", "custom"))}
     return dict(result, region=region, platform=platform, assetCatalog=chosen.name, registered=registered,
+                pickerStageId=variants[0][9],
                 **({"registeredSong": registered_song} if registered else {}),
                 **({"timelineOverride": override} if override else {}), deck=deck_state)
 

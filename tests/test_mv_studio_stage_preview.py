@@ -205,6 +205,17 @@ class StagePreviewTests(unittest.TestCase):
         mv_studio._timeline.assert_called_once()
         self.assertTrue(mv_studio._timeline.call_args.kwargs["timeline_only"])
 
+    def test_web_preview_keeps_a_resolved_picker_stage_including_zero(self):
+        self.selection["pickerStageId"] = 0
+        original = self.import_game(timeline_only=True, picker_stage_id=0)
+        self.assertEqual(original["source"]["pickerStageId"], 0)
+        self.assertEqual(mv_studio_game.resolve.call_args.kwargs["picker_stage_id"], 0)
+        with patch.object(mv_studio, "_native", return_value=b"timeline"):
+            preview = self.import_game(preview_of="a" * 32, picker_stage_id=0)
+            legacy = self.import_game(preview_of="a" * 32)
+        self.assertEqual(preview["source"], original["source"])
+        self.assertNotIn("pickerStageId", legacy["source"])
+
     def test_web_preview_requires_the_original_timeline_before_conversion(self):
         with patch.object(mv_studio, "_native", return_value=b"updated timeline"):
             with self.assertRaisesRegex(ValueError, "installed MV changed"):

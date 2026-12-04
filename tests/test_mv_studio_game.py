@@ -141,10 +141,15 @@ class MVGameCatalogTests(unittest.TestCase):
         self.assertEqual([(row["id"], row["stageId"], row["pickerStageId"], row["nativeDifficultyId"])
                           for row in native["variants"]], [(33, 18, 1, 14301), (33, 18, 7, 14301)])
         selected = studio.resolve(self.root, region="gl", platform="android", live_id=14, asset_id=33, language="en")
+        self.assertEqual(selected["pickerStageId"], 1)
         self.assertEqual((selected["stage"]["id"], selected["stage"]["sceneName"]), (18, "bg0018_01_s1"))
         self.assertEqual(selected["stageModel"]["asset"], "specialModel")
         self.assertEqual(selected["stage"]["background"]["asset"], "specialBg")
         self.assertNotIn("pickerModel", {row["asset"] for row in selected["missing"]})
+        other = studio.resolve(self.root, region="gl", platform="android", live_id=14, asset_id=33,
+                               language="en", picker_stage_id=7)
+        self.assertEqual(other["pickerStageId"], 7)
+        self.assertEqual(other["stage"], selected["stage"])
 
     def test_resolves_same_platform_dependencies_costume_and_music(self):
         android, ios = self.selection(), self.selection("ios")

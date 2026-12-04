@@ -225,6 +225,7 @@
     let send, status, visible = false, active = false, locked = false;
     let prefersOriginal = false, rendererChosen = false;
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, closing = false, notice = "";
+    let autoOpenProject = null;
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
     let visibilityVersion = 0, transportNotice = "";
     let queuedSeek = null, seeking = false, commandQueue = Promise.resolve();
@@ -248,7 +249,7 @@
       toggle.textContent = tr(active ? "Web preview" : "Original renderer");
       toggle.disabled = locked || pending;
       toggle.setAttribute("aria-pressed", String(active));
-      chooseRow.hidden = !active || list.length <= 1;
+      chooseRow.hidden = !active || !list.length || list.length === 1 && !!selected;
       choices.disabled = pending || locked;
       open.hidden = !active || !list.length;
       open.textContent = tr(sameStage()
@@ -276,6 +277,8 @@
       message.textContent = key === "Original MV quality: {preset}" ? tr(key).replace("{preset}", () => presetName) : tr(key);
       message.hidden = !key;
       options.onControls();
+      // A successful import can reach this point before its catalog or stage selection is ready.
+      if (autoOpenProject && autoOpenProject === project && visible && !closing && !open.hidden && !open.disabled) openStage();
     }
 
     function resetSession() {
@@ -369,7 +372,9 @@
         const data = await options.catalog(expected.region, request.signal);
         if (owner !== generation) return;
         list = nativeTargets(data, expected);
-        selected = list.length === 1 ? list[0].target : (list.find(({ target }) => target.pickerStageId === expected.pickerStageId)?.target || null);
+        selected = int(expected.pickerStageId, 0)
+          ? list.find(({ target }) => target.pickerStageId === expected.pickerStageId)?.target || null
+          : list.length === 1 ? list[0].target : null;
         fillChoices();
         if (!list.length) notice = "This MV has no available game stage.";
       } catch (error) {
@@ -408,6 +413,7 @@
 
     async function openStage() {
       if (open.disabled || !selected || !connect()) return;
+      autoOpenProject = null;
       const target = selected, owner = ++generation;
       const session = sameStage() && capable("reload") ? status.session : null;
       const request = session ? { session, target } : { target };
@@ -471,6 +477,7 @@
         selectOriginalRenderer();
         rememberRenderer();
       } else {
+        autoOpenProject = null;
         const owner = ++generation;
         catalog?.abort(); catalog = null;
         global.clearTimeout(pollTimer);
@@ -655,6 +662,11 @@
       get active() { return active; }, get status() { return status; }, can, editsChanged: schedulePreviewEdits,
       qualityChanged: render,
       seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command, setCamera,
+      openImported: (value) => {
+        if (value !== project || value?.nativeTimeline !== true || !active || !prefersOriginal || !matchingProfile() || source.pack) return;
+        autoOpenProject = value;
+        render();
+      },
       setLocked: (value) => {
         if (locked === value) return;
         locked = value;
@@ -663,9 +675,11 @@
       },
       setProject: (value) => {
         if (project === value) return;
+        autoOpenProject = null;
         project = value; source = nativeSource(value);
         if (!active) return;
         if (!opened) { prepare(); return; }
+        list = []; selected = null; fillChoices();
         const owner = ++generation;
         pending = true; render();
         closeSession().then(() => {

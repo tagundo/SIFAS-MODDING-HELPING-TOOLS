@@ -11,6 +11,8 @@ const { chromium } = require("playwright");
 async function run() {
   const library = fs.mkdtempSync(path.join(os.tmpdir(), "mv-native-editor-"));
   fs.mkdirSync(path.join(library, "modded"));
+  fs.writeFileSync(path.join(library, "modded/original.json"), "{}");
+  fs.writeFileSync(path.join(library, "modded/local.json"), "{}");
   const socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
   const port = socket.address().port, url = `http://127.0.0.1:${port}`;
@@ -103,15 +105,22 @@ async function run() {
         }
       };
     });
+    let pickerStages = [0, 5], deferredCatalog;
     await page.route("**/api/mv-studio/catalog?*", async (route) => {
       const query = new URL(route.request().url()).searchParams;
       assert.equal(query.get("region"), "gl");
       assert.equal(query.get("platform"), "android");
-      await route.fulfill({ json: { region: "gl", platform: "android",
+      const native = query.get("native") === "1";
+      const optionalHold = native ? deferredCatalog : null;
+      if (optionalHold) await optionalHold;
+      const stages = native ? pickerStages : [pickerStages.at(-1)];
+      const response = { json: { region: "gl", platform: "android",
         regions: [{ id: "gl", label: "Global" }], platforms: [{ id: "android", label: "Android" }],
-        songs: [{ id: 7, title: "Test MV", variants: [0, 5].map((pickerStageId) => ({
+        songs: [{ id: 7, title: "Test MV", variants: stages.map((pickerStageId) => ({
         id: 71, label: "Same stage", source: "mv", pickerStageId, nativeDifficultyId: 70003
-      })) }] } });
+      })) }] } };
+      if (optionalHold) await route.fulfill(response).catch(() => {});
+      else await route.fulfill(response);
     });
     const fullProject = {
       version: 1, duration: 25, name: "Original engine test", nativeTimeline: true, token: "a".repeat(32), warnings: [],
@@ -130,10 +139,16 @@ async function run() {
     await page.route("**/api/mv-studio/game-stream?*", (route) => {
       const request = route.request().postDataJSON();
       imports.push(request);
-      const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false } };
-      const project = { ...fullProject, source, ...(request.timelineOnly
-        ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
+      const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false },
+        ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}) };
+      const project = { ...fullProject, source,
+        ...(request.timelineOnly ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
+    });
+    await page.route("**/api/mv-studio/open?*", (route) => {
+      const name = path.basename(route.request().postDataJSON().path);
+      const project = name === "original.json" ? fullProject : { ...fullProject, source: { kind: "mod" } };
+      return route.fulfill({ json: { project } });
     });
     await page.route("**/api/unused-native-browser-*", (route) => {
       browserPreview.push(route.request().url()); return route.abort();
@@ -180,19 +195,17 @@ async function run() {
     await page.waitForFunction(() => document.querySelector("#mv-game-platform")?.value === "android");
     await page.locator("#mv-game-song").selectOption("7");
     await page.locator("#mv-game-deck").selectOption("1");
+    await page.evaluate(() => { nativeControls.deferStartup = true; });
     await page.locator("#mv-game-load").click();
     await page.waitForFunction(() => MVStudio.getState().project?.source.assetId === 71);
     assert.equal(imports.length, 1);
     assert.equal(imports[0].timelineOnly, true);
     assert.deepEqual(imports[0].deck, { deckType: 1 });
+    assert.equal(imports[0].pickerStageId, 5);
     assert.equal(await page.evaluate(() => MVStudio.getState().project.webPreviewPending), true);
     await page.locator("#mv-native-stage").waitFor({ state: "visible" });
-    assert(await page.locator("#mv-native-open").isDisabled(), "A duplicate native stage must be selected explicitly");
-    assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
     assert.equal(await page.locator('#mv-native-stage option[value="0"]').count(), 1);
-    await page.locator("#mv-native-stage").selectOption("5");
-    await page.evaluate(() => { nativeControls.deferStartup = true; });
-    await page.locator("#mv-native-open").click();
+    assert.equal(await page.locator("#mv-native-stage").inputValue(), "5");
     await page.waitForFunction(() => MVStudio.getState().native?.phase === "opening" && nativeCalls.some((call) =>
       call.command === "viewport" && call.session === "native-1" && call.viewport.visible));
     await page.evaluate(() => { nativeControls.deferStatus = true; });
@@ -435,6 +448,7 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().project?.stage?.glb);
     assert.equal(imports.length, 2);
     assert.equal(imports[1].previewOf, fullProject.token);
+    assert.equal(imports[1].pickerStageId, 5);
     assert.equal(imports[1].timelineOnly, undefined);
     const restored = await page.evaluate(() => MVStudio.getState());
     assert.deepEqual(restored.project.tracks, edited.project.tracks);
@@ -451,7 +465,38 @@ async function run() {
     await page.reload();
     await page.waitForFunction(() => MVStudio.getState().native?.preferredRenderer === "original");
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
-    console.log("PASS: native free camera, renderer preference, negotiated quality, exact edit spans, pending undo, viewport handoff, and draft retention in the real editor with a mock runtime");
+    const openDraft = async (name) => {
+      await page.locator("#mv-open").click();
+      await page.locator("#picker-entries li").filter({ hasText: name }).click();
+    };
+    await openDraft("original.json");
+    await page.waitForFunction(() => MVStudio.getState().project?.source.kind === "game");
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
+    await page.locator("#mv-native-toggle").click();
+    await page.locator("#mv-native-open").waitFor();
+
+    let releaseCatalog;
+    deferredCatalog = new Promise((resolve) => { releaseCatalog = resolve; });
+    const started = page.waitForRequest((request) => request.url().includes("/api/mv-studio/catalog?")
+      && new URL(request.url()).searchParams.get("native") === "1");
+    await openDraft("original.json");
+    await started;
+    await openDraft("local.json");
+    await page.waitForFunction(() => MVStudio.getState().project?.source.kind === "mod");
+    deferredCatalog = null;
+    releaseCatalog();
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
+
+    await openDraft("original.json");
+    await page.locator("#mv-native-stage").waitFor({ state: "visible" });
+    assert(await page.locator("#mv-native-open").isDisabled(), "An ambiguous old draft needs an explicit stage selection");
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
+    await page.locator("#mv-native-stage").selectOption("5");
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-1");
+    assert.deepEqual(await page.evaluate(() => nativeCalls.filter(({ command }) => command === "open").map(({ target }) => target)), [
+      { region: "gl", liveId: 7, nativeDifficultyId: 70003, pickerStageId: 5, assetId: 71, deckType: 2 }
+    ]);
+    console.log("PASS: automatic original open, stage selection and stale draft guards, explicit Web mode, native free camera, and draft retention in the real editor with a mock runtime");
   } finally {
     if (browser) await browser.close();
     server.kill();

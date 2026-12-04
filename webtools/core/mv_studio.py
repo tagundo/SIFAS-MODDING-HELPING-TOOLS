@@ -575,7 +575,7 @@ def _finish_game_import(project, native, progress, receipts, later):
 
 def load_game(repo_root, *, region, platform, live_id, asset_id, language, download=False, on_stage=None, costumes=None,
               deck=None, on_progress=None, later=None, pack=None, timeline_only=False, preview_of=None,
-              native_pack_roots=()):
+              native_pack_roots=(), picker_stage_id=None):
     """Import the complete project, optionally publishing its renderable stage first.
 
     Performers follow the client's MV deck chain (mv_studio_suits); `deck` gives the
@@ -631,12 +631,16 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
             model_viewer.set_texture_store(mv_studio_import_cache.open_texture_cache(media))
         selected = mv_studio_game.resolve(repo_root, region=region, platform=platform,
                                           live_id=live_id, asset_id=asset_id, language=language, costumes=costumes,
-                                          deck=deck, **({"catalog_language": "en"} if original_profile else {}))
+                                          deck=deck, **({"catalog_language": "en"} if original_profile else {}),
+                                          **({"picker_stage_id": picker_stage_id} if picker_stage_id is not None else {}))
         steps, members, total_bytes = _progress_plan(selected, timeline_only)
         progress.plan(steps, members, total_bytes)
         progress.state("resolve", "done")
+        selected_stage = selected.get("pickerStageId")
         source = {"kind": "game", "region": selected["region"], "platform": selected["platform"],
                   "liveId": selected["liveId"], "assetId": selected["assetId"], "mvOnly": selected.get("mvOnly", False),
+                  **({"pickerStageId": selected_stage} if (timeline_only or picker_stage_id is not None)
+                     and type(selected_stage) is int and 0 <= selected_stage < 1 << 31 else {}),
                   "registered": selected.get("registered", False),
                   # Which registered song this is (its revision and base): the store reuses removed songs' IDs.
                   **({"registeredSong": selected["registeredSong"]} if selected.get("registeredSong") else {}),

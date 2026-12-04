@@ -2164,10 +2164,11 @@
     }
     if (!project) { renderPreviewStatus(); updatePlayButton(); return; }
     if (project.webPreviewPending === true) {
-      const { region, platform, liveId, assetId, deck, suits } = project.source;
+      const { region, platform, liveId, assetId, pickerStageId, deck, suits } = project.source;
       const costumes = Object.fromEntries((suits || []).filter((suit) => suit.suitSource === "pinned")
         .map((suit) => [suit.position, { suit: suit.costumeId, viewStatus: suit.viewStatus }]));
       runGameImport({ region, platform, liveId, assetId, costumes,
+        ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}),
         ...(deck ? { deck: { deckType: deck.deckType, ...(deck.userId ? { userId: deck.userId } : {}) } } : {}),
         download: samePayload(lastGamePayload) && lastGamePayload.download === true, previewOf: project.token }, false, project);
       return;
@@ -2284,11 +2285,17 @@
     if (pending) return;
     settings.pickFile(async (path) => {
       if (!visible) return;
+      let draft;
       const opened = await operation("Opening MV…", async (signal) => {
-        await commit(await request("open", { path }, signal));
+        const value = checkedProject(await request("open", { path }, signal));
+        if (signal.aborted) return;
+        await commit(value);
+        draft = value;
         report("");
       });
-      if (opened && project?.webPreviewPending === true && !nativePlayback?.active) changeRenderer(false);
+      if (!opened || !draft || draft !== project) return;
+      if (draft.webPreviewPending === true && !nativePlayback?.active) changeRenderer(false);
+      else nativePlayback?.openImported(draft);
     }, t("Open mod or project"), ["zip", "unity", "bundle", "asset", "bytes", "json", "glb"]);
   }
 
@@ -2571,6 +2578,9 @@
     if (!choice || !version) return;
     const payload = { region: byId("mv-game-region").value, platform: byId("mv-game-platform").value,
       liveId: choice.id, assetId: version.id ?? version.value, download: byId("mv-game-download").checked };
+    const profile = nativePlayback?.active && nativePlayback.status;
+    if (profile?.preferredRenderer === "original" && profile.region === payload.region && profile.platform === payload.platform
+        && Number.isInteger(version.pickerStageId)) payload.pickerStageId = version.pickerStageId;
     // The client's first deck tab is Customize; only another choice is sent.
     const deckType = Number(byId("mv-game-deck").value) || 2, player = Number(byId("mv-game-player").value) || 0;
     if (deckType !== 2 || player) payload.deck = { deckType, ...(player ? { userId: player } : {}) };
@@ -2578,7 +2588,7 @@
     runGameImport(payload);
   }
 
-  function runGameImport(payload, carry = false, previewProject = null) {
+  async function runGameImport(payload, carry = false, previewProject = null) {
     if (pending) return;
     if (!previewProject) {
       lastGamePayload = payload;
@@ -2586,7 +2596,8 @@
       if (profile?.preferredRenderer === "original" && profile.region === payload.region &&
           profile.platform === payload.platform && !payload.pack) payload = { ...payload, timelineOnly: true };
     }
-    operation("Preparing MV from game…", async (signal) => {
+    let openCandidate;
+    const completed = await operation("Preparing MV from game…", async (signal) => {
       const load = { controller: pending, stageRequested: false, stageReady: false, finishing: false };
       gameImport = load;
       pause();
@@ -2624,6 +2635,7 @@
           await showWebPreview(previewProject, { reuseStage: load.stageRequested, onProgress });
         } else {
           complete = await commit(imported, false, null, load.stageRequested, carry, onProgress);
+          if (!carry && !signal.aborted) openCandidate = imported;
         }
         committed = true;
         // The scene is ready: the bar shows 100% before the card goes.
@@ -2643,6 +2655,7 @@
         updatePlayButton();
       }
     });
+    if (completed && openCandidate) nativePlayback?.openImported(openCandidate);
   }
 
   function setupTimelineResizer(scroll) {
