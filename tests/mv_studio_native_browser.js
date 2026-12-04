@@ -12,6 +12,7 @@ async function run() {
   const library = fs.mkdtempSync(path.join(os.tmpdir(), "mv-native-editor-"));
   fs.mkdirSync(path.join(library, "modded"));
   fs.writeFileSync(path.join(library, "modded/original.json"), "{}");
+  fs.writeFileSync(path.join(library, "modded/installed.json"), "{}");
   fs.writeFileSync(path.join(library, "modded/local.json"), "{}");
   const socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
@@ -56,6 +57,7 @@ async function run() {
           const snapshot = () => ({ available: true, phase, session, playing, time, duration: 25,
             region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4, 5],
             viewportComposited: controls.compositeViewport === true,
+            stockCatalogAvailable: controls.stockCatalog === true,
             ...(preferOriginal ? { preferredRenderer: "original" } : {}),
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
@@ -136,20 +138,31 @@ async function run() {
         events: [{ id: "floor:0", label: "Floor effect", start: 8, duration: 2,
           values: { asset: "local-effect", playableClass: "CustomControlClip" } }] }]
     };
+    const archives = new Map();
     let replacement = null;
     await page.route("**/api/mv-studio/game-stream?*", (route) => {
       const request = route.request().postDataJSON();
       imports.push(request);
       const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false },
-        ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}) };
+        ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}),
+        ...(request.originalBeforeMod ? { originalBeforeMod: true } : {}) };
       const project = { ...fullProject, ...replacement, source: { ...source, ...replacement?.source },
         ...(request.timelineOnly ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
     });
     await page.route("**/api/mv-studio/open?*", (route) => {
       const name = path.basename(route.request().postDataJSON().path);
-      const project = name === "original.json" ? fullProject : { ...fullProject, source: { kind: "mod" } };
+      const project = archives.get(name) || (name === "original.json" ? fullProject : name === "installed.json"
+        ? { ...fullProject, token: "b".repeat(32), name: "Installed MV", source: { ...fullProject.source,
+          pickerStageId: 5, timelineKey: "modified-timeline", timelineOverride: { revision: 1 } } }
+        : { ...fullProject, source: { kind: "mod" } });
       return route.fulfill({ json: { project } });
+    });
+    await page.route("**/api/mv-studio/save?*", (route) => {
+      const { project } = route.request().postDataJSON();
+      const name = `backup-${archives.size}.zip`;
+      archives.set(name, project);
+      return route.fulfill({ json: { path: path.join(library, "modded", name) } });
     });
     await page.route("**/api/unused-native-browser-*", (route) => {
       browserPreview.push(route.request().url()); return route.abort();
@@ -572,7 +585,25 @@ async function run() {
     assert.deepEqual(afterMismatch.project, beforeMismatch.project);
     assert.deepEqual(afterMismatch.history, beforeMismatch.history);
     assert.equal(afterMismatch.native.session, "native-3");
-    console.log("PASS: automatic original open, stage selection and stale draft guards, explicit Web mode, native free camera, and exact-source reimport in the real editor with a mock runtime");
+    replacement = null;
+    await page.evaluate(() => { nativeControls.stockCatalog = true; });
+    await openDraft("installed.json");
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-4");
+    await page.locator('.mv-clip[data-event="floor:0"]').click();
+    await page.locator("#mv-delete-clip").click();
+    const beforeComparison = await page.evaluate(() => MVStudio.getState().project);
+    await page.getByRole("button", { name: "Open pre-mod MV" }).click();
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-5");
+    assert.deepEqual(archives.get("backup-0.zip"), beforeComparison);
+    assert.equal(imports.at(-1).originalBeforeMod, true);
+    await page.getByRole("heading", { name: /Before modding/ }).waitFor();
+    await page.locator('.mv-clip[data-event="floor:0"]').waitFor();
+    assert(await page.evaluate(() => nativeCalls.some(({ command, target }) => command === "open" && target.stockCatalog === true)));
+    await page.getByRole("button", { name: "Return to saved edits" }).click();
+    await page.waitForFunction(() => MVStudio.getState().native?.session === "native-6");
+    assert.deepEqual(await page.evaluate(() => MVStudio.getState().project), beforeComparison);
+    assert.deepEqual(writes, []);
+    console.log("PASS: automatic original open, native free camera, exact-source reimport, and pre-mod comparison with draft recovery");
   } finally {
     if (browser) await browser.close();
     server.kill();

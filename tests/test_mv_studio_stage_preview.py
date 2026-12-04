@@ -2,8 +2,10 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+import sys
 import tempfile
 from pathlib import Path
+from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
@@ -204,6 +206,34 @@ class StagePreviewTests(unittest.TestCase):
         callback.assert_not_called()
         mv_studio._timeline.assert_called_once()
         self.assertTrue(mv_studio._timeline.call_args.kwargs["timeline_only"])
+
+    def test_pre_mod_import_resolves_private_stock_catalog_and_retains_source(self):
+        store = ModuleType("mv_studio_stock")
+        destinations = []
+
+        def prepare(root, *, asset_id, destination, cancelled):
+            self.assertEqual((root, asset_id), (self.root, 11))
+            self.assertTrue(callable(cancelled))
+            destination.mkdir()
+            destinations.append(destination)
+
+        def resolve(root, **selection):
+            self.assertEqual(root, self.root)
+            self.assertEqual(selection["catalog_path"], destinations[-1])
+            self.assertTrue(destinations[-1].is_dir())
+            self.assertEqual(selection["catalog_language"], "en")
+            return {**self.selection, "pickerStageId": 0}
+
+        store.prepare_stock_mv_snapshot = prepare
+        with patch.dict(sys.modules, {"mv_studio_stock": store}), patch.object(mv_studio_game, "resolve", side_effect=resolve):
+            project = self.import_game(timeline_only=True, original_before_mod=True)
+            with patch.object(mv_studio, "_native", return_value=b"timeline"):
+                preview = self.import_game(preview_of="a" * 32, picker_stage_id=0, original_before_mod=True)
+        self.assertEqual(project["source"], preview["source"])
+        self.assertIs(project["source"]["originalBeforeMod"], True)
+        self.assertEqual(project["source"]["pickerStageId"], 0)
+        self.assertTrue(all(not path.exists() for path in destinations))
+        self.assertFalse(self.import_game()["source"].get("originalBeforeMod", False))
 
     def test_web_preview_keeps_a_resolved_picker_stage_including_zero(self):
         self.selection["pickerStageId"] = 0
