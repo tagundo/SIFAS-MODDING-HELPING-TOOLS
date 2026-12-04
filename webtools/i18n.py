@@ -4632,6 +4632,38 @@ _MV_LAYOUT_TRANSLATIONS = {
         "드래그하거나 화살표 키로 무대와 패널의 크기를 조절합니다. Home 키는 기본 크기로, End 키는 패널을 최대 크기로 바꾸며, Enter 키는 패널을 숨기거나 다시 표시합니다.",
         "ドラッグするか矢印キーで、ステージとパネルの大きさを調整します。Homeキーで標準の大きさに戻し、Endキーでパネルを最大にし、Enterキーでパネルを隠す・再表示します。",
     ),
+    "The selected MV has no verified before-mod catalog.": (
+        "선택한 MV의 모드 적용 전 카탈로그를 확인할 수 없습니다.",
+        "選んだMVのMOD適用前のカタログを確認できません。",
+    ),
+    "Choose a new app-owned preview catalog directory.": (
+        "앱 전용 미리보기 카탈로그에 새 폴더를 선택하세요.",
+        "アプリ専用のプレビューカタログには新しいフォルダーを選んでください。",
+    ),
+    "The installed Global Android catalogs are incomplete.": (
+        "설치된 글로벌 Android 카탈로그가 완전하지 않습니다.",
+        "インストール済みのグローバル版Androidカタログが不完全です。",
+    ),
+    "The installed Global Android catalogs changed during preview preparation.": (
+        "미리보기를 준비하는 동안 설치된 글로벌 Android 카탈로그가 변경되었습니다.",
+        "プレビューの準備中に、インストール済みのグローバル版Androidカタログが変更されました。",
+    ),
+    "Preparing the before-mod catalog was cancelled.": (
+        "모드 적용 전 카탈로그 준비가 취소되었습니다.",
+        "MOD適用前のカタログの準備をキャンセルしました。",
+    ),
+    "Preparing the before-mod catalog took too long.": (
+        "모드 적용 전 카탈로그를 준비하는 데 시간이 너무 오래 걸렸습니다.",
+        "MOD適用前のカタログの準備に時間がかかりすぎました。",
+    ),
+    "The Global Android MV catalog is unavailable.": (
+        "글로벌 Android MV 카탈로그를 사용할 수 없습니다.",
+        "グローバル版AndroidのMVカタログを利用できません。",
+    ),
+    "Choose a Global Android game MV for the private catalog.": (
+        "앱 전용 카탈로그에서 열 글로벌 Android 게임 MV를 선택하세요.",
+        "アプリ専用カタログで開くグローバル版AndroidのゲームMVを選んでください。",
+    ),
 }
 for _source, (_korean, _japanese) in _MV_LAYOUT_TRANSLATIONS.items():
     _TABLES["ko"][_source] = _korean

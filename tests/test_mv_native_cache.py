@@ -44,6 +44,17 @@ class NativeMVCacheTests(unittest.TestCase):
             self.root / "assets/db/gl/asset_a_en.db", deck_type=1,
         )
 
+    def test_uses_the_private_catalog_but_keeps_the_installed_pack_source(self):
+        private = self.root / "snapshot" / "gl"
+        private.mkdir(parents=True)
+        for name in ("masterdata.db", "asset_a_en.db"):
+            (private / name).write_bytes(b"private catalog")
+        with patch.object(cache.game, "_remote_pack", return_value=self.raw):
+            cache.prepare_native_mv_packs(self.root, **self.start, catalog_path=private)
+        self.catalogue.assert_called_once_with(
+            self.root, 1, 2, 3, private / "masterdata.db", private / "asset_a_en.db", deck_type=2,
+        )
+
     def test_corrupt_or_cancelled_download_leaves_no_published_files(self):
         with patch.object(cache.game, "_remote_pack", side_effect=(self.raw, b"!UTFaudio")):
             with self.assertRaisesRegex(ValueError, "asset header"):

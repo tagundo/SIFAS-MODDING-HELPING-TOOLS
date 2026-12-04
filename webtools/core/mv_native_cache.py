@@ -101,7 +101,7 @@ def _cutin_sections(master, catalog):
 def _catalogue_packs(repo_root, live_id, asset_id, stage_id, master_path, catalog_path, *, deck_type=suits.DEFAULT_DECK):
     chosen = studio.resolve(repo_root, region="gl", platform="android", language="en",
                             live_id=live_id, asset_id=asset_id, picker_stage_id=stage_id,
-                            deck={"deckType": deck_type})
+                            deck={"deckType": deck_type}, catalog_path=master_path.parent)
     if (chosen["assetCatalog"] != catalog_path.name or not chosen["timeline"]["available"] or
             not chosen["stage"]["model"]["available"] or not chosen["audio"]["acb"]):
         raise ValueError("The selected original GL Android MV assets are unavailable.")
@@ -226,7 +226,7 @@ def _write_pack(staged, repo_root, pack, extractor, job):
 
 
 def prepare_native_mv_packs(repo_root, *, live_id, asset_id, stage_id, destination, cancelled=None,
-                            deck_type=suits.DEFAULT_DECK):
+                            deck_type=suits.DEFAULT_DECK, catalog_path=None):
     """Install a GL Android English selection into the app-owned Unity pack root."""
     if (any(type(value) is not int or not 0 < value < 1 << 31 for value in (live_id, asset_id)) or
             type(stage_id) is not int or not 0 <= stage_id < 1 << 31 or type(deck_type) is not int or
@@ -243,7 +243,8 @@ def prepare_native_mv_packs(repo_root, *, live_id, asset_id, stage_id, destinati
         job.check()
     try:
         job.check()
-        paths = tuple(root / "assets/db/gl" / name for name in ("masterdata.db", "asset_a_en.db"))
+        catalog = root / "assets/db/gl" if catalog_path is None else studio._gl_android_catalog_path(catalog_path)
+        paths = tuple(catalog / name for name in ("masterdata.db", "asset_a_en.db"))
         before = _catalog_stamp(paths)
         packs = _catalogue_packs(root, live_id, asset_id, stage_id, *paths, deck_type=deck_type)
         extractor = game._extractor()

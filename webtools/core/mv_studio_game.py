@@ -62,6 +62,16 @@ def _asset_catalogs(root, region, platform, language):
     return [path for locale in locales if (path := directory / f"{prefix}{locale}.db").is_file()]
 
 
+def _gl_android_catalog_path(value):
+    """Open the exact app-chosen English Global catalog directory."""
+    path = Path(value)
+    if (path.name != "gl" or not path.is_absolute() or path.resolve() != path or not path.is_dir() or
+            any(not item.is_file() or item.is_symlink()
+                for item in (path / "masterdata.db", path / "asset_a_en.db"))):
+        raise ValueError("The Global Android MV catalog is unavailable.")
+    return path
+
+
 def _variant_rows(db, selected=None):
     # The client's MV stage picker lists m_live_mv rows by their live_stage_master_id
     # (SelectableStageVO), but Live3DDM.GetMvLive3DAssetVO loads the stage scene and
@@ -481,7 +491,7 @@ def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", co
     `costumes` optionally pins {position: suit id or {"suit", "viewStatus"}} over the chain.
     `picker_stage_id` selects an exact original MV menu row. `catalog_language` pins
     the original player's asset catalog while keeping the requested display language.
-    `catalog_path` selects the app's private GL Android stock catalog for this import."""
+    The Android host can provide a private before-mod directory as `catalog_path`."""
     costumes = _pinned_costumes(costumes)
     root, region, _, language = _selection(repo_root, region, platform, language)
     ids = _identity(live_id), _identity(asset_id)
@@ -489,13 +499,14 @@ def resolve(repo_root, *, region, platform, live_id, asset_id, language="en", co
     master_path = root / "assets/db" / region / "masterdata.db"
     if catalog_path is None:
         catalogs = _asset_catalogs(root, region, platform, language)
+        if catalog_language is not None:
+            catalogs = [path for path in catalogs if path.name.endswith("_" + catalog_language + ".db")]
     else:
-        if (region, platform) != ("gl", "android"):
-            raise ValueError("The pre-mod MV is only available for Global Android.")
-        master_path = Path(catalog_path) / "masterdata.db"
-        catalogs = [Path(catalog_path) / "asset_a_en.db"]
-    if catalog_language is not None:
-        catalogs = [path for path in catalogs if path.name.endswith("_" + catalog_language + ".db")]
+        if region != "gl" or platform != "android" or catalog_language not in (None, "en"):
+            raise ValueError("Choose a Global Android game MV for the private catalog.")
+        directory = _gl_android_catalog_path(catalog_path)
+        master_path = directory / "masterdata.db"
+        catalogs = [directory / "asset_a_en.db"]
     if not catalogs:
         raise ValueError("The selected region has no " + PLATFORMS[platform] + " asset catalog.")
     extractor = game._extractor()
