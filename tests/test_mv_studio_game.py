@@ -113,10 +113,61 @@ class MVGameCatalogTests(unittest.TestCase):
         self.assertEqual(rows[1]["variants"][0]["source"], "difficulty")
         # The picker tells same-named stages apart and marks lives the client's MV screen lacks.
         self.assertEqual([row.get("inMvList") for row in rows], [True, False])
+        self.assertEqual([row["performance"] for row in rows], ["unknown", "unknown"])
         self.assertEqual(rows[1]["variants"][0]["scene"], "scene_stage")
         self.assertEqual(self.selection(live=13)["stage"]["sceneName"], "scene_stage")
         with self.assertRaisesRegex(ValueError, "no longer available"):
             self.selection(live=14)
+
+    def test_catalog_classifies_songs_by_the_original_cast_and_official_acts(self):
+        # The original cast, group and unit IDs of representative Global and Japan songs.
+        examples = (
+            (10001, 1, None, "muse", [1, 4, 3, 6, 2, 8, 9, 5, 7]),
+            (10005, 1, 2, "bibi", [9, 2, 6]),
+            (11001, 2, None, "aqours", [101, 102, 108, 106, 109, 105, 107, 104, 103]),
+            (11021, 2, 99, "aqours", [101, 102, 105]),
+            (12001, 3, None, "niji", [201, 207, 204, 203, 202, 206, 205, 209, 208]),
+            (12035, 3, None, "solo", [211]),
+            (12036, 3, None, "niji", [211]),  # Conflicting solo cast and named ensemble.
+            (70000, 1, 2, "bibi", [9, 2, 6]),  # Registered song with inherited metadata.
+        )
+        directory = self.root / "assets/db/gl"
+        with closing(sqlite3.connect(directory / "masterdata.db")) as db, db:
+            db.executescript("""
+                ALTER TABLE m_live ADD member_group INTEGER;
+                ALTER TABLE m_live ADD member_unit INTEGER;
+                ALTER TABLE m_live ADD original_deck_name TEXT;
+                ALTER TABLE m_member ADD name TEXT;
+                CREATE TABLE m_member_group (member_group INTEGER PRIMARY KEY, group_name TEXT);
+                CREATE TABLE m_member_unit (member_unit INTEGER PRIMARY KEY, unit_name TEXT);
+                CREATE TABLE _elichika_mv_studio_song (live_id INTEGER PRIMARY KEY);
+                INSERT INTO m_member_group VALUES (1, 'k.muse'), (2, 'k.aqours'), (3, 'k.niji');
+                INSERT INTO m_member_unit VALUES (2, 'k.bibi');
+                INSERT INTO m_member (id, name) VALUES (211, 'k.solo');
+                INSERT INTO _elichika_mv_studio_song VALUES (70000);
+            """)
+            for live, group, unit, deck_name, members in examples:
+                db.execute("INSERT INTO m_live (live_id,name,live_member_mapping_id,member_group,member_unit,original_deck_name) "
+                           "VALUES (?, 'Misleading title', ?, ?, ?, ?)", (live, live, group, unit, "k." + deck_name))
+                db.execute("INSERT INTO m_live_mv VALUES (?,7,1,31)", (live,))
+                db.execute("INSERT INTO m_live_difficulty VALUES (?,31,?)", (live, live * 100 + 3))
+                db.executemany("INSERT INTO m_live_member_mapping VALUES (?,?,?,0,NULL)",
+                               [(live, index, member) for index, member in enumerate(members, 1)])
+        with closing(sqlite3.connect(directory / "dictionary_en_k.db")) as db, db:
+            db.executemany("INSERT INTO m_dictionary VALUES (?,?)", [
+                ("muse", "μ&apos;s"), ("aqours", "Aqours"), ("niji", "Nijigasaki High School Idol Club"), ("bibi", "BiBi")])
+        for native_only in (False, True):
+            songs = {song["id"]: song for song in studio.catalog(self.root, region="gl", native_only=native_only)["songs"]}
+            self.assertEqual([songs[live]["performance"] for live, *_ in examples],
+                             ["group", "group", "group", "group", "group", "solo", "unknown", "unknown"])
+            self.assertEqual(songs[10001]["group"], {"id": "group:1", "label": "μ's"})
+            self.assertEqual(songs[10005]["group"], songs[10001]["group"])
+            self.assertEqual(songs[10005]["unit"], {"id": "unit:2", "label": "BiBi"})
+            self.assertEqual(songs[11001]["group"], {"id": "group:2", "label": "Aqours"})
+            self.assertEqual(songs[11021]["group"], songs[11001]["group"])
+            self.assertNotIn("unit", songs[11021])
+            self.assertEqual(songs[12035]["group"], {"id": "group:3", "label": "Nijigasaki High School Idol Club"})
+            self.assertNotIn("group", songs[70000])
 
     def test_stage_model_follows_the_3d_asset_not_the_mv_picker_stage(self):
         # Like 11072 position 3: m_live_mv lists picker stage bg0001 (1000101), but the

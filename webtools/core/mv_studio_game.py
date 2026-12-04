@@ -106,31 +106,70 @@ def _display(extractor, dictionary, raw, fallback):
     return html.unescape(str(value or fallback))[:260]
 
 
+def _act_labels(extractor, dictionary, rows, kind):
+    acts = {}
+    for identity, name in rows:
+        label = _display(extractor, dictionary, name, "").strip()
+        if type(identity) is int and identity > 0 and label and not label.startswith("k."):
+            acts[identity] = {"id": f"{kind}:{identity}", "label": label}
+    return acts
+
+
+def _song_classifications(db, live_ids, extractor, dictionary):
+    groups = _act_labels(extractor, dictionary, _rows(db, "SELECT member_group,group_name FROM m_member_group"), "group")
+    units = _act_labels(extractor, dictionary, _rows(db, "SELECT member_unit,unit_name FROM m_member_unit"), "unit")
+    member_names = {name: identity for identity, name in _rows(db, "SELECT id,name FROM m_member") if name}
+    registered = {live_id for live_id, in _rows(db, "SELECT live_id FROM _elichika_mv_studio_song")}
+    casts, result = {}, {}
+    for live_id, mapping_id, group_id, unit_id, deck_name in _rows(db, """
+            SELECT live_id,live_member_mapping_id,member_group,member_unit,original_deck_name FROM m_live
+            """):
+        # MV Studio registrations copy a template's cast and artist tags even when the song audio is replaced.
+        if live_id not in live_ids or live_id in registered:
+            continue
+        if mapping_id not in casts:
+            positions = mv_studio_suits.members_by_position(mv_studio_suits.mapping(db, mapping_id), mv_studio_suits.DECK_ORIGINAL)
+            casts[mapping_id] = {member["member"] for member in positions.values()}
+        members = casts[mapping_id]
+        singer = member_names.get(deck_name)
+        performance = "unknown"
+        # Stock solo songs name their original performer. A conflicting deck name and cast leaves the type unknown.
+        if len(members) == 1 and (not deck_name or singer in members):
+            performance = "solo"
+        elif len(members) > 1 and singer is None:
+            performance = "group"
+        result[live_id] = {"performance": performance,
+                           **({"group": groups[group_id]} if group_id in groups else {}),
+                           **({"unit": units[unit_id]} if unit_id in units else {})}
+    return result
+
+
 def catalog(repo_root, *, region="", platform="android", language="en", search="", native_only=False):
     if not isinstance(search, str) or len(search) > 120:
         raise ValueError("Choose a valid MV search.")
     root, region, regions, language = _selection(repo_root, region, platform, language)
     extractor = game._extractor()
-    with closing(game._readonly(root / "assets/db" / region / "masterdata.db")) as db:
-        rows = _variant_rows(db)
-        native_difficulties = {}
-        if native_only and "live_difficulty_id" in _columns(db, "m_live_difficulty"):
-            # Unity's original deck picker takes a chart ID, while the selected
-            # MV stage tab is identified separately by m_live_mv.
-            native_difficulties = {
-                (live, asset): difficulty
-                for live, asset, difficulty in _rows(db, """
-                    SELECT d.live_id, d.live_3d_asset_master_id, MIN(d.live_difficulty_id)
-                    FROM m_live_difficulty d
-                    WHERE d.live_difficulty_id BETWEEN 1 AND 2147483647
-                    AND EXISTS (SELECT 1 FROM m_live_mv mv WHERE mv.live_id=d.live_id
-                        AND mv.live_3d_asset_master_id=d.live_3d_asset_master_id)
-                    GROUP BY d.live_id, d.live_3d_asset_master_id
-                """)
-            }
     by_song, variants = {}, set()
     dictionary = game._dictionary(root, region, language)
     try:
+        with closing(game._readonly(root / "assets/db" / region / "masterdata.db")) as db:
+            db.execute("BEGIN")
+            rows = _variant_rows(db)
+            classifications = _song_classifications(db, {row[0] for row in rows}, extractor, dictionary)
+            native_difficulties = {}
+            if native_only and "live_difficulty_id" in _columns(db, "m_live_difficulty"):
+                # The original deck picker takes a chart ID and the MV stage tab takes the m_live_mv stage ID.
+                native_difficulties = {
+                    (live, asset): difficulty
+                    for live, asset, difficulty in _rows(db, """
+                        SELECT d.live_id, d.live_3d_asset_master_id, MIN(d.live_difficulty_id)
+                        FROM m_live_difficulty d
+                        WHERE d.live_difficulty_id BETWEEN 1 AND 2147483647
+                        AND EXISTS (SELECT 1 FROM m_live_mv mv WHERE mv.live_id=d.live_id
+                            AND mv.live_3d_asset_master_id=d.live_3d_asset_master_id)
+                        GROUP BY d.live_id, d.live_3d_asset_master_id
+                    """)
+                }
         for live, asset, title, stage, scene, stage_id, position, mv_only, priority, picker_stage in rows:
             key = (live, asset)
             difficulty = native_difficulties.get(key)
@@ -143,7 +182,8 @@ def catalog(repo_root, *, region="", platform="android", language="en", search="
             variants.add(key)
             if live not in by_song:
                 by_song[live] = {"id": live, "title": _display(extractor, dictionary, title, str(live)),
-                                 "variants": [], "mvOnly": bool(mv_only)}
+                                 "variants": [], "mvOnly": bool(mv_only),
+                                 **classifications.get(live, {"performance": "unknown"})}
             label = _display(extractor, dictionary, stage, scene or str(asset))
             by_song[live]["variants"].append({"id": asset, "label": label, "stageId": stage_id,
                                                "pickerStageId": picker_stage,
