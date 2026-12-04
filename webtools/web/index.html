@@ -467,6 +467,16 @@
           </details>
         </div>
       </div>
+      <div id="mv-native-controls" class="mv-native-controls" hidden>
+        <button id="mv-native-toggle" type="button" aria-pressed="false">Original renderer</button>
+        <label id="mv-native-stage-row" hidden>
+          <span id="mv-native-stage-label" class="sr-only">Native MV stage</span>
+          <select id="mv-native-stage" aria-labelledby="mv-native-stage-label"></select>
+        </label>
+        <button id="mv-native-open" type="button" hidden>Open native MV</button>
+        <button id="mv-native-apply" type="button" hidden>Apply edits to game</button>
+        <span id="mv-native-status" class="mv-native-status" role="status" hidden></span>
+      </div>
       <p id="mv-status" class="mv-status" role="status" hidden></p>
       <div id="mv-save-result" class="mv-save-result" hidden></div>
       <div class="mv-workspace" id="mv-workspace">
@@ -761,6 +771,7 @@
   <script src="/static/mv-studio-register.js"></script>
   <script src="/static/mv-studio-apply.js"></script>
   <script src="/static/mv-studio-playback-clock.js"></script>
+  <script src="/static/mv-studio-native.js"></script>
   <script src="/static/mv-studio.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/viewer-game-assets.js"></script>

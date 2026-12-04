@@ -261,6 +261,11 @@ body:has(#tab-mv.active) > .tools-console-layout > main { padding: 6px; }
 .mv-asset-list small { margin-inline-start: 5px; color: var(--muted); }
 .mv-status { margin: 0 0 var(--mv-gap); color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
 .mv-status.mv-error { color: var(--err, #a22); }
+.mv-native-controls { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; margin-bottom: var(--mv-gap); }
+.mv-native-controls[hidden], .mv-native-controls [hidden] { display: none; }
+.mv-native-controls label { max-width: 100%; min-width: 0; }
+.mv-native-controls select { max-width: 100%; }
+.mv-native-status { color: var(--muted); font-size: .78rem; min-width: 0; overflow-wrap: anywhere; }
 .mv-save-result { margin-bottom: var(--mv-gap); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: .78rem; }
 .mv-save-result a { color: var(--accent); overflow-wrap: anywhere; }
 .mv-timeline { grid-area: timeline; min-width: 0; }

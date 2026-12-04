@@ -1,0 +1,382 @@
+/* MV Studio transport for the host's original SIFAS runtime. */
+(function (global) {
+  "use strict";
+
+  const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "viewport"]);
+  const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
+  const byId = (id) => document.getElementById(id);
+  const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
+  const labels = {
+    "Original renderer": ["원본 엔진", "元のゲームエンジン"],
+    "Web preview": ["웹 미리보기", "Webプレビュー"],
+    "Open native MV": ["원본 엔진으로 열기", "ゲームエンジンで開く"],
+    "Native MV stage": ["원본 MV 스테이지", "元のMVステージ"],
+    "Choose a stage": ["스테이지를 선택하세요", "ステージを選択"],
+    "Loading original engine…": ["원본 엔진 불러오는 중…", "元のゲームエンジンを読み込み中…"],
+    "Original engine ready": ["원본 엔진 준비됨", "元のゲームエンジンの準備完了"],
+    "This MV has no available game stage.": ["이 MV에 실행할 수 있는 게임 스테이지가 없습니다.", "このMVには再生できるゲームステージがありません。"],
+    "Load a game MV to use the original renderer.": ["원본 엔진을 사용하려면 게임 MV를 불러오세요.", "元のゲームエンジンを使うにはゲームのMVを読み込んでください。"],
+    "Reload native MV": ["원본 MV 다시 열기", "ゲームのMVを再読み込み"],
+    "Apply edits to game": ["게임에 편집 적용", "編集をゲームに適用"],
+    "Apply your timeline edits to the game, then reload the native MV.": ["타임라인 편집을 게임에 적용한 다음 원본 MV를 다시 여세요.", "タイムラインの編集をゲームに適用してから、MVを再読み込みしてください。"],
+    "The original MV engine did not respond.": ["원본 MV 엔진이 응답하지 않았습니다.", "元のMVエンジンが応答しませんでした。"],
+    "The original MV session ended.": ["원본 MV 세션이 종료됐습니다.", "元のMVセッションが終了しました。"],
+    "The original MV engine is unavailable.": ["원본 MV 엔진을 사용할 수 없습니다.", "元のMVエンジンを利用できません。"]
+  };
+
+  function nativeSource(project) {
+    const source = project?.source;
+    return source?.kind === "game" && ["gl", "jp"].includes(source.region)
+      && int(source.liveId, 1) && int(source.assetId, 1) ? source : null;
+  }
+
+  function nativeTargets(catalog, source) {
+    if (catalog?.region !== source.region || !Array.isArray(catalog?.songs)) return [];
+    const song = catalog.songs.find((value) => value?.id === source.liveId);
+    const seen = new Set();
+    return (Array.isArray(song?.variants) ? song.variants : []).filter((stage) => {
+      if (stage?.source !== "mv" || stage.id !== source.assetId || !int(stage.nativeDifficultyId, 1)
+          || !int(stage.pickerStageId, 0) || seen.has(stage.pickerStageId)) return false;
+      seen.add(stage.pickerStageId);
+      return true;
+    }).map((stage) => ({ stage, target: { region: source.region, liveId: source.liveId,
+      nativeDifficultyId: stage.nativeDifficultyId, pickerStageId: stage.pickerStageId, assetId: source.assetId } }));
+  }
+
+  function nativeViewport(element, shown) {
+    const viewport = global.visualViewport;
+    const viewportWidth = viewport?.width || global.innerWidth || 0;
+    const viewportHeight = viewport?.height || global.innerHeight || 0;
+    const rect = element.getBoundingClientRect();
+    const clamp = (value, total) => Math.max(0, Math.min(total, value));
+    const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+    const x = clamp(rect.left - left, viewportWidth);
+    const y = clamp(rect.top - top, viewportHeight);
+    const width = Math.max(0, clamp(rect.right - left, viewportWidth) - x);
+    const height = Math.max(0, clamp(rect.bottom - top, viewportHeight) - y);
+    return { x, y, width, height, viewportWidth, viewportHeight, visible: shown && width > 0 && height > 0 };
+  }
+
+  function receiveStatus(value) {
+    value = value?.status || value;
+    if (!value || typeof value.available !== "boolean" || !phases.has(value.phase) || !Array.isArray(value.actions)) return null;
+    const session = typeof value.session === "string" && value.session.length > 0 && value.session.length <= 128 ? value.session : null;
+    if (value.available && ["opening", "ready"].includes(value.phase) && !session) return null;
+    const duration = Number.isFinite(value.duration) && value.duration > 0 ? value.duration : 0;
+    const time = Number.isFinite(value.time) ? Math.max(0, duration ? Math.min(value.time, duration) : value.time) : 0;
+    return { available: value.available, phase: value.phase, session, time, duration,
+      playing: value.phase === "ready" && value.playing === true,
+      actions: value.actions.filter((action) => actions.has(action)) };
+  }
+
+  function createTransport(bridge) {
+    let next = 0;
+    const pending = new Map();
+    function receive(event) {
+      let reply;
+      try { reply = JSON.parse(event.data); } catch (_) { return; }
+      if (reply?.version !== 1 || typeof reply.ok !== "boolean") return;
+      const request = pending.get(reply.id);
+      if (!request) return;
+      pending.delete(reply.id);
+      global.clearTimeout(request.timeout);
+      if (reply.ok) request.resolve(reply.result);
+      else request.reject(new Error(typeof reply.error === "string" ? reply.error.slice(0, 512) : "The original MV engine is unavailable."));
+    }
+    if (typeof bridge.addEventListener === "function") bridge.addEventListener("message", receive);
+    else bridge.onmessage = receive;
+    return function send(command, values = {}, timeout = 6000) {
+      return new Promise((resolve, reject) => {
+        const id = ++next;
+        const cancel = () => {
+          pending.delete(id);
+          reject(new Error("The original MV engine did not respond."));
+        };
+        const timer = global.setTimeout(cancel, timeout);
+        pending.set(id, { resolve, reject, timeout: timer });
+        try { bridge.postMessage(JSON.stringify({ version: 1, id, command, ...values })); }
+        catch (_) { global.clearTimeout(timer); cancel(); }
+      });
+    };
+  }
+
+  function create(options) {
+    const controls = byId("mv-native-controls"), toggle = byId("mv-native-toggle");
+    const choices = byId("mv-native-stage"), chooseRow = byId("mv-native-stage-row");
+    const open = byId("mv-native-open"), apply = byId("mv-native-apply"), message = byId("mv-native-status");
+    let send, status, visible = false, active = false, locked = false;
+    let source, project, list = [], selected = null, opened = null, catalog, pending = false, notice = "";
+    let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
+    let queuedSeek = null, seeking = false;
+    const tr = (key) => labels[key]?.[options.language() === "ko" ? 0 : options.language() === "ja" ? 1 : -1] || key;
+    const capable = (name) => status?.available && status.actions.includes(name);
+    const ready = () => active && status?.phase === "ready" && status.session && opened
+      && opened.region === source?.region && opened.liveId === source.liveId && opened.assetId === source.assetId;
+    const can = (command) => Boolean(ready() && capable(command));
+    const sameStage = () => ready() && opened === selected;
+
+    function render() {
+      controls.hidden = !active && !capable("open");
+      toggle.textContent = tr(active ? "Web preview" : "Original renderer");
+      toggle.disabled = locked || pending;
+      toggle.setAttribute("aria-pressed", String(active));
+      chooseRow.hidden = !active || list.length <= 1;
+      choices.disabled = pending || locked;
+      open.hidden = !active || !list.length;
+      open.textContent = tr(sameStage() ? "Reload native MV" : "Open native MV");
+      const canOpen = capable("open") && (!opened || capable("close"));
+      open.disabled = pending || locked || !selected || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
+      apply.hidden = !active || !project?.nativeTimeline || !source;
+      apply.disabled = pending || locked;
+      apply.textContent = tr("Apply edits to game");
+      const key = notice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
+        : ready() ? "Original engine ready" : "");
+      message.textContent = tr(key);
+      message.hidden = !key;
+      options.onControls();
+    }
+
+    function setStatus(value, owner, order, allowNewSession = false) {
+      if (owner !== generation || !allowNewSession && order < applied) return;
+      const next = receiveStatus(value);
+      if (!next) return;
+      if (!allowNewSession && opened && status?.session && next.session !== status.session) {
+        if (next.phase === "closed" || !next.available || !next.session) {
+          opened = null;
+          notice = "The original MV session ended.";
+          status = next;
+          applied = order;
+          render();
+        }
+        return;
+      }
+      status = next;
+      applied = Math.max(applied, order);
+      render();
+      if (ready()) options.onTime(status);
+      updateViewport();
+    }
+
+    function connect() {
+      if (!send && typeof global.ElichikaOriginalMvNative?.postMessage === "function") {
+        send = createTransport(global.ElichikaOriginalMvNative);
+      }
+      return send;
+    }
+
+    async function poll() {
+      if (!visible || !connect()) return;
+      const owner = generation, order = ++sequence;
+      try {
+        const session = status?.session;
+        const value = await send("status", active && session ? { session } : {});
+        setStatus(value, owner, order);
+      } catch (error) {
+        if (owner === generation && active) { notice = error.message; render(); }
+      }
+      if (visible && active && owner === generation) schedulePoll();
+    }
+
+    function schedulePoll() {
+      global.clearTimeout(pollTimer);
+      pollTimer = global.setTimeout(poll, 250);
+    }
+
+    function fillChoices() {
+      const first = document.createElement("option");
+      byId("mv-native-stage-label").textContent = tr("Native MV stage");
+      first.value = ""; first.textContent = tr("Choose a stage");
+      choices.replaceChildren(first);
+      const titles = list.map(({ stage }) => options.stageLabel(stage));
+      for (const [index, { target }] of list.entries()) {
+        const option = document.createElement("option");
+        option.value = String(target.pickerStageId);
+        const title = titles[index];
+        option.textContent = titles.indexOf(title) !== titles.lastIndexOf(title) ? `${title} · #${target.pickerStageId}` : title;
+        choices.appendChild(option);
+      }
+      choices.value = selected ? String(selected.pickerStageId) : "";
+    }
+
+    async function prepare() {
+      catalog?.abort();
+      const owner = ++generation;
+      list = []; selected = null; fillChoices();
+      notice = source ? "" : "Load a game MV to use the original renderer.";
+      pending = !!source;
+      render();
+      if (!source) return;
+      const request = catalog = new AbortController(), expected = source;
+      try {
+        const data = await options.catalog(expected.region, request.signal);
+        if (owner !== generation) return;
+        list = nativeTargets(data, expected);
+        selected = list.length === 1 ? list[0].target : (list.find(({ target }) => target.pickerStageId === expected.pickerStageId)?.target || null);
+        fillChoices();
+        if (!list.length) notice = "This MV has no available game stage.";
+      } catch (error) {
+        if (owner === generation && error.name !== "AbortError") notice = error.message;
+      } finally {
+        if (owner === generation) { pending = false; catalog = null; render(); }
+      }
+    }
+
+    async function closeSession() {
+      const previous = opened, session = previous && status?.session;
+      if (session && capable("close")) await send("close", { session });
+      else if (session) {
+        if (!capable("pause")) throw new Error("The original MV engine is unavailable.");
+        await send("pause", { session });
+        if (capable("viewport")) await send("viewport", { session, viewport: nativeViewport(options.surface, false) });
+      }
+      if (opened === previous) { opened = null; queuedSeek = null; viewportKey = ""; }
+    }
+
+    async function openStage() {
+      if (open.disabled || !selected || !connect()) return;
+      const target = selected, owner = ++generation;
+      const session = sameStage() && capable("reload") ? status.session : null;
+      pending = true; notice = "";
+      render();
+      try {
+        if (!session) await closeSession();
+        if (owner !== generation) return;
+        const order = ++sequence;
+        const value = await send(session ? "reload" : "open", session ? { session, target } : { target }, 125000);
+        const next = receiveStatus(value);
+        if (owner !== generation) {
+          if (next?.session && next.actions.includes("close")) send("close", { session: next.session }).catch(() => {});
+          return;
+        }
+        if (!next || !next.available || !next.session || !["opening", "ready"].includes(next.phase)) {
+          throw new Error("The original MV engine is unavailable.");
+        }
+        opened = target;
+        setStatus(value, owner, order, true);
+        if (!visible && can("pause")) command("pause");
+      } catch (error) {
+        if (owner === generation) notice = error.message;
+      } finally {
+        if (owner === generation) { pending = false; render(); schedulePoll(); }
+      }
+    }
+
+    async function changeMode() {
+      if (locked) return;
+      if (!active) {
+        if (!capable("open")) return;
+        active = true;
+        options.onMode(true);
+        prepare();
+      } else {
+        active = false;
+        ++generation; catalog?.abort(); catalog = null;
+        global.clearTimeout(pollTimer);
+        pending = true; notice = "";
+        render();
+        try { await closeSession(); }
+        catch (error) {
+          pending = false; active = true; notice = error.message;
+          render(); schedulePoll(); return;
+        }
+        pending = false;
+        options.onMode(false);
+        render(); poll();
+      }
+    }
+
+    async function command(name, values = {}) {
+      if (!can(name)) return;
+      const owner = generation, order = ++sequence;
+      try {
+        const next = await send(name, { session: status.session, ...values });
+        setStatus(next, owner, order);
+      } catch (error) {
+        if (owner === generation) { notice = error.message; render(); }
+      }
+    }
+
+    async function seek(seconds) {
+      if (!can("seek")) return;
+      queuedSeek = Math.max(0, Math.min(status.duration, seconds));
+      if (seeking) return;
+      seeking = true;
+      try {
+        while (queuedSeek !== null && can("seek")) {
+          const time = queuedSeek;
+          queuedSeek = null;
+          await command("seek", { time });
+        }
+      } finally { seeking = false; }
+    }
+
+    function updateViewport() {
+      if (!opened || !capable("viewport") || !status?.session || viewportFrame && visible) return;
+      const publish = () => {
+        viewportFrame = 0;
+        if (!opened || !capable("viewport") || !status?.session) return;
+        const viewport = nativeViewport(options.surface, visible && active && !document.querySelector("dialog[open]"));
+        const key = JSON.stringify(viewport);
+        if (key === viewportKey) return;
+        viewportKey = key;
+        const owner = generation;
+        send("viewport", { session: status.session, viewport }).catch((error) => {
+          if (owner === generation) { viewportKey = ""; notice = error.message; render(); }
+        });
+      };
+      if (visible) viewportFrame = global.requestAnimationFrame(publish);
+      else {
+        if (viewportFrame) global.cancelAnimationFrame(viewportFrame);
+        publish();
+      }
+    }
+
+    toggle.addEventListener("click", changeMode);
+    open.addEventListener("click", openStage);
+    apply.addEventListener("click", () => {
+      options.openApply();
+      notice = "Apply your timeline edits to the game, then reload the native MV.";
+      render();
+    });
+    choices.addEventListener("change", () => {
+      selected = list.find(({ target }) => String(target.pickerStageId) === choices.value)?.target || null;
+      render();
+    });
+    if (global.ResizeObserver) new global.ResizeObserver(updateViewport).observe(options.surface);
+    global.addEventListener("resize", updateViewport);
+    global.addEventListener("scroll", updateViewport, true);
+    global.visualViewport?.addEventListener("resize", updateViewport);
+    global.visualViewport?.addEventListener("scroll", updateViewport);
+    global.addEventListener("pagehide", (event) => { if (!event.persisted) closeSession().catch(() => {}); });
+
+    return {
+      get active() { return active; }, get status() { return status; }, can,
+      seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command,
+      setLocked: (value) => { if (locked !== value) { locked = value; render(); } },
+      setProject: (value) => {
+        if (project === value) return;
+        project = value; source = nativeSource(value);
+        if (!active) return;
+        if (!opened) { prepare(); return; }
+        const owner = ++generation;
+        pending = true; render();
+        closeSession().then(() => {
+          if (owner === generation) prepare();
+        }).catch((error) => {
+          if (owner === generation) { pending = false; notice = error.message; render(); }
+        });
+      },
+      setVisible: (value) => {
+        if (visible === value) return;
+        visible = value;
+        global.clearTimeout(pollTimer);
+        if (visible) poll();
+        else if (can("pause")) command("pause");
+        updateViewport();
+      },
+      updateLanguage: () => { fillChoices(); render(); }
+    };
+  }
+
+  global.MVStudioNative = Object.freeze({ create, nativeTargets, nativeViewport, receiveStatus, createTransport });
+})(window);

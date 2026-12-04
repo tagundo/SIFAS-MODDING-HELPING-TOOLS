@@ -30,6 +30,7 @@
   const finite = Number.isFinite;
   const basename = (path) => text(path).split(/[\\/]/).pop();
   let settings, scene, project, selected, pending, gameImport, catalogRequest, catalogIndex = [], songs = [];
+  let nativePlayback;
   let visible = false, playing = false, time = 0, frame = 0, pixelsPerSecond = 1;
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
   let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer;
@@ -239,7 +240,8 @@
     if (now !== undefined && now - lastReadout < 100) return;
     lastReadout = now ?? performance.now();
     seekInput.value = time;
-    const label = formatTime(time) + " / " + formatTime(project ? project.duration : 0);
+    const duration = nativePlayback?.active && nativePlayback.status?.duration || project?.duration || 0;
+    const label = formatTime(time) + " / " + formatTime(duration);
     setText(timeOutput, label);
   }
 
@@ -249,6 +251,10 @@
   }
 
   function seek(seconds, changeAudio = true, deferDraw = false) {
+    if (nativePlayback?.active) {
+      if (changeAudio) nativePlayback.seek(seconds);
+      return;
+    }
     cancelScrub();
     time = clamp(finite(seconds) ? seconds : 0, 0, project ? project.duration : 0);
     if (changeAudio && audio.hasAttribute("src")) audio.currentTime = Math.max(0, time + audioOffset());
@@ -264,6 +270,7 @@
   // the latest time, and draw in that frame. Playback keeps the direct seek.
   let scrubTime = null, scrubFrame = 0;
   function scrubTo(seconds) {
+    if (nativePlayback?.active) return nativePlayback.seek(seconds);
     if (playing || !global.requestAnimationFrame) return seek(seconds, true, true);
     time = clamp(finite(seconds) ? seconds : 0, 0, project ? project.duration : 0);
     scrubTime = time;
@@ -301,13 +308,27 @@
       if (now - lastTimeEmit < 100) return;
       lastTimeEmit = now;
     } else lastTimeEmit = performance.now();
-    callPlugins("timeChanged", time, { playing });
+    callPlugins("timeChanged", time, { playing: currentPlaying() });
+  }
+
+  function currentPlaying() {
+    return nativePlayback?.active ? nativePlayback.status?.playing === true : playing;
   }
 
   function updatePlayButton() {
     const control = byId("mv-play");
-    setText(control, t(playing ? "Pause" : "Play"));
-    control.setAttribute("aria-pressed", String(playing));
+    const running = currentPlaying();
+    setText(control, t(running ? "Pause" : "Play"));
+    control.setAttribute("aria-pressed", String(running));
+    nativePlayback?.setLocked(!!pending || !!gameImport || previewLoading);
+    if (nativePlayback?.active) {
+      const canSeek = nativePlayback.can("seek") && nativePlayback.status.duration > 0;
+      control.disabled = !nativePlayback.can(running ? "pause" : "play");
+      byId("mv-rewind").disabled = !canSeek;
+      seekInput.disabled = !canSeek;
+      seekInput.max = nativePlayback.status?.duration || 0;
+      return;
+    }
     const empty = !project || !project.duration;
     control.disabled = empty || previewLoading || !!gameImport;
     byId("mv-rewind").disabled = empty || !!gameImport;
@@ -316,6 +337,14 @@
   }
 
   function pause() {
+    if (nativePlayback?.active) {
+      if (currentPlaying()) return nativePlayback.command("pause");
+      return;
+    }
+    return pauseWebPreview();
+  }
+
+  function pauseWebPreview() {
     const wasPlaying = playing;
     playing = false;
     if (frame) cancelAnimationFrame(frame);
@@ -342,6 +371,7 @@
   }
 
   function togglePlayback() {
+    if (nativePlayback?.active) return nativePlayback.command(currentPlaying() ? "pause" : "play");
     if (playing) return pause();
     if (!project || !project.duration || !visible || previewLoading || gameImport) return;
     flushScrub();
@@ -1707,6 +1737,11 @@
 
   function renderPreviewStatus() {
     const hint = byId("mv-empty-preview");
+    if (nativePlayback?.active) {
+      hint.hidden = true;
+      byId("mv-preview-controls").hidden = true;
+      return;
+    }
     const hasModels = !!(scene && project && (project.stage?.glb || (project.performers || []).some((actor) => actor.glb) ||
       (project.assets || []).some((asset) => ["effect", "props", "background"].includes(asset.kind) && asset.previewUrl)));
     const loading = previewLoading || !!gameImport;
@@ -2004,7 +2039,7 @@
       project: () => project || null,
       time: () => time,
       duration: () => project ? project.duration : 0,
-      playing: () => playing,
+      playing: () => currentPlaying(),
       pause,
       seek: (seconds, { audio: changeAudio = true, defer = false } = {}) => { if (project) seek(seconds, changeAudio, defer); },
       selection: () => activeEvent(),
@@ -2094,6 +2129,7 @@
   }
 
   function ensureScene() {
+    if (nativePlayback?.active) return null;
     if (!scene && global.MVStudioScene) {
       scene = global.MVStudioScene.create(byId("mv-scene"), { onError: showError, onWarning: previewWarning,
         visible: visible && !document.hidden, screenFade: byId("mv-screen-fade").checked });
@@ -2102,6 +2138,41 @@
       if (antiAliasingMode) scene.setAntiAliasing?.(true);
     }
     return scene;
+  }
+
+  function setWebSoundtrack(value) {
+    const source = resource(value?.soundtrack?.url);
+    if (source) {
+      if (audio.src !== source) audio.src = source;
+    } else if (audio.hasAttribute("src")) {
+      audio.removeAttribute("src"); audio.load();
+    }
+  }
+
+  async function changeRenderer(useNative) {
+    cancelScrub();
+    if (useNative) {
+      pauseWebPreview();
+      setWebSoundtrack(null);
+      if (scene) { scene.dispose(); scene = null; }
+      renderPreviewStatus();
+      updatePlayButton();
+      return;
+    }
+    if (!project) { renderPreviewStatus(); updatePlayButton(); return; }
+    const current = project, restored = ensureScene();
+    setWebSoundtrack(current);
+    previewLoading = !!restored;
+    renderPreviewStatus(); updatePlayButton();
+    try {
+      await restored?.load(current);
+      if (restored === scene && current === project) seek(time);
+    } catch (error) { showError(error); }
+    finally {
+      if (restored === scene && current === project) {
+        previewLoading = false; renderPreviewStatus(); updatePlayButton();
+      }
+    }
   }
 
   // carry: a costume re-import of the same MV keeps the timeline edits and history (§5.5).
@@ -2113,14 +2184,10 @@
     cancelScrub();
     pause();
     ensureScene();
-    const source = resource(next.soundtrack && next.soundtrack.url);
-    if (source) {
-      if (audio.src !== source) audio.src = source;
-    } else if (audio.hasAttribute("src")) {
-      audio.removeAttribute("src"); audio.load();
-    }
+    if (!nativePlayback?.active) setWebSoundtrack(next);
     const previous = selected;
     project = next;
+    nativePlayback?.setProject(next);
     // Gates are decided on the data as loaded, before any carried edit (blends: or on the
     // clips' originals, for a project saved with edits).
     ({ extrapolation: extrapolationGates, blends: blendGates } = computeGates(next));
@@ -2141,7 +2208,8 @@
       const ready = scene && scene.load(next, { reuseOutfit, reuseStage, ...(onLoadProgress ? { onProgress: onLoadProgress } : {}) });
       if (scene) scene.setVisible(visible && !document.hidden);
       render();
-      seek(playhead);
+      if (nativePlayback?.active) { time = playhead; syncPosition(); }
+      else seek(playhead);
       if (previous && !selected) callPlugins("selectionChanged", null);
       callPlugins("projectChanged", { reason });
       await ready;
@@ -2157,6 +2225,7 @@
     if (pending) return false;
     const controller = new AbortController();
     pending = controller;
+    nativePlayback?.setLocked(true);
     byId("mv-save-result").hidden = true;
     byId("mv-import-game").disabled = byId("mv-open").disabled = byId("mv-save").disabled = byId("mv-export-timeline").disabled = true;
     updateHistoryButtons();
@@ -2172,6 +2241,7 @@
       renderPerformers();
       renderSoundtrack();
       updateHistoryButtons();
+      updatePlayButton();
     }
   }
 
@@ -2829,9 +2899,10 @@
   function setVisible(value) {
     if (!settings) return;
     visible = value;
+    nativePlayback?.setVisible(value && !document.hidden);
     if (scene) scene.setVisible(visible && !document.hidden);
     if (!visible) {
-      pause();
+      if (!nativePlayback?.active) pauseWebPreview();
       if (byId("mv-game-picker").open) byId("mv-game-picker").close();
     }
     if (visible) {
@@ -2932,6 +3003,22 @@
     settings = options;
     seekInput = byId("mv-seek");
     timeOutput = byId("mv-time");
+    if (global.MVStudioNative) nativePlayback = global.MVStudioNative.create({
+      surface: byId("mv-scene"), language: () => settings.language(),
+      catalog: (region, signal) => {
+        const platform = global.ElichikaPlatform?.info().platform === "ios" ? "ios" : "android";
+        return request("catalog?" + new URLSearchParams({ region, platform, native: "1" }), undefined, signal);
+      },
+      stageLabel: gameVariantLabel,
+      openApply: () => byId("mv-apply-open")?.click(),
+      onMode: changeRenderer,
+      onTime: (status) => {
+        time = status.time;
+        syncPosition();
+        emitTime(performance.now());
+      },
+      onControls: updatePlayButton
+    });
     history = global.MVStudioEditHistory.create({ getProject: () => project, onChange: historyChanged, limit: 200, onBegin: gestureBegan,
       compareView: (track, event) => {
         const view = global.MVStudioEditHistory.editedView(event);
@@ -2960,7 +3047,7 @@
     byId("mv-export-timeline").addEventListener("click", () => {
       if (project && project.nativeTimeline) saveResult("export-timeline", "Exporting native timeline…", "Native timeline exported.");
     });
-    byId("mv-rewind").addEventListener("click", () => { pause(); seek(0); });
+    byId("mv-rewind").addEventListener("click", async () => { await pause(); seek(0); });
     byId("mv-play").addEventListener("click", togglePlayback);
     byId("mv-camera-mode").addEventListener("change", (event) => { if (scene) scene.setCamera(event.target.value); });
     byId("mv-screen-fade").addEventListener("change", (event) => { if (scene) scene.setScreenFade(event.target.checked); });
@@ -2987,8 +3074,9 @@
       catalogIndex = [];
     });
     document.addEventListener("visibilitychange", () => {
+      nativePlayback?.setVisible(visible && !document.hidden);
       if (scene) scene.setVisible(visible && !document.hidden);
-      if (document.hidden) pause();
+      if (document.hidden && !nativePlayback?.active) pauseWebPreview();
     });
     global.addEventListener("pagehide", (event) => {
       pause();
@@ -3009,10 +3097,11 @@
     render();
   }
 
-  global.MVStudio = Object.freeze({ mount, setVisible, updateLanguage: () => { if (settings) render(); }, open, save,
+  global.MVStudio = Object.freeze({ mount, setVisible, updateLanguage: () => { if (settings) { nativePlayback?.updateLanguage(); render(); } }, open, save,
     getState: () => {
       const size = history ? history.size() : { undo: 0, redo: 0 };
-      return { visible, playing, time, selection: selected && { ...selected }, project: project && copy(project), tab: activeTab,
+      return { visible, playing: currentPlaying(), time, selection: selected && { ...selected }, project: project && copy(project), tab: activeTab,
+        renderer: nativePlayback?.active ? "native" : "web", native: nativePlayback?.status || null,
         filters: { member: lastPlan ? lastPlan.member : null, search: searchText, editableOnly, group: groupFilter },
         history: { undo: size.undo, redo: size.redo, undoLabel: history?.peekUndo()?.label || null, redoLabel: history?.peekRedo()?.label || null,
           version: history ? history.version : 0 } };
