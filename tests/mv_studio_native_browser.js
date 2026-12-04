@@ -49,6 +49,20 @@ async function run() {
         if (nextPhase === "closed") session = null;
       };
       controls.loseRuntime = () => release("error");
+      controls.advanceTimeline = (position) => {
+        if (!playing) throw new Error("The native timeline is paused.");
+        time = position;
+      };
+      controls.timelineViewport = () => {
+        const scroll = document.querySelector("#mv-timeline-scroll");
+        const bounds = scroll.getBoundingClientRect();
+        const labels = scroll.querySelector(".mv-lane-label").getBoundingClientRect();
+        const playhead = scroll.querySelector(".mv-playhead").getBoundingClientRect();
+        const left = Math.max(bounds.left + scroll.clientLeft, labels.right);
+        const right = bounds.left + scroll.clientLeft + scroll.clientWidth;
+        return { leftGap: playhead.left - left, rightGap: right - playhead.right, width: right - left,
+          offset: scroll.scrollLeft, range: scroll.scrollWidth - scroll.clientWidth };
+      };
       window.ElichikaOriginalMvNative = {
         postMessage(raw) {
           const request = JSON.parse(raw);
@@ -289,6 +303,77 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().time === 8.25);
     await page.locator("#mv-play").click();
     await page.waitForFunction(() => !MVStudio.getState().playing);
+    const follow = page.getByRole("button", { name: "Follow playhead" });
+    assert.equal(await follow.getAttribute("id"), "mv-follow-playhead");
+    assert.equal(await follow.getAttribute("aria-pressed"), "false");
+    await page.locator("#mv-zoom").selectOption("96");
+    const moveTimeline = async (end) => {
+      await page.locator("#mv-timeline-scroll").hover();
+      await page.mouse.wheel(end ? 4000 : -4000, 0);
+      await page.waitForFunction((far) => {
+        const view = nativeControls.timelineViewport();
+        return view.range > view.width && (far ? view.offset > view.range * .9 : view.offset < view.range * .1);
+      }, end);
+    };
+    const seekTimeline = async (position) => {
+      await page.locator("#mv-seek").evaluate((input, value) => {
+        input.value = String(value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }, position);
+      await page.waitForFunction((value) => MVStudio.getState().time === value, position);
+    };
+    const advanceTimeline = async (position) => {
+      await page.evaluate((value) => nativeControls.advanceTimeline(value), position);
+      await page.waitForFunction((value) => MVStudio.getState().time === value, position);
+    };
+    const visiblePlayhead = () => page.waitForFunction(() => {
+      const { leftGap, rightGap } = nativeControls.timelineViewport();
+      return Math.min(leftGap, rightGap) >= 0;
+    });
+
+    await moveTimeline(true);
+    const offOffset = await page.evaluate(() => nativeControls.timelineViewport().offset);
+    await seekTimeline(2);
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => MVStudio.getState().playing);
+    await advanceTimeline(3);
+    const disabledView = await page.evaluate(() => nativeControls.timelineViewport());
+    assert(disabledView.leftGap < 0 && Math.abs(disabledView.offset - offOffset) < 1,
+      "Seeking and playback leave a manual scroll alone when follow is off");
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => !MVStudio.getState().playing);
+
+    await follow.click();
+    assert.equal(await follow.getAttribute("aria-pressed"), "true");
+    await moveTimeline(true);
+    await seekTimeline(4);
+    await visiblePlayhead();
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => MVStudio.getState().playing);
+    await advanceTimeline(18);
+    await page.waitForFunction(() => {
+      const { leftGap, rightGap, width } = nativeControls.timelineViewport();
+      return Math.min(leftGap, rightGap) > Math.min(8, width * .02);
+    });
+
+    await moveTimeline(false);
+    await advanceTimeline(19);
+    assert((await page.evaluate(() => nativeControls.timelineViewport())).rightGap < 0,
+      "Manual horizontal scrolling suspends following during playback");
+    await seekTimeline(20);
+    await visiblePlayhead();
+    await moveTimeline(false);
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => !MVStudio.getState().playing);
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => MVStudio.getState().playing);
+    await advanceTimeline(21);
+    await visiblePlayhead();
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => !MVStudio.getState().playing);
+    await page.locator("#mv-zoom").selectOption("fit");
+    await seekTimeline(8.25);
+
     assert(await page.locator("#mv-native-camera-controls").isHidden());
     const beforeCamera = await page.evaluate(() => MVStudio.getState());
     await page.evaluate(() => { nativeControls.reportCamera = true; });
@@ -506,6 +591,7 @@ async function run() {
     await page.reload();
     await page.waitForFunction(() => MVStudio.getState().native?.preferredRenderer === "original");
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
+    assert.equal(await follow.getAttribute("aria-pressed"), "true", "The follow preference survives reload");
     const openDraft = async (name) => {
       await page.locator("#mv-open").click();
       await page.locator("#picker-entries li").filter({ hasText: name }).click();
@@ -572,7 +658,7 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-5");
     assert.equal(imports.at(-1).download, true, "Returning to the saved draft must restore its picker download choice");
     assert.deepEqual(writes, []);
-    console.log("PASS: automatic original open, native free camera, and pure pre-mod reimport with draft recovery");
+    console.log("PASS: automatic original open, playhead follow, native free camera, and pre-mod draft recovery");
   } finally {
     if (browser) await browser.close();
     server.kill();
