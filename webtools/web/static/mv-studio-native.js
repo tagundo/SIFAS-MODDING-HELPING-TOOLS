@@ -2,13 +2,15 @@
 (function (global) {
   "use strict";
 
-  const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "previewEdits", "viewport"]);
+  const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "previewEdits", "viewport", "camera"]);
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
   const qualityModes = new Set([10, 20, 30, 40]);
   const closeTimeout = 15000;
   const rendererChoiceKey = "elichika.mv.androidRenderer";
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
+  const cameraPose = (pose) => Array.isArray(pose) && pose.length === 8 && pose.every(Number.isFinite)
+    && Math.hypot(...pose.slice(3, 7)) > 0 && pose[7] > 0 && pose[7] < 180;
   const labels = {
     "Original renderer": ["원본 엔진", "元のゲームエンジン"],
     "Web preview": ["웹 미리보기", "Webプレビュー"],
@@ -144,6 +146,11 @@
     const duration = Number.isFinite(value.duration) && value.duration > 0 ? value.duration : 0;
     const time = Number.isFinite(value.time) ? Math.max(0, duration ? Math.min(value.time, duration) : value.time) : 0;
     const live = value.available && value.phase === "ready";
+    const camera = value.freeCamera;
+    const freeCamera = live && cameraPose(camera?.pose) && typeof camera.active === "boolean"
+      && Number.isSafeInteger(camera.completedRequestId) && camera.completedRequestId >= 0
+      && [-1, 0, 1].includes(camera.commandResult) ? { pose: camera.pose.slice(), active: camera.active,
+        completedRequestId: camera.completedRequestId, commandResult: camera.commandResult } : null;
     return { available: value.available, phase: value.phase, session, time, duration,
       playing: value.phase === "ready" && value.playing === true,
       platform: ["android", "ios"].includes(value.platform) ? value.platform : null,
@@ -153,7 +160,7 @@
       qualityModes: Array.isArray(value.qualityModes) ? [...new Set(value.qualityModes.filter((mode) => qualityModes.has(mode)))] : [],
       qualityMode: live && qualityModes.has(value.qualityMode) ? value.qualityMode : null,
       stageControl: live && typeof value.stageControl === "boolean" ? value.stageControl : null,
-      previewEdits: Array.isArray(value.previewEdits) ? value.previewEdits.filter((kind) => int(kind, 1)) : [],
+      previewEdits: Array.isArray(value.previewEdits) ? value.previewEdits.filter((kind) => int(kind, 1)) : [], freeCamera,
       actions: value.actions.filter((action) => actions.has(action)) };
   }
 
@@ -487,6 +494,28 @@
       return result;
     }
 
+    async function setCamera(pose) {
+      if (!visible || !can("camera") || !status.freeCamera || pose !== null && !cameraPose(pose)) return null;
+      const owner = generation, visibility = visibilityVersion, session = status.session, order = ++sequence;
+      try {
+        const response = await send("camera", { session, pose });
+        if (owner !== generation || visibility !== visibilityVersion || session !== status?.session || !can("camera")) return null;
+        const next = receiveStatus(response);
+        const id = response?.cameraRequestId;
+        if (next?.session !== session || !next.freeCamera || !Number.isSafeInteger(id) || id <= 0) {
+          throw new Error("The original MV engine did not respond.");
+        }
+        setStatus(next, owner, order);
+        return id;
+      } catch (error) {
+        if (owner === generation && visibility === visibilityVersion && order >= applied) {
+          notice = error.message;
+          render();
+        }
+        return null;
+      }
+    }
+
     function schedulePreviewEdits() {
       if (!can("previewEdits") || previewPending) return;
       global.clearTimeout(previewTimer);
@@ -604,7 +633,7 @@
     return {
       get active() { return active; }, get status() { return status; }, can, editsChanged: schedulePreviewEdits,
       qualityChanged: render,
-      seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command,
+      seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command, setCamera,
       setLocked: (value) => {
         if (locked === value) return;
         locked = value;

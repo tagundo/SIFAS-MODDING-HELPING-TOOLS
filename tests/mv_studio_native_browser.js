@@ -39,6 +39,8 @@ async function run() {
       const preferOriginal = new URLSearchParams(location.search).get("preferOriginal") === "1";
       let session = null, playing = false, time = 0, serial = 0, phase = "idle", viewportAttached = false;
       let qualityMode = 40;
+      const authoredCamera = [1, 2, -5, 0, 0, 0, 1, 43];
+      let cameraRequestId = 20, freeCamera = { pose: authoredCamera, active: false, completedRequestId: 0, commandResult: 0 };
       const release = (nextPhase) => {
         phase = nextPhase;
         playing = false;
@@ -55,7 +57,8 @@ async function run() {
             ...(preferOriginal ? { preferredRenderer: "original" } : {}),
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
-            actions: window.nativeUseReload ? [...actions, "reload"] : actions });
+            ...(controls.reportCamera ? { freeCamera } : {}),
+            actions: [...actions, ...(window.nativeUseReload ? ["reload"] : []), ...(controls.reportCamera ? ["camera"] : [])] });
           const reply = (result, ok = true, error = "Native bridge could not acknowledge close") => setTimeout(() =>
             this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok, result, error: ok ? undefined : error }) }), 0);
           if (request.command === "open" || request.command === "reload") {
@@ -65,6 +68,7 @@ async function run() {
             playing = false;
             time = .25;
             viewportAttached = false;
+            freeCamera = { pose: authoredCamera, active: false, completedRequestId: 0, commandResult: 0 };
             if (controls.reportQuality) qualityMode = controls.ignoreQuality ? 40 : request.qualityMode ?? 40;
           } else if (request.command === "close") {
             if (controls.deferClose) {
@@ -81,6 +85,15 @@ async function run() {
           } else if (request.command === "status" && controls.deferStatus) {
             controls.deferStatus = false;
             controls.rejectStatus = () => reply(null, false, "The original MV engine did not respond.");
+            return;
+          } else if (request.command === "camera") {
+            const id = ++cameraRequestId, accepted = !controls.rejectCamera;
+            setTimeout(() => {
+              if (request.session !== session || phase !== "ready") return;
+              freeCamera = { ...(accepted ? { pose: request.pose || authoredCamera, active: request.pose !== null } : freeCamera),
+                completedRequestId: id, commandResult: accepted ? 1 : -1 };
+            }, 50);
+            reply({ status: snapshot(), cameraRequestId: id });
             return;
           } else if (request.command === "viewport") viewportAttached = request.viewport.visible && phase === "ready";
           else if (request.command === "play") playing = true;
@@ -201,6 +214,48 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().time === 8.25);
     await page.locator("#mv-play").click();
     await page.waitForFunction(() => !MVStudio.getState().playing);
+    assert(await page.locator("#mv-camera-mode").isHidden());
+    const beforeCamera = await page.evaluate(() => MVStudio.getState());
+    await page.evaluate(() => { nativeControls.reportCamera = true; });
+    const cameraMode = page.locator("#mv-native-controls #mv-camera-mode");
+    await cameraMode.selectOption("orbit");
+    await page.waitForFunction(() => MVStudio.getState().native.freeCamera?.active);
+    const startupCamera = await page.evaluate(() => MVStudio.getState().native.freeCamera);
+    assert.deepEqual(startupCamera.pose, [1, 2, -5, 0, 0, 0, 1, 43]);
+    const viewport = await page.locator("#mv-scene").boundingBox();
+    await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(viewport.x + viewport.width / 2 + 37, viewport.y + viewport.height / 2 - 13, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForFunction((id) => MVStudio.getState().native.freeCamera?.completedRequestId > id &&
+      Math.abs(MVStudio.getState().native.freeCamera.pose[4]) > .075, startupCamera.completedRequestId);
+    const orbitCamera = await page.evaluate(() => MVStudio.getState().native.freeCamera);
+    assert.notDeepEqual(orbitCamera.pose.slice(0, 3), startupCamera.pose.slice(0, 3));
+    assert.equal(orbitCamera.pose[7], startupCamera.pose[7]);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(viewport.x + viewport.width / 2 + 50, viewport.y + viewport.height / 2 - 20);
+    await page.mouse.up({ button: "right" });
+    await page.waitForFunction((id) => MVStudio.getState().native.freeCamera?.completedRequestId > id, orbitCamera.completedRequestId);
+    const panCamera = await page.evaluate(() => MVStudio.getState().native.freeCamera);
+    assert.notDeepEqual(panCamera.pose.slice(0, 3), orbitCamera.pose.slice(0, 3));
+    assert.deepEqual(panCamera.pose.slice(3), orbitCamera.pose.slice(3));
+    await page.mouse.wheel(0, -80);
+    await page.waitForFunction((id) => MVStudio.getState().native.freeCamera?.completedRequestId > id, panCamera.completedRequestId);
+    const dollyCamera = await page.evaluate(() => MVStudio.getState().native.freeCamera);
+    assert.notDeepEqual(dollyCamera.pose.slice(0, 3), panCamera.pose.slice(0, 3));
+    assert.deepEqual(dollyCamera.pose.slice(3), panCamera.pose.slice(3));
+    await cameraMode.selectOption("live");
+    await page.waitForFunction(() => MVStudio.getState().native.freeCamera?.active === false && nativeCalls.some((call) =>
+      call.command === "camera" && call.session === "native-1" && call.pose === null));
+    await page.evaluate(() => { nativeControls.rejectCamera = true; });
+    await cameraMode.selectOption("orbit");
+    await page.waitForFunction(() => MVStudio.getState().native.freeCamera?.commandResult === -1 &&
+      document.querySelector("#mv-camera-mode").value === "live");
+    const afterCamera = await page.evaluate(() => MVStudio.getState());
+    assert.deepEqual(afterCamera.project, beforeCamera.project);
+    assert.deepEqual(afterCamera.history, beforeCamera.history);
+    assert.equal(afterCamera.time, beforeCamera.time);
+    await page.evaluate(() => { nativeControls.reportCamera = false; });
     await page.locator('.mv-clip[data-event="floor:0"]').click();
     await page.waitForFunction(() => MVStudio.getState().time === 8);
     await page.locator("#mv-seek").evaluate((input) => {
@@ -339,7 +394,7 @@ async function run() {
     await page.reload();
     await page.waitForFunction(() => MVStudio.getState().native?.preferredRenderer === "original");
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
-    console.log("PASS: native renderer preference, negotiated quality, exact edit spans, pending undo, acknowledged viewport handoff, and draft retention in the real editor with a mock runtime");
+    console.log("PASS: native free camera, renderer preference, negotiated quality, exact edit spans, pending undo, viewport handoff, and draft retention in the real editor with a mock runtime");
   } finally {
     if (browser) await browser.close();
     server.kill();

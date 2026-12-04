@@ -332,6 +332,130 @@
     commit();
   }
 
+  function createNative(transport, surface) {
+    const select = modeSelect(), label = select.closest("label");
+    const previewControls = label.parentElement, nextControl = label.nextSibling;
+    const statusLabel = global.document.getElementById("mv-native-status");
+    const math = global.MVStudioCameraMath;
+    const pointers = new Map();
+    let webMode = select.value, state = null, frame = 0;
+
+    function sync() {
+      if (!transport.active) {
+        if (label.parentElement !== previewControls) {
+          previewControls.insertBefore(label, nextControl);
+          select.value = webMode;
+          select.dispatchEvent(new global.Event("change"));
+        }
+        label.hidden = false;
+      } else if (label.parentElement === previewControls) {
+        webMode = select.value;
+        statusLabel.before(label);
+      }
+      const status = transport.status, camera = status?.freeCamera;
+      const supported = Boolean(camera && transport.can("camera"));
+      if (transport.active) label.hidden = !supported;
+      if (!supported || state?.session !== status.session) {
+        global.cancelAnimationFrame(frame);
+        frame = 0;
+        pointers.clear();
+        state = supported ? { session: status.session, pose: camera.pose, distance: 4, active: camera.active,
+          queued: undefined, sending: false, awaiting: 0 } : null;
+      }
+      if (state && !state.sending && state.queued === undefined && camera.completedRequestId >= state.awaiting) {
+        state.pose = camera.pose;
+        if (!camera.active || camera.commandResult === -1) state.distance = 4;
+        state.active = camera.active;
+      }
+      if (transport.active) select.value = state?.active ? "orbit" : "live";
+      surface.classList.toggle("mv-native-free-camera", state?.active === true);
+    }
+
+    function queue(pose) {
+      state.queued = pose;
+      if (!frame && !state.sending) frame = global.requestAnimationFrame(flush);
+    }
+
+    async function flush() {
+      frame = 0;
+      const owner = state;
+      if (!owner || owner.queued === undefined) return;
+      const pose = owner.queued;
+      owner.queued = undefined;
+      owner.sending = true;
+      const id = await transport.setCamera(pose);
+      if (owner !== state) return;
+      if (id !== null) owner.awaiting = id;
+      owner.sending = false;
+      if (owner.queued !== undefined) queue(owner.queued);
+      sync();
+    }
+
+    select.addEventListener("change", () => {
+      if (!transport.active || !state) return;
+      state.active = select.value === "orbit";
+      if (!state.active) pointers.clear();
+      queue(state.active ? state.pose : null);
+      sync();
+    });
+
+    function move(dx, dy, pan, zoom = 1) {
+      if (!dx && !dy && zoom === 1) return;
+      const pose = state.pose, rotation = pose.slice(3, 7);
+      const distance = clamp(state.distance * zoom, DISTANCE.min, DISTANCE.max);
+      const orbit = pan ? rotation : math.normalize(math.multiply(math.eulerZXYToQuaternion({ pan: -.25 * dx }),
+        math.multiply(rotation, math.eulerZXYToQuaternion({ tilt: .25 * dy }))));
+      // Unity's render camera looks along local +Z. Its orbit target starts on the native sightline.
+      const before = math.rotateVector(rotation, [0, 0, state.distance]);
+      const after = math.rotateVector(orbit, [0, 0, distance]);
+      const metresPerPixel = 2 * state.distance * Math.tan(pose[7] * Math.PI / 360) / Math.max(1, surface.clientHeight);
+      const shift = pan ? math.rotateVector(rotation, [-dx * metresPerPixel, dy * metresPerPixel, 0]) : [0, 0, 0];
+      const position = before.map((value, index) => pose[index] + value - after[index] + shift[index]);
+      state.pose = [...position, ...orbit, pose[7]];
+      state.distance = distance;
+      queue(state.pose);
+    }
+
+    surface.addEventListener("pointerdown", (event) => {
+      if (!state?.active || pointers.size === 2 || ![0, 1, 2].includes(event.button)) return;
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, pan: event.button !== 0 });
+      try { surface.setPointerCapture(event.pointerId); } catch (_) {}
+      event.preventDefault();
+    });
+    surface.addEventListener("pointermove", (event) => {
+      const point = pointers.get(event.pointerId);
+      if (!point || !state?.active) return;
+      const x = event.clientX, y = event.clientY;
+      const dx = x - point.x, dy = y - point.y;
+      if (pointers.size === 2) {
+        const other = [...pointers.values()].find((value) => value !== point);
+        const before = Math.hypot(point.x - other.x, point.y - other.y);
+        const after = Math.hypot(x - other.x, y - other.y);
+        move(dx / 2, dy / 2, true, before > 2 && after > 2 ? before / after : 1);
+      } else move(dx, dy, point.pan || event.shiftKey);
+      point.x = x;
+      point.y = y;
+      event.preventDefault();
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      surface.addEventListener(type, (event) => pointers.delete(event.pointerId));
+    }
+    surface.addEventListener("contextmenu", (event) => { if (state?.active) event.preventDefault(); });
+    surface.addEventListener("wheel", (event) => {
+      if (!state?.active || event.ctrlKey || event.metaKey || event.altKey) return;
+      const delta = (event.deltaY || event.deltaX) * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
+      if (!delta) return;
+      event.preventDefault();
+      const zoom = Math.exp(clamp(delta, -400, 400) * .002);
+      if (event.shiftKey) {
+        state.pose = [...state.pose.slice(0, 7), clamp(state.pose[7] * zoom, FOV.min, FOV.max)];
+        queue(state.pose);
+      } else move(0, 0, false, zoom);
+    }, { passive: false });
+
+    return Object.freeze({ sync });
+  }
+
   const plugin = Object.freeze({
     id: "free-camera",
     order: 5,
@@ -356,5 +480,5 @@
   });
 
   (global.MVStudioPlugins ||= []).push(plugin);
-  global.MVStudioFreeCamera = Object.freeze({ plugin, VIEWS, DISTANCE, FOV, STRINGS, sliderOf, metresOf });
+  global.MVStudioFreeCamera = Object.freeze({ plugin, createNative, VIEWS, DISTANCE, FOV, STRINGS, sliderOf, metresOf });
 }(window));

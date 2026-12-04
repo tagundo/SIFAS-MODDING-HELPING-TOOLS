@@ -32,6 +32,8 @@
   max-width: calc(100% - var(--mv-freecam-start, 8px) - 8px);
 }
 .mv-freecam > * { flex: none; }
+.mv-scene.mv-native-free-camera { touch-action: none; cursor: grab; }
+.mv-scene.mv-native-free-camera:active { cursor: grabbing; }
 .mv-freecam[hidden], .mv-preview-controls[hidden] ~ .mv-freecam { display: none; }
 .mv-freecam-field { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .mv-freecam-field > span:first-child { color: var(--muted); }

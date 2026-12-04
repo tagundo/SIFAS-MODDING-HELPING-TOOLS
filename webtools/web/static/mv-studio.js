@@ -30,7 +30,7 @@
   const finite = Number.isFinite;
   const basename = (path) => text(path).split(/[\\/]/).pop();
   let settings, scene, project, selected, pending, gameImport, catalogRequest, catalogIndex = [], songs = [];
-  let nativePlayback;
+  let nativePlayback, nativeCamera;
   let visible = false, playing = false, time = 0, frame = 0, pixelsPerSecond = 1;
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
   let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer;
@@ -3025,8 +3025,9 @@
         syncPosition();
         emitTime(performance.now());
       },
-      onControls: updatePlayButton
+      onControls: () => { updatePlayButton(); nativeCamera?.sync(); }
     });
+    if (nativePlayback) nativeCamera = global.MVStudioFreeCamera?.createNative?.(nativePlayback, byId("mv-scene"));
     history = global.MVStudioEditHistory.create({ getProject: () => project, onChange: historyChanged, limit: 200, onBegin: gestureBegan,
       compareView: (track, event) => {
         const view = global.MVStudioEditHistory.editedView(event);
