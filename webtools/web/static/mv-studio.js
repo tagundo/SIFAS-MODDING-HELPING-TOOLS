@@ -1905,6 +1905,7 @@
     }
     updateHistoryButtons();
     callPlugins("projectChanged", { reason: "history", command, direction });
+    nativePlayback?.editsChanged();
   }
 
   // Track id → whether the extrapolation port reproduces its stored times (spec §5.3), and
@@ -2074,6 +2075,7 @@
         }
         const header = byId("mv-event-header"), active = activeEvent();
         if (header && active && active.track.id === trackId && byId("mv-event-fields").contains(header)) renderEventHeader(header, active.track, active.event);
+        nativePlayback?.editsChanged();
       },
       renderPanel, renderEvent: () => renderEvent(),
       report,
@@ -2371,7 +2373,7 @@
     status.textContent = t("Loading MVs…");
     byId("mv-game-load").disabled = true;
     const native = global.ElichikaPlatform && ElichikaPlatform.info().platform === "macos";
-    const profile = nativeEditor?.active ? nativeEditor.status : null;
+    const profile = nativePlayback?.active ? nativePlayback.status : null;
     const query = new URLSearchParams({ region: region.value || profile?.region || (settings.language() === "ja" ? "jp" : "gl"),
       platform: platform.value || profile?.platform || (native ? "ios" : "android") });
     try {
@@ -2402,7 +2404,7 @@
   function showCatalog() {
     if (pending) return;
     const picker = byId("mv-game-picker");
-    const profile = nativeEditor?.active ? nativeEditor.status : null;
+    const profile = nativePlayback?.active ? nativePlayback.status : null;
     if (profile?.region) byId("mv-game-region").value = profile.region;
     if (profile?.platform) byId("mv-game-platform").value = profile.platform;
     byId("mv-game-download").checked = false;
@@ -3010,7 +3012,8 @@
     if (global.MVStudioNative) nativePlayback = global.MVStudioNative.create({
       surface: byId("mv-scene"), language: () => settings.language(),
       catalog: (region, signal) => {
-        const platform = global.ElichikaPlatform?.info().platform === "ios" ? "ios" : "android";
+        const platform = nativePlayback?.status?.platform
+          || (global.ElichikaPlatform?.info().platform === "ios" ? "ios" : "android");
         return request("catalog?" + new URLSearchParams({ region, platform, native: "1" }), undefined, signal);
       },
       stageLabel: gameVariantLabel,

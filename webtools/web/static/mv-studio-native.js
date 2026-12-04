@@ -2,7 +2,7 @@
 (function (global) {
   "use strict";
 
-  const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "show", "viewport"]);
+  const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "previewEdits", "viewport"]);
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
@@ -10,7 +10,6 @@
     "Original renderer": ["원본 엔진", "元のゲームエンジン"],
     "Web preview": ["웹 미리보기", "Webプレビュー"],
     "Open native MV": ["원본 엔진으로 열기", "ゲームエンジンで開く"],
-    "Show original MV": ["원본 MV 보기", "元のMVを表示"],
     "Native MV stage": ["원본 MV 스테이지", "元のMVステージ"],
     "Choose a stage": ["스테이지를 선택하세요", "ステージを選択"],
     "Loading original engine…": ["원본 엔진 불러오는 중…", "元のゲームエンジンを読み込み中…"],
@@ -23,6 +22,8 @@
     "Apply edits to game": ["게임에 편집 적용", "編集をゲームに適用"],
     "Apply your timeline edits to the game, then reload the native MV.": ["타임라인 편집을 게임에 적용한 다음 원본 MV를 다시 여세요.", "タイムラインの編集をゲームに適用してから、MVを再読み込みしてください。"],
     "After applying the edits, restart the game to load the updated catalog.": ["편집을 적용한 뒤 게임을 재시작하면 새 카탈로그를 불러올 수 있습니다.", "編集を適用したあと、ゲームを再起動して更新済みカタログを読み込んでください。"],
+    "Original engine preview updated": ["원본 엔진 미리보기에 편집을 반영했습니다", "元のゲームエンジンのプレビューを更新しました"],
+    "Some edits need Apply edits to game.": ["일부 편집은 ‘게임에 편집 적용’으로 반영할 수 있습니다.", "一部の編集は「編集をゲームに適用」で反映できます。"],
     "The original MV engine did not respond.": ["원본 MV 엔진이 응답하지 않았습니다.", "元のMVエンジンが応答しませんでした。"],
     "The original MV session ended.": ["원본 MV 세션이 종료됐습니다.", "元のMVセッションが終了しました。"],
     "The original MV engine is unavailable.": ["원본 MV 엔진을 사용할 수 없습니다.", "元のMVエンジンを利用できません。"]
@@ -61,6 +62,68 @@
     return { x, y, width, height, viewportWidth, viewportHeight, visible: shown && width > 0 && height > 0 };
   }
 
+  const liveTrack = (track) => {
+    if (track?.label === "CameraMotion/Camera1" && track.nativeClass === "AnimationTrack") return 1;
+    if (track?.label === "StageEffect/Expert/Control/Floor" && track.nativeClass === "CustomControlTrack") return 2;
+    return 0;
+  };
+  const sameJSON = (first, second) => JSON.stringify(first) === JSON.stringify(second);
+  const framesExceptFov = (frames) => frames?.map(({ fov, ...frame }) => frame);
+  const derivedTiming = new Set(["blendIn", "blendOut", "preExtrapolationTime", "postExtrapolationTime"]);
+  const floorValues = (values) => Object.fromEntries(Object.entries(values || {}).filter(([key]) => !derivedTiming.has(key)));
+
+  function liveTimelineEdits(project, supported) {
+    const originals = project?.editor?.originals || {};
+    const edits = [];
+    const originalEntries = Object.entries(originals);
+    if (!originalEntries.length) return { edits, remaining: false };
+    let remaining = false;
+    const include = (kind, track, source, event, value = 0) => {
+      if (!supported.includes(kind) || !source || !Number.isFinite(source.start) || !Number.isFinite(source.duration)) {
+        remaining = true;
+        return;
+      }
+      edits.push({ kind, track, sourceStartSeconds: source.start, sourceDurationSeconds: source.duration,
+        startSeconds: event.start, durationSeconds: event.duration, value });
+    };
+    for (const track of project?.tracks || []) {
+      const trackCode = liveTrack(track);
+      const current = new Map(track.events.map((event) => [event.id, event]));
+      for (const event of track.events) {
+        const before = originals[event.id];
+        if (event.sourceEvent && before === null) {
+          const source = originals[event.sourceEvent] || current.get(event.sourceEvent);
+          if (trackCode === 2 && source && sameJSON(floorValues(event.values), floorValues(source.values))) {
+            include(3, trackCode, source, event);
+          } else remaining = true;
+        } else if (before && !sameJSON(event, before)) {
+          if (trackCode === 2 && before.label === event.label
+              && sameJSON(floorValues(event.values), floorValues(before.values))) {
+            if (event.start !== before.start || event.duration !== before.duration) include(2, trackCode, before, event);
+          } else if (trackCode === 1 && event.start === before.start && event.duration === before.duration
+              && event.label === before.label) {
+            const beforeValues = before.values || {}, values = event.values || {};
+            const { keyframes: oldFrames, ...oldFields } = beforeValues;
+            const { keyframes: frames, ...fields } = values;
+            const fov = frames?.[0]?.fov;
+            if (Array.isArray(frames) && frames.length && Array.isArray(oldFrames)
+                && oldFrames.length === frames.length && sameJSON(fields, oldFields)
+                && sameJSON(framesExceptFov(frames), framesExceptFov(oldFrames))
+                && Number.isFinite(fov) && frames.every((key) => key.fov === fov)) {
+              include(1, trackCode, before, event, fov);
+            } else remaining = true;
+          } else remaining = true;
+        }
+      }
+      for (const [id, before] of originalEntries) {
+        if (!before || !id.startsWith(track.id + ":") || current.has(id)) continue;
+        if (trackCode === 2) include(4, trackCode, before, before);
+        else remaining = true;
+      }
+    }
+    return { edits: edits.length > 8 ? [] : edits, remaining: remaining || edits.length > 8 };
+  }
+
   function receiveStatus(value) {
     value = value?.status || value;
     if (!value || typeof value.available !== "boolean" || !phases.has(value.phase) || !Array.isArray(value.actions)) return null;
@@ -72,6 +135,8 @@
       playing: value.phase === "ready" && value.playing === true,
       platform: ["android", "ios"].includes(value.platform) ? value.platform : null,
       region: ["gl", "jp"].includes(value.region) ? value.region : null,
+      viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
+      previewEdits: Array.isArray(value.previewEdits) ? value.previewEdits.filter((kind) => int(kind, 1)) : [],
       actions: value.actions.filter((action) => actions.has(action)) };
   }
 
@@ -110,11 +175,11 @@
     const controls = byId("mv-native-controls"), toggle = byId("mv-native-toggle");
     const choices = byId("mv-native-stage"), chooseRow = byId("mv-native-stage-row");
     const open = byId("mv-native-open"), apply = byId("mv-native-apply"), message = byId("mv-native-status");
-    const show = byId("mv-native-show");
     let send, status, visible = false, active = false, locked = false;
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, notice = "";
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
-    let queuedSeek = null, seeking = false;
+    let queuedSeek = null, seeking = false, commandQueue = Promise.resolve();
+    let previewTimer = 0, previewPending = false, previewSignature = "", previewAttempt = "", previewNotice = "";
     const tr = (key) => labels[key]?.[options.language() === "ko" ? 0 : options.language() === "ja" ? 1 : -1] || key;
     const capable = (name) => status?.available && status.actions.includes(name);
     const matchingProfile = () => source && (!status?.platform || status.platform === source.platform)
@@ -137,15 +202,12 @@
         : "Open native MV");
       const canOpen = capable("open") && (!opened || capable("close"));
       open.disabled = pending || locked || !selected || !matchingProfile() || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
-      show.hidden = !can("show");
-      show.disabled = pending || locked;
-      show.textContent = tr("Show original MV");
       apply.hidden = !active || !project?.nativeTimeline || !matchingProfile();
       apply.disabled = pending || locked;
       apply.textContent = tr("Apply edits to game");
       const key = active && source && !matchingProfile() ? "Import this MV for the connected game's region and platform."
         : notice || (active && (pending || status?.phase === "opening") ? "Loading original engine…"
-        : ready() ? "Original engine ready" : "");
+        : ready() ? previewNotice || "Original engine ready" : "");
       message.textContent = tr(key);
       message.hidden = !key;
       options.onControls();
@@ -165,10 +227,12 @@
         }
         return;
       }
+      if (next.viewportAttached === false && status?.viewportAttached === true) viewportKey = "";
       status = next;
       applied = Math.max(applied, order);
       render();
       if (ready()) options.onTime(status);
+      if (can("previewEdits") && !previewSignature) schedulePreviewEdits();
       updateViewport();
     }
 
@@ -244,7 +308,10 @@
         await send("pause", { session });
         if (capable("viewport")) await send("viewport", { session, viewport: nativeViewport(options.surface, false) });
       }
-      if (opened === previous) { opened = null; queuedSeek = null; viewportKey = ""; }
+      if (opened === previous) {
+        opened = null; queuedSeek = null; viewportKey = ""; previewSignature = ""; previewAttempt = ""; previewNotice = "";
+        global.clearTimeout(previewTimer);
+      }
     }
 
     async function openStage() {
@@ -300,15 +367,56 @@
       }
     }
 
-    async function command(name, values = {}) {
-      if (!can(name)) return;
-      const owner = generation, order = ++sequence;
-      try {
-        const next = await send(name, { session: status.session, ...values });
-        setStatus(next, owner, order);
-      } catch (error) {
-        if (owner === generation) { notice = error.message; render(); }
+    function command(name, values = {}) {
+      const owner = generation, session = status?.session;
+      const result = commandQueue.then(async () => {
+        if (owner !== generation || session !== status?.session || !can(name)) return false;
+        const order = ++sequence;
+        try {
+          const next = await send(name, { session, ...values });
+          setStatus(next, owner, order);
+          return owner === generation && session === status?.session;
+        } catch (error) {
+          if (owner === generation) { notice = error.message; render(); }
+          return false;
+        }
+      });
+      commandQueue = result;
+      return result;
+    }
+
+    function schedulePreviewEdits() {
+      if (!can("previewEdits") || previewPending) return;
+      global.clearTimeout(previewTimer);
+      previewTimer = global.setTimeout(flushPreviewEdits, 80);
+    }
+
+    async function flushPreviewEdits() {
+      if (!can("previewEdits") || previewPending) return;
+      const owner = generation;
+      const { edits, remaining } = liveTimelineEdits(project, status.previewEdits);
+      const signature = status.session + JSON.stringify(edits);
+      if (signature === previewSignature) {
+        previewNotice = remaining ? "Some edits need Apply edits to game." : edits.length ? "Original engine preview updated" : "";
+        render();
+        return;
       }
+      if (signature === previewAttempt) return;
+      previewAttempt = signature;
+      if (!edits.length && !previewSignature) {
+        previewSignature = signature;
+        previewNotice = remaining ? "Some edits need Apply edits to game." : "";
+        render();
+        return;
+      }
+      previewPending = true;
+      const accepted = await command("previewEdits", { edits });
+      previewPending = false;
+      if (!accepted || owner !== generation) return;
+      previewSignature = signature;
+      previewNotice = remaining ? "Some edits need Apply edits to game." : edits.length ? "Original engine preview updated" : "";
+      render();
+      schedulePreviewEdits();
     }
 
     async function seek(seconds) {
@@ -348,7 +456,6 @@
 
     toggle.addEventListener("click", changeMode);
     open.addEventListener("click", openStage);
-    show.addEventListener("click", () => command("show"));
     apply.addEventListener("click", () => {
       options.openApply();
       notice = capable("reload")
@@ -361,6 +468,9 @@
       render();
     });
     if (global.ResizeObserver) new global.ResizeObserver(updateViewport).observe(options.surface);
+    if (global.MutationObserver) {
+      new global.MutationObserver(updateViewport).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
+    }
     global.addEventListener("resize", updateViewport);
     global.addEventListener("scroll", updateViewport, true);
     global.visualViewport?.addEventListener("resize", updateViewport);
@@ -368,7 +478,7 @@
     global.addEventListener("pagehide", (event) => { if (!event.persisted) closeSession().catch(() => {}); });
 
     return {
-      get active() { return active; }, get status() { return status; }, can,
+      get active() { return active; }, get status() { return status; }, can, editsChanged: schedulePreviewEdits,
       seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command,
       setLocked: (value) => { if (locked !== value) { locked = value; render(); } },
       setProject: (value) => {
@@ -396,5 +506,5 @@
     };
   }
 
-  global.MVStudioNative = Object.freeze({ create, nativeTargets, nativeViewport, receiveStatus, createTransport });
+  global.MVStudioNative = Object.freeze({ create, nativeTargets, nativeViewport, liveTimelineEdits, receiveStatus, createTransport });
 })(window);

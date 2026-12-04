@@ -34,7 +34,7 @@ async function run() {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(() => {
       const calls = window.nativeCalls = [];
-      const actions = ["open", "close", "play", "pause", "seek", "show", "viewport"];
+      const actions = ["open", "close", "play", "pause", "seek", "viewport", "previewEdits"];
       let session = null, playing = false, time = 0, serial = 0, phase = "idle";
       window.ElichikaOriginalMvNative = {
         postMessage(raw) {
@@ -50,6 +50,7 @@ async function run() {
           else if (request.command === "pause") playing = false;
           else if (request.command === "seek") time = request.time;
           const result = { available: true, phase, session, playing, time, duration: 25, region: "gl", platform: "android",
+            previewEdits: [1, 2, 3, 4],
             actions: window.nativeUseReload ? [...actions, "reload"] : actions };
           setTimeout(() => this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok: true, result }) }), 0);
         }
@@ -57,9 +58,11 @@ async function run() {
     });
     await page.route("**/api/mv-studio/catalog?*", async (route) => {
       const query = new URL(route.request().url()).searchParams;
-      assert.equal(query.get("native"), "1");
       assert.equal(query.get("region"), "gl");
-      await route.fulfill({ json: { region: "gl", songs: [{ id: 7, variants: [0, 5].map((pickerStageId) => ({
+      assert.equal(query.get("platform"), "android");
+      await route.fulfill({ json: { region: "gl", platform: "android",
+        regions: [{ id: "gl", label: "Global" }], platforms: [{ id: "android", label: "Android" }],
+        songs: [{ id: 7, variants: [0, 5].map((pickerStageId) => ({
         id: 71, label: "Same stage", source: "mv", pickerStageId, nativeDifficultyId: 70003
       })) }] } });
     });
@@ -68,7 +71,10 @@ async function run() {
       source: { kind: "game", region: "gl", liveId: 7, assetId: 71, platform: "android" },
       stage: { glb: "/api/unused-native-browser-model.glb", name: "Stage" },
       soundtrack: { url: "/api/unused-native-browser-audio.wav" }, performers: [], assets: [], tracks: [{ id: "camera",
-        kind: "camera", label: "Camera", events: [{ id: "shot", label: "Shot", start: 0, duration: 25, values: {} }] }]
+        kind: "camera", label: "Camera", events: [{ id: "shot", label: "Shot", start: 0, duration: 25, values: {} }] },
+      { id: "floor", kind: "effects", label: "StageEffect/Expert/Control/Floor", nativeClass: "CustomControlTrack",
+        events: [{ id: "floor:0", label: "Floor effect", start: 8, duration: 2,
+          values: { asset: "local-effect", playableClass: "CustomControlClip" } }] }]
     } } }));
     await page.route("**/api/unused-native-browser-*", (route) => {
       browserPreview.push(route.request().url()); return route.abort();
@@ -79,6 +85,9 @@ async function run() {
 
     await page.goto(url + "/#mv");
     await page.locator("#mv-native-toggle").click();
+    await page.locator("#mv-import-game").click();
+    await page.waitForFunction(() => document.querySelector("#mv-game-platform")?.value === "android");
+    await page.keyboard.press("Escape");
     await page.locator("#mv-open").click();
     await page.locator("#picker-entries li").filter({ hasText: "original.json" }).click();
     await page.waitForFunction(() => MVStudio.getState().project?.source.assetId === 71);
@@ -88,8 +97,6 @@ async function run() {
     await page.locator("#mv-native-stage").selectOption("5");
     await page.locator("#mv-native-open").click();
     await page.waitForFunction(() => MVStudio.getState().native?.session === "native-1");
-    await page.locator("#mv-native-show").click();
-    await page.waitForFunction(() => nativeCalls.some((call) => call.command === "show" && call.session === "native-1"));
     assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "native");
     assert.equal(await page.locator("#mv-scene canvas").count(), 0);
     await page.locator("#mv-play").click();
@@ -101,6 +108,24 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().time === 8.25);
     await page.locator("#mv-play").click();
     await page.waitForFunction(() => !MVStudio.getState().playing);
+    await page.locator('.mv-clip[data-event="floor:0"]').click();
+    await page.waitForFunction(() => MVStudio.getState().time === 8);
+    await page.locator("#mv-seek").evaluate((input) => {
+      input.value = "10";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.waitForFunction(() => MVStudio.getState().time === 10);
+    await page.locator("#mv-event-header .mv-add-event").click();
+    await page.waitForFunction(() => nativeCalls.some((call) => call.command === "previewEdits"
+      && call.session === "native-1" && call.edits[0]?.kind === 3 && call.edits[0]?.startSeconds === 10));
+    await page.locator("#mv-undo").click();
+    await page.waitForFunction(() => nativeCalls.some((call) => call.command === "previewEdits"
+      && call.session === "native-1" && call.edits.length === 0));
+    await page.locator('.mv-clip[data-event="floor:0"]').click();
+    await page.locator("#mv-delete-clip").click();
+    await page.waitForFunction(() => nativeCalls.some((call) => call.command === "previewEdits"
+      && call.session === "native-1" && call.edits[0]?.kind === 4 && call.edits[0]?.sourceStartSeconds === 8));
+    await page.locator("#mv-undo").click();
     await page.locator("#mv-native-apply").click();
     assert(await page.locator("#mv-panel-apply").evaluate((element) => element.open));
     await page.locator("#mv-native-open").click();
@@ -125,7 +150,7 @@ async function run() {
       command === "reload" && session === "native-2" && target.pickerStageId === 5));
     assert(!calls.some(({ command, session }) => command === "close" && session === "native-2"));
     assert.deepEqual({ errors, browserPreview, writes }, { errors: [], browserPreview: [], writes: [] });
-    console.log("PASS: genuine stage IDs, scoped playback/seek, apply panel, reload, no browser audio or GLB");
+    console.log("PASS: native stage IDs, scoped playback/seek, real editor clone/delete/undo requests, apply panel, reload, no browser audio or GLB");
   } finally {
     if (browser) await browser.close();
     server.kill();
