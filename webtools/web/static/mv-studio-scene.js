@@ -379,6 +379,24 @@
     const controls = new T.OrbitControls(editorCamera, renderer.domElement);
     const stage = new T.Group(), actors = new T.Group(), effects = new T.Group(), memberShadows = new T.Group();
     const grid = new T.GridHelper(30, 30, 0x53728c, 0x27354c);
+    if (renderer.capabilities.isWebGL2 && typeof global.ElichikaNavigationNative?.postMessage === "function") {
+      // This grid is shown before the imported stage arrives. Keep its shaders
+      // small for Android WebView, where the stock line program can crash at link.
+      grid.material.dispose();
+      grid.material = new T.ShaderMaterial({
+        name: "MVStudioGrid", vertexColors: true, toneMapped: false,
+        vertexShader: `varying vec3 vGridColor;
+          void main() {
+            vGridColor = color;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }`,
+        fragmentShader: `varying vec3 vGridColor;
+          void main() {
+            gl_FragColor = vec4(vGridColor, 1.0);
+            #include <encodings_fragment>
+          }`,
+      });
+    }
     const ambient = new T.HemisphereLight(0xe4edff, 0x54546e, 1.2);
     const key = new T.DirectionalLight(0xffffff, 2.1);
     key.position.set(-3, 7, 4);

@@ -116,6 +116,7 @@ function fixture(visible = true, options = {}) {
         evaluateGaze() {}, eyePosition() {}, applyVisibility() {} };
     } }
   };
+  if (options.android) window.ElichikaNavigationNative = { postMessage() {} };
   async function fetch(url) {
     const id = Number.parseInt(url.split('/').at(-1), 16);
     fetched.push(id);
@@ -1126,8 +1127,11 @@ async function checkWarmScene() {
 
 (async () => {
   checkResizeDraws();
-  const android = fixture();
-  android.window.ElichikaNavigationNative = { postMessage() {} };
+  const android = fixture(true, { android: true });
+  const androidGrid = android.world.children.find(node => node.type === 'GridHelper');
+  assert.equal(androidGrid.material.name, 'MVStudioGrid');
+  assert.equal(androidGrid.material.vertexColors, true);
+  assert.equal(androidGrid.material.toneMapped, false);
   await android.app.load(project(1));
   assert.equal(android.models.get(1).materialOptions.mouthCentroidDepth, false);
   assert.equal(android.models.get(1).materialOptions.nativeMemberDepth, true);
@@ -1155,6 +1159,7 @@ async function checkWarmScene() {
   await checkShadowPrefabRelease();
   await checkTwelvePerformers();
   const f = fixture(), first = project(1);
+  assert.equal(f.world.children.find(node => node.type === 'GridHelper').material.type, 'LineBasicMaterial');
   await f.app.load(first);
   assert.equal(f.models.get(1).materialOptions.mouthCentroidDepth, true);
   assert.deepEqual(f.frames.at(-1), ['model-1', 'outline-1']);
