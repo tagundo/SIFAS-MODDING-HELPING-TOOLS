@@ -661,10 +661,13 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
         raise ValueError("Choose whether to download missing game assets.")
     if type(original_before_mod) is not bool:
         raise ValueError("Choose a valid MV source.")
+    android_original = (region, platform) == ("gl", "android")
+    apple_original = platform == "ios" and region in ("gl", "jp")
     original_profile = timeline_only or preview_of is not None or original_before_mod
-    if (type(timeline_only) is not bool or original_profile and (region != "gl" or platform != "android" or pack is not None)
+    if (type(timeline_only) is not bool or original_profile and (not (android_original or apple_original) or pack is not None)
+            or original_before_mod and not android_original
             or timeline_only and preview_of is not None):
-        raise ValueError("Choose a Global Android game MV for an original timeline import.")
+        raise ValueError("Choose a supported game MV for an original timeline import.")
     expected_timeline = _native({"token": preview_of}) if preview_of is not None else None
     if preview_of is not None and expected_timeline is None:
         raise ValueError("The installed MV changed. Reopen it to prepare its Web preview.")
@@ -692,7 +695,7 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
             model_viewer.set_texture_store(mv_studio_import_cache.open_texture_cache(media))
         selection = dict(region=region, platform=platform, live_id=live_id, asset_id=asset_id, language=language,
                          costumes=costumes, deck=deck,
-                         **({"catalog_language": "en"} if original_profile else {}),
+                         **({"catalog_language": "en"} if original_profile and android_original else {}),
                          **({"picker_stage_id": picker_stage_id} if picker_stage_id is not None else {}))
         selected = (_resolve_stock_mv(repo_root, progress, **selection) if original_before_mod
                     else mv_studio_game.resolve(repo_root, **selection))

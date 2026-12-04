@@ -2719,8 +2719,9 @@
     const recipe = payload;
     if (!previewProject) {
       const profile = nativePlayback?.active && nativePlayback.status;
-      if (profile?.preferredRenderer === "original" && profile.region === "gl" && profile.platform === "android" &&
-          payload.region === "gl" && payload.platform === "android" && !payload.pack) {
+      const supported = payload.platform === "ios" || (payload.platform === "android" && payload.region === "gl");
+      if (profile?.preferredRenderer === "original" && profile.region === payload.region &&
+          profile.platform === payload.platform && supported && !payload.pack) {
         payload = { ...payload, timelineOnly: true };
       }
     }

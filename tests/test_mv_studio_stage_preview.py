@@ -208,6 +208,25 @@ class StagePreviewTests(unittest.TestCase):
         mv_studio._timeline.assert_called_once()
         self.assertTrue(mv_studio._timeline.call_args.kwargs["timeline_only"])
 
+    def test_original_apple_mv_defers_web_assets_and_keeps_its_catalog(self):
+        for region, language in (("gl", "ko"), ("jp", "ja")):
+            with self.subTest(region=region):
+                self.history.clear()
+                self.selection.update(region=region, platform="ios", pickerStageId=0)
+                options = dict(region=region, platform="ios", language=language, live_id=10, asset_id=11,
+                               picker_stage_id=0, deck={"deckType": 1})
+                original = mv_studio.load_game(self.root, timeline_only=True, **options)
+                self.assertIs(original["webPreviewPending"], True)
+                self.assertEqual(self.history, [("load", "timeline")])
+                self.assertNotIn("catalog_language", mv_studio_game.resolve.call_args.kwargs)
+                with patch.object(mv_studio, "_native", return_value=b"timeline"):
+                    preview = mv_studio.load_game(self.root, preview_of="a" * 32, **options)
+                self.assertEqual(preview["source"], original["source"])
+                self.assertNotIn("webPreviewPending", preview)
+                self.assertTrue(preview["stage"]["glb"])
+                with self.assertRaisesRegex(ValueError, "supported game MV"):
+                    mv_studio.load_game(self.root, timeline_only=True, original_before_mod=True, **options)
+
     def test_pre_mod_import_resolves_private_stock_catalog_and_retains_source(self):
         store = ModuleType("mv_studio_stock")
         destinations = []

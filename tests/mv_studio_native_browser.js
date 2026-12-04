@@ -61,6 +61,7 @@ async function testAppleRenderer(browser, url, fullProject, host) {
       imports.push(request);
       const project = { ...fullProject, stage: null, soundtrack: null,
         quality: { ...fullProject.quality, mode: 10 },
+        ...(request.timelineOnly ? { webPreviewPending: true } : {}),
         source: { ...fullProject.source, platform: "ios", pickerStageId: request.pickerStageId } };
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
     });
@@ -78,7 +79,7 @@ async function testAppleRenderer(browser, url, fullProject, host) {
     await page.locator("#mv-game-load").click();
     await page.waitForFunction(() => MVStudio.getState().project?.source.platform === "ios");
     assert.deepEqual(imports, [{ region: "gl", platform: "ios", liveId: 7, assetId: 71, download: false,
-      pickerStageId: 5, deck: { deckType: 1 } }]);
+      pickerStageId: 5, deck: { deckType: 1 }, ...(bridge && host !== "legacy" ? { timelineOnly: true } : {}) }]);
     assert(await page.locator("#mv-stock-view").isHidden());
     if (!bridge) return;
     if (host === "legacy") {
@@ -104,6 +105,10 @@ async function testAppleRenderer(browser, url, fullProject, host) {
     await page.waitForFunction(() => MVStudio.getState().renderer === "web");
     assert.equal(await page.locator("body.mv-composited-preview").count(), 0);
     if (host === "preferred" || composited) {
+      await page.waitForFunction(() => !MVStudio.getState().project?.webPreviewPending);
+      assert.equal(imports.length, 2);
+      assert.equal(imports.at(-1).previewOf, fullProject.token);
+      assert.equal(imports.at(-1).timelineOnly, undefined);
       assert.equal(await page.evaluate(() => sessionStorage.getItem("elichika.mv.iosRenderer")), "web");
       assert.equal(await page.evaluate(() => sessionStorage.getItem("elichika.mv.androidRenderer")), null);
     }
