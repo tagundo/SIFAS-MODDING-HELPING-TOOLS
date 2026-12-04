@@ -579,7 +579,9 @@ def _resolve_stock_mv(repo_root, progress, **selection):
         from mv_studio_stock import prepare_stock_mv_snapshot
     except ImportError as exc:
         raise ValueError("The pre-mod MV is unavailable on this host.") from exc
-    with tempfile.TemporaryDirectory(prefix="stock-catalog-", dir=_root()) as folder:
+    # Android keeps the viewer cache on shared storage, which cannot enforce
+    # the snapshot store's owner-only mode. The app's runtime root is internal.
+    with tempfile.TemporaryDirectory(prefix=".stock-catalog-", dir=Path(repo_root).resolve(strict=True)) as folder:
         catalog = Path(folder).resolve() / "gl"
         prepare_stock_mv_snapshot(repo_root, asset_id=selection["asset_id"], destination=catalog, cancelled=progress.alive)
         return mv_studio_game.resolve(repo_root, catalog_path=catalog, **selection)

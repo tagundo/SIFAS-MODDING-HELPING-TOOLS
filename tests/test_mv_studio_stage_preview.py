@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -210,10 +211,15 @@ class StagePreviewTests(unittest.TestCase):
     def test_pre_mod_import_resolves_private_stock_catalog_and_retains_source(self):
         store = ModuleType("mv_studio_stock")
         destinations = []
+        shared_cache = self.root / "shared-viewer-cache"
+        shared_cache.mkdir()
 
         def prepare(root, *, asset_id, destination, cancelled):
             self.assertEqual((root, asset_id), (self.root, 11))
             self.assertTrue(callable(cancelled))
+            self.assertEqual(destination.parent.parent, self.root.resolve())
+            if os.name == "posix":
+                self.assertEqual(destination.parent.stat().st_mode & 0o077, 0)
             destination.mkdir()
             destinations.append(destination)
 
@@ -225,7 +231,9 @@ class StagePreviewTests(unittest.TestCase):
             return {**self.selection, "pickerStageId": 0}
 
         store.prepare_stock_mv_snapshot = prepare
-        with patch.dict(sys.modules, {"mv_studio_stock": store}), patch.object(mv_studio_game, "resolve", side_effect=resolve):
+        with (patch.dict(sys.modules, {"mv_studio_stock": store}),
+              patch.object(mv_studio_game, "resolve", side_effect=resolve),
+              patch.object(mv_studio, "_root", return_value=shared_cache)):
             project = self.import_game(timeline_only=True, original_before_mod=True)
             with patch.object(mv_studio, "_native", return_value=b"timeline"):
                 preview = self.import_game(preview_of="a" * 32, picker_stage_id=0, original_before_mod=True)
