@@ -14,7 +14,7 @@ import zlib
 from PIL import Image
 
 from . import (model_viewer, sifac_stage_cues, sifac_stage_emission, sifac_stage_geometry,
-               sifac_stage_lighting, sifac_stage_material_curves)
+               sifac_stage_lighting, sifac_stage_material_curves, sifac_stage_special_controls)
 
 
 MAX_SOURCE_BYTES = 96 * 1024 * 1024
@@ -166,13 +166,13 @@ def _texture_files(packs, native):
     return files
 
 
-def _stage_textures(files, model, btx, png, *, specular_slots=()):
+def _stage_textures(files, model, btx, png, *, specular_slots=(), effect_slots=()):
     slots = {name for material in model.materials for name in (material.diffuse_tex, material.normal_tex) if name}
     specular_slots = set(specular_slots)
     images, notes, decoded = {}, [], {}
     embedded = {_texture_name(name): image for name, image in model.embedded_textures.items()}
     total_pixels = 0
-    for name in sorted(slots | specular_slots):
+    for name in sorted(slots.union(specular_slots, effect_slots)):
         key = _texture_name(name)
         if key not in decoded:
             tex = model.embedded_textures.get(name) or embedded.get(key)
@@ -307,13 +307,18 @@ def load_native(path, *, expected_sha256=None):
     native, bmarc, btx, png = decoder_modules()
     try:
         packs = _arc(raw, native)
+        notes = []
+        _, cues, lighting = _stage_controls(packs, native, notes)
         material_colors = {}
         model = _stage_model(packs, native, bmarc, material_colors=material_colors)
         files = _texture_files(packs, native)
+        spotlight_slots = ("spotlight",) if "spotlight" in files and any(cue["kind"] == 3 for cue in cues) else ()
         specular_slots = {material.specular_tex for material in model.materials if material.specular_tex}
         specular_slots.update(binding["texture"] for material in material_colors.values()
                               for binding in material.get("specularMapByShader", []))
-        images, _, notes = _stage_textures(files, model, btx, png, specular_slots=specular_slots)
+        images, _, texture_notes = _stage_textures(files, model, btx, png, specular_slots=specular_slots,
+                                                  effect_slots=spotlight_slots)
+        notes[:0] = texture_notes
         specular = {_texture_name(name): images[name] for name in sorted(specular_slots) if name in images}
         cubes = {}
         for name in sorted({_texture_name(material.env_tex) for material in model.materials if material.env_tex}):
@@ -324,14 +329,19 @@ def load_native(path, *, expected_sha256=None):
                     notes.append(str(error))
         motions, material_takes = _stage_motions(_motion_files(packs, native), native, bmarc)
         stage = sifac_native_stage.build_hierarchy(model, images)
-        _, cues, lighting = _stage_controls(packs, native, notes)
+        node_names = [bone.name for bone in model.bones]
+        spotlights = [{"sourceOrdinal": index, "id": cue["id"],
+                       "bindings": sifac_stage_special_controls.spotlight_bindings(cue, node_names, material_colors)}
+                      for index, cue in enumerate(cues) if cue["kind"] == 3]
     except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
         raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
     except btx.bcn.UnsupportedTextureFormat as error:
         raise ValueError(str(error)) from error
     return {**stage, "sha256": digest, "motionTakes": motions, "materialTakes": material_takes,
             "sourceCues": cues, "sourceLighting": lighting, "sourceMaterialEmission": material_colors,
-            "cubeTextures": cubes, "specularTextures": specular, "notes": notes}
+            "cubeTextures": cubes, "specularTextures": specular,
+            "sourceSpotlights": spotlights, "spotlightTexture": images.get("spotlight") if spotlight_slots else None,
+            "notes": notes}
 
 
 def load_preview(path, *, expected_sha256=None):

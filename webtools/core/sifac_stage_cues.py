@@ -2,6 +2,8 @@
 
 from struct import Struct
 
+from .sifac_stage_special_controls import decode_spotlight_fields
+
 
 _SYMBOL = b"SYM\0\x18\0\0\0"
 _TABLE = b"s_gimmick_datas\0"
@@ -46,7 +48,7 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
         raise ValueError("SIFAC stage gimmick table is missing.")
 
     effects = []
-    for row in _GIMMICK.iter_unpack(table):
+    for ordinal, row in enumerate(_GIMMICK.iter_unpack(table)):
         effect_id, id_a, id_b, id_c, name, kind, clip, selector, apply, attachment, index, loop_mode = row
         if not name:
             raise ValueError("SIFAC stage gimmick descriptor is missing its name.")
@@ -62,5 +64,8 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
         }
         if kind == 1:
             effect["materialPalette"] = {"selectorMode": selector, "applyMode": apply}
+        elif kind == 3:
+            start = ordinal * _GIMMICK.size
+            effect["spotlight"] = decode_spotlight_fields(table[start:start + _GIMMICK.size])
         effects.append(effect)
     return effects
