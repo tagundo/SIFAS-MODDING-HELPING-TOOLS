@@ -230,6 +230,22 @@ def read_cues(path, *, expected_sha256):
         raise ValueError("The SIFAC stage PAC is missing its original cue table.") from error
 
 
+def read_common_material_palette(path):
+    """Read the original common PAC's character-image colors for stage cues."""
+    if path.suffix.casefold() != ".pac":
+        raise ValueError("Choose the original SIFAC common PAC.")
+    raw, _ = _read_pac(path, None)
+    native, *_ = decoder_modules()
+    try:
+        common = _arc(raw, native)
+        params = _arc(common["character_common.pac"], native)["character_params.bin"]
+        if params.startswith(b"cmp\0"):
+            params = _decompress(params, native)
+        return sifac_stage_emission.parse_image_color_palette(params)
+    except (KeyError, IndexError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC common PAC is missing its character image color palette.") from error
+
+
 def _stage_model(packs, native, bmarc, *, material_colors=None):
     if "model.pac" not in packs:
         raise ValueError("Choose a SIFAC stage PAC containing model.pac.")

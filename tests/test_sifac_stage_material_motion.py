@@ -81,3 +81,11 @@ class MaterialMotionTests(unittest.TestCase):
                                   [{"events": [_event("paint", 1., 1., 0)]}], palette=_PALETTE)
         with self.assertRaisesRegex(ValueError, "source character palette and selector"):
             compile_native_material_curves(program, duration=3.)
+
+    def test_uv_only_cue_uses_its_authored_values_without_a_palette(self):
+        uv = {"code": 4, "frames": [0.], "values": [[.25]]}
+        program = compile_program(_MATERIALS, [_take("scroll", uv)],
+                                  [{"events": [_event("scroll", 1., 1., 0)]}])
+        curve, = compile_native_material_curves(program, duration=3.)
+        self.assertEqual(curve["property"], "_MainTex.offset.x")
+        self.assertEqual(_sample(curve["keys"], 1.5), .25)

@@ -109,11 +109,8 @@ def _placed_segments(local, event, take_duration, duration):
 
 def _event_properties(event, take):
     replaced = set(event["replaceModifier"])
-    if ((event["multiplyEmission"] or replaced) and event["paletteIndex"] != 0
-            and event["paletteRgba"] is None):
+    if (event["multiplyEmission"] or replaced) and event["paletteRgba"] is None:
         raise ValueError("The SIFAC stage cue needs its source character palette and selector.")
-    if event["paletteIndex"] == 0 and event["paletteRgba"] is None:
-        raise ValueError("The SIFAC stage cue needs its source character palette.")
     for material, binding in take["bindings"].items():
         if material in replaced:
             for axis, channel in enumerate(event["paletteModifierRgba8"]):
