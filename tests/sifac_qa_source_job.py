@@ -30,14 +30,16 @@ _UPLOAD_SIZE = 23_944_675_569
 _BASE_PREFIX_HASH = "d303c40d95f9af8146e652486d62e2a09dcf0aee2acdbcdc24aa6047b0fc502a"
 _DLC_SIZE = 4_456_448
 _DLC_HASH = "ffab89eed51625dde6d25515d3e1023f9b2d40e227f7e32903c0918295ef001c"
+_COMMON_SHADER_TEXTURES = "shader/common_shader_tex.pac"
 _BASE_WINDOWS = ((0, 64 << 20), (0x74140000, 0x74E40000),
                  (0xDD600000, 0xDF200000), (0x126800000, 0x127800000),
-                 (0x1DE400000, 0x1DF000000))
+                 (0x199202000, 0x19921C000), (0x1DE400000, 0x1DF000000))
 _BASE_FILES = {
     "chr/c09/c09.pac": "aea94cb1896cec9688ddf4d5180b717a8df3c3322affe5d573073c8d4bbcfcbd",
     "common/common.pac": "3f5a0acd361dbe527849f496bdfd056a998e5a5417e63bf432ff03f2beefa02b",
     "live/0540/0540.pac": "ce1b1d7ea414e88ddda72e0dd899a2b76adea26f5c7680ff83ffe4802b6c594b",
     "live/0540/c09_0540.pac": "95a4fc4712243c0956d2c86d79b6eb7ed6be19bdf3cf7cf859878f11c32ee857",
+    _COMMON_SHADER_TEXTURES: "b62e011d91827affeaeb325300c821c65e6962c9bbccaac4dde4032a3a4e7e1e",
     "stage/st001.pac": "6e91e404dc79d4eed647ce60f213542cf25b9bf67639525285c90e3b1c6f9a79",
 }
 _AUDIO_FILE = "MUSIC_0540.awb"
@@ -283,6 +285,7 @@ def stage_files(extracted, destination, decoder):
 
     add(_AUDIO_FILE, root_member(_AUDIO_FILE), _AUDIO_HASH)
     add("stage/st001.pac", root_member("stage/st001.pac"), _BASE_FILES["stage/st001.pac"])
+    add(_COMMON_SHADER_TEXTURES, root_member(_COMMON_SHADER_TEXTURES), _BASE_FILES[_COMMON_SHADER_TEXTURES])
     song = _arc(root_member("live/0540/0540.pac"), decoder)
     add("score.pac", song["score.pac"], "4a649d0e3246a21339dbcf1eee9c11a666043544d145d8c0c2df8b38255651a8")
     show = _arc(song["timeline.pac"], decoder)
