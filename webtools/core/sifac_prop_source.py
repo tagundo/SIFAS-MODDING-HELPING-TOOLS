@@ -5,6 +5,7 @@ import json
 import lzma
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import zlib
 
 from webtools import filebrowser
@@ -120,8 +121,8 @@ def _images(model, directory, texture_root, native, btx, png):
     return bound, hashes, pending
 
 
-def load_preview(path, *, texture_root=None, expected_sha256=None, expected_textures=None):
-    """Read one local BMARC and its referenced BTX files into the existing preview cache."""
+def read_source(path, *, texture_root=None, expected_sha256=None, expected_textures=None, parse_bmarc=None):
+    """Read a local BMARC and its referenced BTX files without building preview media."""
     path = _local_path(path)
     if path.suffix.casefold() != ".bmarc":
         raise ValueError("Choose a SIFAC hand prop BMARC.")
@@ -135,25 +136,32 @@ def load_preview(path, *, texture_root=None, expected_sha256=None, expected_text
         raise ValueError("The SIFAC hand prop BMARC has changed since this project was saved.")
 
     native, bmarc, btx, png = sifac_stage_source.decoder_modules()
+    decoder = bmarc if parse_bmarc is None else SimpleNamespace(parse_bmarc=lambda raw, name: parse_bmarc(bmarc, raw, name))
     try:
-        parsed = sifac_stage_source._parse_bmarc(raw, path.stem, bmarc)
+        parsed = sifac_stage_source._parse_bmarc(raw, path.stem, decoder)
         if parsed.model is None or not parsed.model.has_geometry():
             raise ValueError("The SIFAC hand prop BMARC contains no visible geometry.")
         images, hashes, pending = _images(parsed.model, path.parent, texture_root, native, btx, png)
         if expected_textures is not None and hashes != expected_textures:
             raise ValueError("The SIFAC hand prop textures have changed since this project was saved.")
-        payload = sifac_stage_geometry.build_preview(parsed.model, images, [])
     except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
         raise ValueError("The SIFAC hand prop source contains invalid or truncated data.") from error
+    source = {"kind": "sifac-prop-bmarc", "path": str(path), "sha256": digest, "textureSha256": hashes}
+    if texture_root is not None:
+        source["textureRoot"] = str(texture_root)
+    return parsed, images, source, pending
 
+
+def load_preview(path, *, texture_root=None, expected_sha256=None, expected_textures=None):
+    """Read one local BMARC and its referenced BTX files into the existing preview cache."""
+    parsed, images, source, pending = read_source(path, texture_root=texture_root, expected_sha256=expected_sha256,
+                                                 expected_textures=expected_textures)
+    payload = sifac_stage_geometry.build_preview(parsed.model, images, [])
     if parsed.animations:
         pending.append("The hand prop holds its bind pose while following the selected performer bone.")
     json_length = struct.unpack_from("<I", payload, 12)[0]
     document = json.loads(payload[20:20 + json_length])
     token = model_viewer.cache_preview(payload)
-    source = {"kind": "sifac-prop-bmarc", "path": str(path), "sha256": digest, "textureSha256": hashes}
-    if texture_root is not None:
-        source["textureRoot"] = str(texture_root)
     return {"glb": f"/api/viewer/model/{token}.glb", "propSource": source,
-            "sourceCoverage": {"modelDraws": len(document["meshes"]), "textures": len(hashes),
+            "sourceCoverage": {"modelDraws": len(document["meshes"]), "textures": len(source["textureSha256"]),
                                "previewTextures": len(document.get("images", [])), "pending": pending}}
