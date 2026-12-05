@@ -15,6 +15,9 @@ _DIRECT = {0, 5, 8, 10}
 _GROUPED = {1, 2, 3, 4, 9, 12, 0x101}
 _U32 = Struct("<I")
 _U64 = Struct("<Q")
+_BMD_TABLES = Struct("<4s4xHh12xI12x4h3I")
+_BMD_MATERIAL = Struct("<4xI28xHB57x")
+_BMD_SHADER = Struct("<4xI40x")
 
 
 def _value(layout, raw, offset):
@@ -87,11 +90,63 @@ def dynamics_metadata(raw):
     return groups
 
 
+def _fur_materials(raw):
+    """Read the original BMD pass selectors for the shell vertex declarations."""
+    if raw[:8] != b"mad\x00200\x00":
+        return {}
+    if len(raw) < _BMD_TABLES.size:
+        raise ValueError("A SIFAC accessory material table is truncated.")
+    _, _, materials, material_at, _, shaders, _, _, _, shader_at, _ = _BMD_TABLES.unpack_from(raw)
+    if (not 0 <= materials <= 1024 or not 0 <= shaders <= 2048
+            or material_at + materials * _BMD_MATERIAL.size > len(raw)
+            or shader_at + shaders * _BMD_SHADER.size > len(raw)):
+        raise ValueError("A SIFAC accessory has invalid material pass bindings.")
+
+    def label(offset):
+        end = raw.find(b"\0", offset, min(len(raw), offset + 161))
+        if end <= offset:
+            raise ValueError("A SIFAC accessory material pass has an invalid name.")
+        return raw[offset:end].decode("utf-8")
+
+    names = [label(_BMD_SHADER.unpack_from(raw, shader_at + index * _BMD_SHADER.size)[0]) for index in range(shaders)]
+    result = {}
+    for index in range(materials):
+        name, first, count = _BMD_MATERIAL.unpack_from(raw, material_at + index * _BMD_MATERIAL.size)
+        if count != 2:
+            continue
+        if first + 2 > len(names):
+            raise ValueError("A SIFAC accessory material references a missing pass.")
+        passes = names[first:first + 2]
+        if passes[0] in ("fur_simple-0", "fur_simple-1"):
+            key = label(name)
+            if key in result:
+                raise ValueError("A SIFAC fur material has ambiguous pass bindings.")
+            result[key] = tuple(passes)
+    return result
+
+
+def _fur_channel(mesh):
+    # The decoded 0x60-byte skinned float UV/tangent layout of this shader
+    # adds one float TEXCOORD2 immediately after the authored binormal.
+    if (mesh.stride, mesh.buff_flag, mesh.uv_flag, mesh.tb_flag) != (0x64, 1, 1, 0x25):
+        raise ValueError("The SIFAC fur draw has an unsupported shell vertex layout.")
+    if not 0 < mesh.vert_count <= stage._MAX_VERTICES or len(mesh.vert_buff) != mesh.vert_count * mesh.stride:
+        raise ValueError("The SIFAC fur shell vertex channel is truncated.")
+    values = np.ndarray((mesh.vert_count,), dtype="<f4", buffer=mesh.vert_buff, offset=0x60, strides=(mesh.stride,))
+    if not np.isfinite(values).all() or ((values < 0) | (values > 1)).any():
+        raise ValueError("The SIFAC fur shell vertex channel is invalid.")
+    return np.column_stack((values, np.zeros_like(values))).tolist()
+
+
 def _read_bind_pose(bmarc, raw, name):
-    """Retain MTXP matrices discarded by the standard Noesis preview adapter."""
-    palettes = {}
+    """Retain the exact source skin matrices and authored shell coordinates."""
+    palettes, fur_materials, fur_shells = {}, {}, {}
 
     class Archive(bmarc._Arc):
+        def _read_bmd(self, reader):
+            fur_materials.update(_fur_materials(reader.data))
+            super()._read_bmd(reader)
+
         def _build_submesh(self, mesh, node_index, material_index):
             draw = super()._build_submesh(mesh, node_index, material_index)
             if draw is not None and getattr(mesh, "buff_flag", 0) & 1:
@@ -102,6 +157,8 @@ def _read_bind_pose(bmarc, raw, name):
                 if not bones or len(bones) != len(matrices) or len(set(bones)) != len(bones):
                     raise ValueError("A SIFAC accessory has ambiguous authored bind matrices.")
                 palettes[id(draw)] = dict(zip(bones, matrices))
+            if draw is not None and draw.material_name in fur_materials:
+                fur_shells[id(draw)] = _fur_channel(mesh)
             return draw
 
     result = bmarc.ParsedArchive(name=name)
@@ -111,6 +168,8 @@ def _read_bind_pose(bmarc, raw, name):
         result.model = parser.build_model()
     result.animations = parser.animations
     result.hand_bind_palettes = palettes
+    result.hand_fur_shells = fur_shells
+    result.hand_fur_materials = fur_materials
     return result
 
 
@@ -148,7 +207,7 @@ def _skin(mesh, node, indices, world, palette_matrices):
             "weights": [[weight for _, weight in row] + [0.] * (4 - len(row)) for row in rows]}
 
 
-def build_accessory(model, images, dynamics=(), *, bind_palettes=None):
+def build_accessory(model, images, dynamics=(), *, bind_palettes=None, fur_shells=None):
     """Prepare baked bind-space triangles, original skin weights, and joint hierarchy."""
     dynamics = list(dynamics)
     draws = [mesh for mesh in model.submeshes if len(mesh.positions) and len(mesh.triangles)]
@@ -163,6 +222,8 @@ def build_accessory(model, images, dynamics=(), *, bind_palettes=None):
     identity = np.eye(4)
     skins, authored_draws = [], 0
     bind_palettes = bind_palettes or {}
+    fur_shells = fur_shells or {}
+    fur_draws = 0
     for index, mesh in enumerate(draws):
         if getattr(mesh, "morphs", ()):
             raise ValueError("The native hand accessory contains unsupported morph targets.")
@@ -173,6 +234,12 @@ def build_accessory(model, images, dynamics=(), *, bind_palettes=None):
             authored_draws += palette is not None
             skins.append(_skin(mesh, len(nodes), indices, world, palette))
         draw = stage._draw(mesh, identity, material_indices[mesh.material_name])
+        shell = fur_shells.get(id(mesh))
+        if shell is not None:
+            if len(shell) != len(mesh.positions):
+                raise ValueError("The SIFAC fur shell channel does not match the mesh.")
+            draw["uv2"] = shell
+            fur_draws += 1
         nodes.append({"name": name, "parent": None, **stage.geometry._trs(identity), "submeshes": [draw]})
     constraints = {name for group in dynamics for chain in group["chains"] for name in chain}
     resolved = {bone.index for bone in model.bones if bone.name in constraints}
@@ -181,7 +248,7 @@ def build_accessory(model, images, dynamics=(), *, bind_palettes=None):
     return {"hierarchy": {"nodes": nodes, "materials": materials, "skins": skins}, "textures": textures,
             "dynamics": {"groups": dynamics, "unmappedBones": sorted(constraints - {bone.name for bone in model.bones})},
             "coverage": {"draws": len(draws), "skinnedDraws": len(skins), "authoredInverseBindDraws": authored_draws, "vertices": vertices,
-                         "poseJoints": len(indices), "verticesWithDynamicsBindings": dynamic_vertices,
+                         "poseJoints": len(indices), "verticesWithDynamicsBindings": dynamic_vertices, "furShellDraws": fur_draws,
                          "unresolvedDiffuseTextures": unresolved, "dynamicsApplied": False}}
 
 
@@ -212,7 +279,10 @@ def load_accessory(path, *, texture_root=None, dynamics_path=None, expected_sha2
         source.update(dynamicsPath=str(path), dynamicsSha256=digest)
     elif expected_dynamics_sha256 is not None:
         raise ValueError("Choose the original SIFAC accessory dynamics source.")
-    result = build_accessory(parsed.model, images, groups, bind_palettes=parsed.hand_bind_palettes)
+    result = build_accessory(parsed.model, images, groups, bind_palettes=parsed.hand_bind_palettes, fur_shells=parsed.hand_fur_shells)
+    if parsed.hand_fur_shells:
+        result["sourceFurPasses"] = parsed.hand_fur_materials
+        notes.append("Original SIFAC fur shell coordinates were retained. Native rendering requires the source fur shader.")
     result["propSource"] = source
     result["coverage"].update(sourceAnimationClips=len(parsed.animations), pending=notes)
     return result

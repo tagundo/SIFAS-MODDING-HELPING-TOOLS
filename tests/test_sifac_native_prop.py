@@ -51,6 +51,31 @@ def _fixture_dynamics():
 
 
 class NativePropSourceTests(unittest.TestCase):
+    def test_authored_fur_pass_retains_shell_coordinate_as_unflipped_texcoord2(self):
+        bmd = bytearray(370)
+        struct.pack_into("<4s4xHh12xI12x4h3I", bmd, 0, b"mad\x00", 0, 1, 64, 0, 2, 0, 0, 0, 160, 0)
+        bmd[4:8] = b"200\0"
+        struct.pack_into("<4xI28xHB57x", bmd, 64, 256, 0, 2)
+        struct.pack_into("<4xI40x", bmd, 160, 270)
+        struct.pack_into("<4xI40x", bmd, 208, 286)
+        bmd[256:268] = b"clay_shells\0"
+        bmd[270:283] = b"fur_simple-0\0"
+        bmd[286:303] = b"fur_simple-10101\0"
+        self.assertEqual(sifac_native_prop._fur_materials(bytes(bmd)), {"clay_shells": ("fur_simple-0", "fur_simple-10101")})
+        verts = bytearray(3 * 0x64)
+        for vertex, value in enumerate((0., .75, 1.)):
+            struct.pack_into("<f", verts, vertex * 0x64 + 0x60, value)
+        raw = Object(stride=0x64, buff_flag=1, uv_flag=1, tb_flag=0x25, vert_count=3, vert_buff=bytes(verts))
+        lane = sifac_native_prop._fur_channel(raw)
+        model, mesh, _ = _model()
+        imported = sifac_native_prop.build_accessory(model, {}, fur_shells={id(mesh): lane})
+        draw = imported["hierarchy"]["nodes"][2]["submeshes"][0]
+        self.assertEqual(draw["uv2"], [[0., 0.], [.75, 0.], [1., 0.]])
+        self.assertEqual(imported["coverage"]["furShellDraws"], 1)
+        raw.stride = 0x60
+        with self.assertRaisesRegex(ValueError, "shell vertex layout"):
+            sifac_native_prop._fur_channel(raw)
+
     def test_preserves_individual_authored_bind_matrices(self):
         model, mesh, pre = _model()
         source = {5: pre.copy(), 9: np.diag([1., .5, 1., 1.])}
