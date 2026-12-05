@@ -377,13 +377,25 @@ def decode_cue(acb, awb, cue, wav_output):
     if len(matches) != 1:
         _fail("The selected cue's waveform is missing from its audio bank.")
     entry = matches[0]
+    return {**_decode_wave(bank, entry, wav_output), "cue": selected["name"], "cueId": selected["id"]}
+
+
+def decode_single_awb(raw, wav_output):
+    """Play a standalone AWB only when its waveform is unambiguous."""
+    entries = awb_entries(raw)
+    if len(entries) != 1:
+        _fail("A standalone audio bank must contain one waveform. Choose a cue for a multi-wave bank.")
+    return _decode_wave(raw, entries[0], wav_output)
+
+
+def _decode_wave(bank, entry, wav_output):
     stream = bank[entry["start"]:entry["end"]]
     signature = bytes(value & 0x7f for value in stream[:4])
     path = Path(wav_output)
     if signature == b"HCA\0":
         metadata = _decode_native(stream, path, entry["subkey"])
         if metadata is not None:
-            return {**metadata, "sampleRate": metadata["rate"], "decoder": metadata["backend"], "cue": selected["name"], "cueId": selected["id"], "waveId": entry["id"]}
+            return {**metadata, "sampleRate": metadata["rate"], "decoder": metadata["backend"], "waveId": entry["id"]}
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         _fail("The app's HCA decoder is missing. Install the updated app or configure a local FFmpeg decoder.")
@@ -407,4 +419,4 @@ def decode_cue(acb, awb, cue, wav_output):
     except (wave.Error, EOFError) as error:
         _fail("The decoded voice or music has invalid PCM data.")
     return {"backend": "ffmpeg", "decoder": "ffmpeg", "rate": rate, "sampleRate": rate, "channels": channels, "frames": frames, "duration": frames / rate,
-            "cue": selected["name"], "cueId": selected["id"], "waveId": entry["id"]}
+            "waveId": entry["id"]}

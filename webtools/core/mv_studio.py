@@ -396,6 +396,16 @@ def _preview_file(path, kind, *, stage_bindings=()):
 def _song_audio(path, offset=0):
     extension = path.suffix.lower().lstrip(".")
     info = {"offset": offset}
+    if extension == "awb":
+        from .cri_audio_decode import decode_single_awb
+
+        with tempfile.TemporaryDirectory(prefix="mv-audio-", dir=_root()) as directory:
+            decoded = Path(directory) / "soundtrack.wav"
+            metadata = decode_single_awb(path.read_bytes(), decoded)
+            if decoded.stat().st_size > MEDIA_BYTES:
+                raise ValueError("The stage preview or soundtrack exceeds the supported size.")
+            info.update(url=_media(decoded.read_bytes(), "wav"), duration=metadata["duration"])
+        return info
     if extension == "wav":
         import wave
         try:

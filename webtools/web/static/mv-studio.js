@@ -2418,7 +2418,7 @@
         if (!byId("mv-status").classList.contains("mv-error")) report(t(response.motionWarning || ""));
       });
     }, t(kind === "audio" ? "Import soundtrack" : "Import MV asset"), kind === "audio"
-      ? ["m4a", "mp3", "ogg", "wav", "flac"] : ["unity", "bundle", "asset", "bytes", "zip", "glb"]);
+      ? ["m4a", "mp3", "ogg", "wav", "flac", "awb"] : ["unity", "bundle", "asset", "bytes", "zip", "glb"]);
   }
 
   async function writeProject(endpoint, signal) {

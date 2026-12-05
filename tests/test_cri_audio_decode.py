@@ -120,6 +120,14 @@ class CriTableTests(unittest.TestCase):
                     cri.decode_cue(acb, original_awb(b"not-a-codec"), cue, out)
                 self.assertFalse(out.exists())
 
+    def test_standalone_bank_never_selects_the_first_of_multiple_waves(self):
+        bank = struct.pack("<4sBBBBIHHHHIII", b"AFS2", 1, 4, 2, 0, 2, 16, 0, 17, 18, 32, 48, 64) + b"\0" * 32
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "out.wav"
+            with self.assertRaisesRegex(cri.AudioDecodeError, "must contain one waveform"):
+                cri.decode_single_awb(bank, out)
+            self.assertFalse(out.exists())
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg generates original ADX fixture")
     def test_original_nonzero_adx_audio_decodes_selected_cue_to_pcm(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -129,9 +137,13 @@ class CriTableTests(unittest.TestCase):
             process = subprocess.run([shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", "44100", "-ac", "1", "-i", "pipe:0", "-c:a", "adpcm_adx", "-y", str(adx)],
                 input=pcm.tobytes(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
             self.assertEqual(process.returncode, 0, process.stderr)
-            result = cri.decode_cue(original_acb(), original_awb(adx.read_bytes()), "original-tone", root / "tone.wav")
+            bank = original_awb(adx.read_bytes())
+            result = cri.decode_cue(original_acb(), bank, "original-tone", root / "tone.wav")
             self.assertEqual(result["waveId"], 17)
             self.assertEqual(result["cueId"], 901)
+            standalone = cri.decode_single_awb(bank, root / "standalone.wav")
+            self.assertEqual(standalone, {key: value for key, value in result.items() if key not in ("cue", "cueId")})
+            self.assertEqual((root / "tone.wav").read_bytes(), (root / "standalone.wav").read_bytes())
             with wave.open(str(root / "tone.wav"), "rb") as decoded:
                 self.assertEqual(decoded.getnchannels(), 1)
                 samples = array.array("h"); samples.frombytes(decoded.readframes(decoded.getnframes()))
