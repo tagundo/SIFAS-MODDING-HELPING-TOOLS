@@ -12,6 +12,7 @@ import hashlib
 from http.cookiejar import CookieJar
 from importlib import import_module
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -41,6 +42,23 @@ _BASE_FILES = {
     "live/0540/c09_0540.pac": "95a4fc4712243c0956d2c86d79b6eb7ed6be19bdf3cf7cf859878f11c32ee857",
     _COMMON_SHADER_TEXTURES: "b62e011d91827affeaeb325300c821c65e6962c9bbccaac4dde4032a3a4e7e1e",
     "stage/st001.pac": "6e91e404dc79d4eed647ce60f213542cf25b9bf67639525285c90e3b1c6f9a79",
+}
+# These sectors extend the existing 0xDD600000 window and retain the separate
+# common-texture extent. Both finish below the default capture's high-water mark.
+_PARTICLE_WINDOWS = ((0xDF200000, 0xDFFD0000), (0xDFFDD000, 0xE0226000))
+_PARTICLE_DEFINITIONS = "effect/ef.pac"
+_PARTICLE_TEXTURES = "effect/ef_common.pac"
+_PARTICLE_BASE_FILES = {
+    _PARTICLE_DEFINITIONS: "b991e6d7c7eac8988d9e573fb86009fed14247de9142b4d43ad697197d2d00fa",
+    _PARTICLE_TEXTURES: "8219a68353ecadf3ce7e63aad0591c6600efc81c3aae478523395dabc398664a",
+}
+_CRACKER_ARCHIVE = "ef_005_cracker.efxa"
+_CRACKER_ARCHIVE_IDENTITY = (14_976, "f47273709fff6c2c3138b2f2276d304c6636b80869ec1364ea25026feea9e0cf")
+_CRACKER_EFFECT = "ef_005_cracker.efx"
+_PARTICLE_FILES = {
+    _CRACKER_EFFECT: (14_624, "c65b678d2152b652adb09cdff3d0b96dc2d99d43dd54eaab14eceaaf9b298c19"),
+    "ef_00_colchip.btx": (1_424, "c50296ce144bd5d75cc460245d24bf00ec540c167590d5e13d5ed08d1b79230b"),
+    "ef_00_kamihubuki01_alp.btx": (87_120, "7a56dcb18f3a965ff76c99b94cb25678bb0669d7d32e411e2325acb40a757330"),
 }
 _AUDIO_FILE = "MUSIC_0540.awb"
 _AUDIO_HASH = "7af1ae4c4898d2a046d2320dc1aff436fc722ba2da8ab0ea7aacec3f3b4a0627"
@@ -192,7 +210,7 @@ def capture_base(read, path, *, windows=_BASE_WINDOWS, size=_BASE_SIZE, prefix_h
         os.fsync(output.fileno())
 
 
-def _collect_package_stream(response, base, dlc):
+def _collect_package_stream(response, base, dlc, *, windows=_BASE_WINDOWS):
     with Archive(response.read, ("zip_streamable",)) as outer:
         for name, _, encrypted in outer.entries():
             if encrypted:
@@ -216,7 +234,7 @@ def _collect_package_stream(response, base, dlc):
                 with Archive(outer.read, ("rar5", "rar")) as source:
                     for member, size, locked in source.entries():
                         if size == _BASE_SIZE and member.casefold().endswith(".pkg") and not locked:
-                            capture_base(source.read, base)
+                            capture_base(source.read, base, windows=windows)
                             return
                         source.skip()
             outer.skip()
@@ -242,8 +260,8 @@ def _orbis_extract(orbis, package, destination, checks):
         _verify_file(destination / name, digest)
 
 
-def _arc(data, decoder):
-    if data.startswith(b"cmp\0"):
+def _arc(data, decoder, *, selected=None):
+    if data[:4] == b"cmp\0":
         packed, size = struct.unpack_from("<II", data, 8)
         if len(data) < 21 or packed > len(data) - 16 or not 0 < size <= 128 << 20:
             raise ValueError("Invalid bounds for the original compressed PAC.")
@@ -255,22 +273,41 @@ def _arc(data, decoder):
             data = decoder.decompress_cmp(data)
         if len(data) != size:
             raise ValueError("The original PAC did not decompress to its declared size.")
-    if len(data) < 48 or not data.startswith(b"ARC\0") or struct.unpack_from("<I", data, 8)[0] > 4096:
+    if len(data) < 48 or data[:4] != b"ARC\0" or struct.unpack_from("<I", data, 8)[0] > 4096:
         raise ValueError("Invalid original SIFAC PAC.")
-    result = {}
+    names, result = set(), {}
     for entry in decoder.parse_arc(data):
         name = entry.name.casefold()
-        if name in result or not 0 <= entry.offset <= len(data) or not 0 <= entry.size <= len(data) - entry.offset:
+        if name in names or not 0 <= entry.offset <= len(data) or not 0 <= entry.size <= len(data) - entry.offset:
             raise ValueError("Invalid member bounds in the original SIFAC PAC.")
-        result[name] = data[entry.offset:entry.offset + entry.size]
+        names.add(name)
+        if selected is None or name in selected:
+            result[name] = data[entry.offset:entry.offset + entry.size]
     return result
 
 
-def stage_files(extracted, destination, decoder):
+def _particle_members(extracted, decoder):
+    with (extracted / _PARTICLE_DEFINITIONS).open("rb") as source, mmap.mmap(
+            source.fileno(), 0, access=mmap.ACCESS_READ) as archive:
+        cracker = _arc(archive, decoder, selected={_CRACKER_ARCHIVE})[_CRACKER_ARCHIVE]
+    identity = (len(cracker), hashlib.sha256(cracker).hexdigest())
+    if identity != _CRACKER_ARCHIVE_IDENTITY:
+        raise ValueError("The original stage cracker archive identity differs.")
+    effect = _arc(cracker, decoder, selected={_CRACKER_EFFECT})[_CRACKER_EFFECT]
+    textures = set(_PARTICLE_FILES) - {_CRACKER_EFFECT}
+    with (extracted / _PARTICLE_TEXTURES).open("rb") as source, mmap.mmap(
+            source.fileno(), 0, access=mmap.ACCESS_READ) as archive:
+        images = _arc(archive, decoder, selected=textures)
+    return {_CRACKER_EFFECT: effect, **{name: images[name] for name in textures}}
+
+
+def stage_files(extracted, destination, decoder, *, include_stage_particles=False):
     """Publish only the identity-checked fixture components from verified packages."""
     files = {}
 
-    def add(name, data, expected):
+    def add(name, data, expected, *, size=None):
+        if size is not None and len(data) != size:
+            raise ValueError(f"Original source member size differs for {name}.")
         digest = hashlib.sha256(data).hexdigest()
         if digest != expected:
             raise ValueError(f"Original source member digest differs for {name}.")
@@ -313,6 +350,10 @@ def stage_files(extracted, destination, decoder):
         "3b60c43d350040d8b61d00c665280615f0d38dfab331fc4a22451dc0a0c0c9e8")
     add("common/laserbeam1.btx", _arc(common["common_tex.pac"], decoder)["laserbeam1.btx"],
         "25b2cb2372482eb75d5a980abcd10831b61a805efb10c5552f8ec711456b51d9")
+    if include_stage_particles:
+        particles = _particle_members(extracted, decoder)
+        for name, (size, digest) in _PARTICLE_FILES.items():
+            add(f"effect/{name}", particles[name], digest, size=size)
     return {"version": 1, "songId": 540, "files": files}
 
 
@@ -321,6 +362,8 @@ def main():
     parser.add_argument("destination", type=Path)
     parser.add_argument("--tools-dir", type=Path, required=True)
     parser.add_argument("--orbis", default="orbis")
+    parser.add_argument("--include-stage-particles", action="store_true",
+                        help="Stage the original 0540 group 5 cracker effect and its two textures.")
     args = parser.parse_args()
     sys.path.insert(0, str(args.tools_dir.resolve()))
     decoder = import_module("sifac_native")
@@ -329,14 +372,18 @@ def main():
         raise ValueError("Choose an unused private destination for the source fixture.")
     os.umask(0o077)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    windows, checks = _BASE_WINDOWS, _BASE_FILES
+    if args.include_stage_particles:
+        windows = sorted((*windows, *_PARTICLE_WINDOWS))
+        checks = {**checks, **_PARTICLE_BASE_FILES}
     with TemporaryDirectory(prefix=".sifac-source-", dir=destination.parent) as work:
         scratch = Path(work)
         base, dlc, extracted, fixture = (scratch / name for name in ("base.pkg", "audio.pkg", "extracted", "fixture"))
         with _download() as response:
-            _collect_package_stream(response, base, dlc)
-        _orbis_extract(args.orbis, base, extracted, _BASE_FILES)
+            _collect_package_stream(response, base, dlc, windows=windows)
+        _orbis_extract(args.orbis, base, extracted, checks)
         _orbis_extract(args.orbis, dlc, extracted, {_AUDIO_FILE: _AUDIO_HASH})
-        receipt = stage_files(extracted, fixture, decoder)
+        receipt = stage_files(extracted, fixture, decoder, include_stage_particles=args.include_stage_particles)
         (fixture / "source-receipt.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
         if destination.exists() or destination.is_symlink():
             raise ValueError("The private destination appeared during extraction.")
