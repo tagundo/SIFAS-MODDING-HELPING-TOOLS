@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 
 from webtools.core import decode, model_materials
 
@@ -102,6 +103,20 @@ class Etc2Rgba8Tests(unittest.TestCase):
                                                _texture(data + bytes(16), 8, 4, 4), stage=True)
             with self.assertRaisesRegex(ValueError, "unavailable"):
                 model_materials._original_mips(SimpleNamespace(assets_file=None, path_id=1), _texture(data, 8, 4, 4))
+
+    def test_costume_shadow_decodes_etc1_without_stage_mode(self):
+        data = bytes(range(8))
+        texture = _texture(data, 3, 2)
+        texture.m_TextureFormat = 34
+        deadline = time.monotonic() + 30
+        image = Image.new("RGBA", (4, 4))
+        image.putpixel((0, 0), (10, 20, 30, 255))
+        with patch.dict("sys.modules", {"UnityPy.enums": SimpleNamespace(TextureFormat=_Format)}), \
+                patch.object(decode, "_stage_block_image", return_value=image) as decoder:
+            with decode._android_image(texture, deadline) as result:
+                self.assertEqual(result.size, (3, 2))
+                self.assertEqual(result.getpixel((0, 1)), (10, 20, 30, 255))
+            decoder.assert_called_once_with("etc1", data, 4, 4, deadline)
 
 
 if __name__ == "__main__":

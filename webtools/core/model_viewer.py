@@ -954,7 +954,7 @@ def _texture_png(texture, deadline, *, stage=False):
     try:
         from UnityPy.enums import TextureFormat
         name = TextureFormat(texture.m_TextureFormat).name
-        stage_format = stage and name in decode._STAGE_BLOCK_FORMATS
+        stage_format = decode._block_texture_format(name, stage)
         supported = (name in decode._RAW_FORMATS or name == "ETC2_RGBA8Crunched"
                      or stage_format or bool(re.fullmatch(r"ASTC_(?:RGB|RGBA)_(4|5|6|8|10|12)x\1", name)))
     except (AttributeError, TypeError, ValueError):
@@ -973,7 +973,7 @@ def _texture_png(texture, deadline, *, stage=False):
     if not bounded:
         # The decoder supplies the existing detailed validation error without
         # reading an oversized external stream just to construct a cache key.
-        image = decode._android_image(texture, deadline, **({"stage": True} if stage_format else {}))
+        image = decode._android_image(texture, deadline, **({"stage": True} if stage and stage_format else {}))
         try:
             return _png_texture(image, deadline)
         finally:
@@ -1018,7 +1018,7 @@ def _texture_png(texture, deadline, *, stage=False):
         def get_image_data(self):
             return data
 
-    image = decode._android_image(TextureBytes(), deadline, **({"stage": True} if stage_format else {}))
+    image = decode._android_image(TextureBytes(), deadline, **({"stage": True} if stage and stage_format else {}))
     try:
         png = _png_texture(image, deadline)
     finally:

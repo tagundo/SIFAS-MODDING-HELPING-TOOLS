@@ -250,6 +250,11 @@ def _android_image(texture, deadline, *, stage=False):
         raise
 
 
+def _block_texture_format(name, stage):
+    # Stock costume shadow textures also use ordinary ETC1 blocks.
+    return _STAGE_BLOCK_FORMATS.get(name) if stage or name == "ETC_RGB4" else None
+
+
 def _decode_android_image(texture, deadline, *, stage=False):
     _remaining(deadline)
     width, height = texture.m_Width, texture.m_Height
@@ -270,7 +275,7 @@ def _decode_android_image(texture, deadline, *, stage=False):
     raw = _RAW_FORMATS.get(name)
     astc = re.fullmatch(r"ASTC_(?:RGB|RGBA)_(4|5|6|8|10|12)x\1", name)
     crunch65 = name == "ETC2_RGBA8Crunched"
-    stage_format = _STAGE_BLOCK_FORMATS.get(name) if stage else None
+    stage_format = _block_texture_format(name, stage)
     if raw is None and astc is None and not crunch65 and not stage_format:
         raise ValueError(f"Texture format {name} is unavailable for Android previews")
     profile = _texture65_profile(texture) if crunch65 else None
