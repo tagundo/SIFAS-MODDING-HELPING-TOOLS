@@ -1,0 +1,141 @@
+"""Synthetic fixtures for facial presets, exact clocks and eye commands."""
+
+from struct import pack, pack_into
+import unittest
+
+from webtools.core import sifac_native_face as face
+
+
+def _blbn(symbol, record, trailing=b""):
+    data = bytearray(pack("<4sII", b"BLBN", 0, 4 << 16))
+    data.extend(pack("<4sII", b"SYM\0", 24, 4 << 16) + bytes(24))
+    data.extend(pack("<4sII", b"DATA", len(record) + len(trailing), 8 << 16) + bytes(4))
+    start = len(data)
+    data.extend(record + trailing)
+    data.extend(bytes(-len(data) % 4))
+    name = symbol.encode("ascii") + b"\0"
+    data.extend(pack("<4sII", b"DATA", len(name), 4 << 16))
+    pack_into("<QQII", data, 24, start, len(data), 0, len(record))
+    data.extend(name)
+    return bytes(data) + bytes(-len(data) % 4)
+
+
+def _preset(preset_id, count, facial_id, weight):
+    return pack("<IIIf", preset_id, count, facial_id, weight) + bytes(56)
+
+
+def _score():
+    body = b"".join(pack("<HH7I", *event) for event in (
+        (1, 2, 0, 400000, 0, 0, 0, 0, 0),
+        (2, 4, 15, 29, 120, 81, 2, 7, 8),
+        (2, 0, 35, 11, 124, 40, 3, 0, 0),
+    ))
+    return pack("<4s7I", b"Scor", 64 + len(body), 3, 400000, 480, 0, 400, 2) + bytes(32) + body
+
+
+def _timeline(commands, *, track_kind=1):
+    header = pack("<4s5I", b"BTL\0", 1, len(commands), len(commands), 0, 0)
+    refs, events = bytearray(), bytearray()
+    for frame, duration, opcode, payload in commands:
+        refs.extend(pack("<II", 1, len(events)))
+        events.extend(pack("<IIHHI", frame, duration, opcode, len(payload), 9) + payload)
+    return header + pack("<4I", track_kind, 1, len(commands), 0) + refs + events
+
+
+def _morph(*, count=3, kind=12):
+    data = bytearray()
+
+    def chunk(tag, body):
+        data.extend(pack("<4sII", tag, len(body), 4 << 16))
+        start = len(data)
+        data.extend(body)
+        data.extend(bytes(-len(data) % 4))
+        return start
+
+    chunk(b"ANHD", pack("<4s2f", b"0104", 60, 4))
+    chunk(b"ANSK", bytes(16))
+    header = chunk(b"ANMS", bytes(16))
+    tracks = chunk(b"DATA", bytes(24))
+    name = chunk(b"DATA", b"AuthoredHead\0")
+    channels = chunk(b"DATA", bytes(24))
+    frames = chunk(b"DATA", pack("<9f", 0, 1, 2, 2, 3, 4, 4, 5, 6))
+    values = chunk(b"DATA", pack("<3f", 0, 1, 0))
+    chunk(bytes(4), b"")
+    pack_into("<QH", data, header, tracks, 1)
+    pack_into("<QQIHH", data, tracks, name, channels, 1293, 1, 17)
+    pack_into("<QQII", data, channels, frames, values, count, kind)
+    return bytes(data)
+
+
+class SifacNativeFaceTests(unittest.TestCase):
+    def test_preset_and_eye_bone_calibration(self):
+        declarations = _preset(29, 1, 101, .75) + _preset(0, 0, 0, 0)
+        self.assertEqual(face.read_presets(_blbn("s_facial_preset_datas", declarations)),
+                         {29: [{"facialId": 101, "weight": .75}], 0: []})
+        eyes = _blbn("s_eye_control_data", pack("<QQ4f", 96, 105, .25, -.5, .75, .125),
+                     b"testLeft\0testRight\0")
+        self.assertEqual(face.read_eye_calibration(eyes), {
+            "leftEyeBone": "testLeft", "rightEyeBone": "testRight", "maximumUpRadians": .25,
+            "maximumDownRadians": -.5, "maximumYawRadians": .75, "rotationScale": .125,
+        })
+
+    def test_reads_score_ticks_and_filters_exact_target(self):
+        result = face.read_score(_score(), performer_id=1)
+        self.assertEqual(result, {"channel": 2, "tempoMicroseconds": 400000, "pulsesPerQuarterNote": 480,
+                                  "events": [{"index": 1, "eventId": 2, "flags": 4, "tick": 15, "presetId": 29,
+                                              "velocity": 120, "durationTicks": 81, "target": 2,
+                                              "argument1": 7, "argument2": 8}]})
+        self.assertEqual(face.read_score(_score(), performer_id=3)["events"], [])
+
+    def test_reads_eye_and_face_commands_and_retains_raw_frames(self):
+        cmd = [(30, 14, 10, pack("<IBBBBf", 29, 101, 2, 4, 99, .5)),
+               (31, 7, 21, pack("<BBBBI", 2, 101, 3, 19, 7)),
+               (38, 1, 22, pack("<2I", 40, 100)),
+               (39, 0, 49, pack("<14f12s", *range(14), b"abcd")),
+               (40, 20, 17, pack("<f", .25)), (70, 0, 77, b"opaque")]
+        track = face.read_performer_timeline(_timeline(cmd), performer_id=1)
+        self.assertEqual((track["kind"], track["id"]), (1, 1))
+        preset, gaze, control, config, tears, unknown = track["events"]
+        self.assertEqual((preset["sourceFrame"], preset["sourceDuration"], preset["flags"]), (30, 14, 9))
+        self.assertEqual(preset["values"], {"presetId": 29, "controlId": 101, "transitionIn": 2,
+                                            "transitionOut": 4, "reserved": 99, "playbackRate": .5})
+        self.assertEqual(gaze["values"], {"lookType": 2, "eyeFacialId": 101, "lookParamX": 3,
+                                          "lookParamY": 19, "lookTarget": 7})
+        self.assertEqual(control["values"], {"eyeControlValue": 40, "eyeFacialId": 100,
+                                             "eyeControlNormalizedValue": .4})
+        self.assertEqual(config["values"]["eyeConfigValues"], list(range(14)))
+        self.assertEqual(bytes.fromhex(config["values"]["eyeConfigTail"]).rstrip(b"\0"), b"abcd")
+        self.assertEqual(tears["values"], {"tearyStrength": .25})
+        self.assertEqual(unknown, {"index": 5, "sourceFrame": 70, "sourceDuration": 0,
+                                   "opcode": 77, "flags": 9, "payload": b"opaque".hex()})
+
+    def test_reads_keyed_morphs_after_a_skeletal_animation_chunk(self):
+        result = face.read_morph_animation(_morph())
+        self.assertEqual((result["version"], result["fps"], result["endFrame"]), ("0104", 60, 4))
+        track, = result["tracks"]
+        self.assertEqual((track["target"], track["targetHash"], track["facialIndex"]), ("AuthoredHead", 1293, 17))
+        self.assertEqual(track["curves"], [[{"frame": 0, "frameMetadata": [1, 2], "weight": 0},
+                                            {"frame": 2, "frameMetadata": [3, 4], "weight": 1},
+                                            {"frame": 4, "frameMetadata": [5, 6], "weight": 0}]])
+        with self.assertRaisesRegex(ValueError, "morph channel"):
+            face.read_morph_animation(_morph(kind=0))
+        with self.assertRaisesRegex(ValueError, "data pointer"):
+            face.read_morph_animation(_morph(count=4))
+
+    def test_rejects_invalid_tables_and_known_command_layouts(self):
+        for records in (_preset(29, 9, 100, .5), _preset(29, 1, 100, float("nan")),
+                        _preset(29, 0, 0, 0) * 2, bytes(71)):
+            with self.subTest(records=records), self.assertRaisesRegex(ValueError, "preset"):
+                face.read_presets(_blbn("s_facial_preset_datas", records))
+        with self.assertRaisesRegex(ValueError, "eye bone"):
+            face.read_eye_calibration(_blbn("s_eye_control_data", pack("<QQ4f", 0, 0, 0, 0, 0, 0)))
+        with self.assertRaisesRegex(ValueError, "score header"):
+            face.read_score(_score()[:-1], performer_id=1)
+        with self.assertRaisesRegex(ValueError, "selected performer"):
+            face.read_performer_timeline(_timeline([], track_kind=2), performer_id=1)
+        with self.assertRaisesRegex(ValueError, "command 21"):
+            face.read_performer_timeline(_timeline([(30, 14, 21, bytes(7))]), performer_id=1)
+
+
+if __name__ == "__main__":
+    unittest.main()
