@@ -15,7 +15,7 @@ from PIL import Image
 
 from . import (model_viewer, sifac_stage_cues, sifac_stage_emission, sifac_stage_geometry,
                sifac_stage_lighting, sifac_stage_material_curves, sifac_stage_special_controls,
-               sifac_stage_spotlight_motion)
+               sifac_stage_spotlight_motion, sifac_stage_volume_beam)
 
 
 MAX_SOURCE_BYTES = 96 * 1024 * 1024
@@ -349,7 +349,8 @@ def load_native(path, *, expected_sha256=None):
         stage = sifac_native_stage.build_hierarchy(model, images)
         node_names = [bone.name for bone in model.bones]
         spotlights = [{"sourceOrdinal": index, "id": cue["id"],
-                       "bindings": sifac_stage_special_controls.spotlight_bindings(cue, node_names, material_colors)}
+                       "bindings": sifac_stage_special_controls.spotlight_bindings(cue, node_names, material_colors),
+                       "registeredShaft": sifac_stage_volume_beam.registered_shaft(cue["spotlight"])}
                       for index, cue in enumerate(cues) if cue["kind"] == 3]
     except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
         raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error

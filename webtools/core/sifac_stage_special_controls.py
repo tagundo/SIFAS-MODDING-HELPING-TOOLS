@@ -3,6 +3,7 @@
 from math import isfinite
 from struct import Struct
 
+from .sifac_stage_volume_beam import registered_shaft
 from .sifac_stage_timeline import read_timeline
 
 
@@ -59,6 +60,7 @@ def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names):
             repeat = effect.get("loopMode") in (1, 3)
             result.append({"id": event["id"], "start": event["start"], "duration": duration,
                            "effect": effect["name"], "parameters": effect["spotlight"],
+                           "registeredShaft": registered_shaft(effect["spotlight"]),
                            "bindings": spotlight_bindings(effect, node_names, material_names),
                            "motion": motion if motion in take_names else None,
                            "repeat": repeat, "clipIn": phase if repeat else 0.,
