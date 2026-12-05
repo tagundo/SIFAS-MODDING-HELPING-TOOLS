@@ -34,6 +34,13 @@ class StageCueTests(unittest.TestCase):
              "index": None, "loopMode": 0, "unknownIds": [4, 3, -1]},
         ])
 
+    def test_reads_material_palette_modes_from_their_separate_bytes(self):
+        data = _gimmicks()
+        pack_into("<I", data, 64 + 0x20, 1)
+        pack_into("<BBH", data, 64 + 0x30, 11, 2, 0x3456)
+        self.assertEqual(parse_gimmick_data(bytes(data))[0]["materialPalette"],
+                         {"selectorMode": 11, "applyMode": 2})
+
     def test_rejects_a_partial_table(self):
         data = _gimmicks()
         pack_into("<I", data, 44, 223)

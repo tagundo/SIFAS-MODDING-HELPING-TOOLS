@@ -92,7 +92,8 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
             if previous:
                 phases[ordinal] = phases.get(ordinal, 0) + previous["duration"]
             values = {"opcode": 299, "payload": event["payload"], "sourceFrame": frame,
-                      "sourceDuration": source_duration, "gimmickGroup": group, "sourceCueKind": cue["kind"]}
+                      "sourceDuration": source_duration, "gimmickGroup": group, "sourceCueKind": cue["kind"],
+                      "sourceCueOrder": [event["index"], ordinal]}
             mode = cue.get("loopMode")
             if cue["kind"] == 1 and cue["clip"] in take_names and mode in (0, 1, 3):
                 values.update(animationTake=cue["clip"], repeat=mode != 0, clipIn=phases.get(ordinal, 0) if mode else 0)

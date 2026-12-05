@@ -6,8 +6,8 @@ from struct import Struct
 _SYMBOL = b"SYM\0\x18\0\0\0"
 _TABLE = b"s_gimmick_datas\0"
 _SYMBOL_FIELDS = Struct("<QQ4xI")
-# ID, three selector words, name, kind, clip, attachment, index and loop mode.
-_GIMMICK = Struct("<Iiii8xQI4xQ8xQi36xI4x")
+# ID, three selector words, name, kind, clip, palette modes, attachment, index and loop mode.
+_GIMMICK = Struct("<Iiii8xQI4xQBB6xQi36xI4x")
 _MAX_SIZE = 1024 * 1024
 _MAX_NAME_LENGTH = 256
 
@@ -46,10 +46,11 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
         raise ValueError("SIFAC stage gimmick table is missing.")
 
     effects = []
-    for effect_id, id_a, id_b, id_c, name, kind, clip, attachment, index, loop_mode in _GIMMICK.iter_unpack(table):
+    for row in _GIMMICK.iter_unpack(table):
+        effect_id, id_a, id_b, id_c, name, kind, clip, selector, apply, attachment, index, loop_mode = row
         if not name:
             raise ValueError("SIFAC stage gimmick descriptor is missing its name.")
-        effects.append({
+        effect = {
             "id": effect_id,
             "name": _read_name(data, name),
             "kind": kind,
@@ -58,5 +59,8 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
             "index": None if index == -1 else index,
             "loopMode": loop_mode,
             "unknownIds": [id_a, id_b, id_c],
-        })
+        }
+        if kind == 1:
+            effect["materialPalette"] = {"selectorMode": selector, "applyMode": apply}
+        effects.append(effect)
     return effects

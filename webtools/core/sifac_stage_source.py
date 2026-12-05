@@ -13,7 +13,8 @@ import zlib
 
 from PIL import Image
 
-from . import model_viewer, sifac_stage_cues, sifac_stage_geometry, sifac_stage_lighting, sifac_stage_material_curves
+from . import (model_viewer, sifac_stage_cues, sifac_stage_emission, sifac_stage_geometry,
+               sifac_stage_lighting, sifac_stage_material_curves)
 
 
 MAX_SOURCE_BYTES = 96 * 1024 * 1024
@@ -98,20 +99,21 @@ def _texture_name(name):
     return Path(name.replace("\\", "/")).stem.casefold()
 
 
-def _parse_bmarc(data, name, bmarc, material_curves=None, native=None):
+def _parse_bmarc(data, name, bmarc, material_curves=None, native=None, *, material_colors=None):
     if len(data) < 56 or not data.startswith(b"BMAR104\0ARC\0"):
         raise ValueError("Invalid SIFAC model or motion archive.")
     count = struct.unpack_from("<I", data, 16)[0]
     if count > _MAX_ENTRIES or 56 + 4 * count > len(data):
         raise ValueError("Invalid SIFAC model or motion entry count.")
     decoded_size = 0
+    color_members = {}
     for (offset,) in struct.iter_unpack("<I", data[56:56 + 4 * count]):
         offset += 8
         size, start, compressed = struct.unpack_from("<IHB", data, offset)
         start += offset
         if size > len(data) - start:
             raise ValueError("Invalid SIFAC model or motion entry length.")
-        member = data[start:start + size] if material_curves is not None else None
+        member = data[start:start + size] if material_curves is not None or material_colors is not None else None
         if compressed and data[start:start + 4] == b"cmp\0":
             _, _, size = _compression_header(data[start:start + size])
         decoded_size += size
@@ -119,10 +121,17 @@ def _parse_bmarc(data, name, bmarc, material_curves=None, native=None):
             raise ValueError("The SIFAC model or motion exceeds the expanded size limit.")
         if member and compressed and member.startswith(b"cmp\0"):
             member = _decompress(member, native)
-        if member and member.startswith(b"ANHD"):
+        if material_curves is not None and member and member.startswith(b"ANHD"):
             curves = sifac_stage_material_curves.parse_bma_material_curves(member)
             if curves is not None:
                 material_curves.append(curves)
+        if material_colors is not None and member and member[:4] in (b"BML\0", b"mad\0"):
+            if member[:4] in color_members:
+                raise ValueError("A SIFAC stage model contains duplicate material source members.")
+            color_members[member[:4]] = member
+    if b"BML\0" in color_members:
+        material_colors.update(sifac_stage_emission.read_model_materials(
+            color_members[b"BML\0"], color_members.get(b"mad\0")))
     return bmarc.parse_bmarc(data, name)
 
 
@@ -221,15 +230,26 @@ def read_cues(path, *, expected_sha256):
         raise ValueError("The SIFAC stage PAC is missing its original cue table.") from error
 
 
-def _stage_model(packs, native, bmarc):
+def _stage_model(packs, native, bmarc, *, material_colors=None):
     if "model.pac" not in packs:
         raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
-    models = [_parse_bmarc(data, name, bmarc).model for name, data in _arc(packs["model.pac"], native).items()
-              if name.endswith(".bmarc")]
-    models = [model for model in models if model is not None and model.has_geometry()]
+    models = []
+    for name, data in _arc(packs["model.pac"], native).items():
+        if not name.endswith(".bmarc"):
+            continue
+        colors = {} if material_colors is not None else None
+        model = _parse_bmarc(data, name, bmarc, native=native, material_colors=colors).model
+        if model is not None and model.has_geometry():
+            models.append((model, colors))
     if len(models) != 1:
         raise ValueError("The SIFAC stage PAC must contain one visible stage model.")
-    return models[0]
+    model, colors = models[0]
+    if material_colors is not None:
+        for material in model.materials:
+            if material.env_tex and material.name in colors:
+                colors[material.name]["environmentTexture"] = material.env_tex
+        material_colors.update(colors)
+    return model
 
 
 def _motion_files(packs, native):
@@ -259,7 +279,8 @@ def load_native(path, *, expected_sha256=None):
     native, bmarc, btx, png = decoder_modules()
     try:
         packs = _arc(raw, native)
-        model = _stage_model(packs, native, bmarc)
+        material_colors = {}
+        model = _stage_model(packs, native, bmarc, material_colors=material_colors)
         files = _texture_files(packs, native)
         images, _, notes = _stage_textures(files, model, btx, png)
         cubes = {}
@@ -277,7 +298,8 @@ def load_native(path, *, expected_sha256=None):
     except btx.bcn.UnsupportedTextureFormat as error:
         raise ValueError(str(error)) from error
     return {**stage, "sha256": digest, "motionTakes": motions, "materialTakes": material_takes,
-            "sourceCues": cues, "sourceLighting": lighting, "cubeTextures": cubes, "notes": notes}
+            "sourceCues": cues, "sourceLighting": lighting, "sourceMaterialEmission": material_colors,
+            "cubeTextures": cubes, "notes": notes}
 
 
 def load_preview(path, *, expected_sha256=None):
