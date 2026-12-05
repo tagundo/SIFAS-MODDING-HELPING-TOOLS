@@ -292,6 +292,80 @@
     return { update, curveTargets, accepts: event => acceptedEvents.has(event) };
   }
 
+  const installedKeyBytes = 17;
+  const installedLanes = [
+    ["position", "x", -1], ["position", "y", 1], ["position", "z", 1],
+    ["quaternion", "x", 1], ["quaternion", "y", -1], ["quaternion", "z", -1], ["quaternion", "w", 1],
+    ["scale", "x", 1], ["scale", "y", 1], ["scale", "z", 1],
+  ];
+
+  function sampleInstalled(data, seconds) {
+    const count = data.byteLength / installedKeyBytes;
+    let left = 0, right = count;
+    while (left + 1 < right) {
+      const middle = (left + right) >> 1;
+      if (data.getFloat32(middle * installedKeyBytes, true) <= seconds) left = middle;
+      else right = middle;
+    }
+    const index = left * installedKeyBytes;
+    const from = data.getFloat32(index + 4, true);
+    if (right >= count || data.getUint8(index + 16) === 1) return from;
+    const start = data.getFloat32(index, true), next = index + installedKeyBytes;
+    if (seconds <= start) return from;
+    const span = data.getFloat32(next, true) - start;
+    const at = (seconds - start) / span, squared = at * at, cubed = squared * at;
+    return (2 * cubed - 3 * squared + 1) * from +
+      (cubed - 2 * squared + at) * span * data.getFloat32(index + 12, true) +
+      (-2 * cubed + 3 * squared) * data.getFloat32(next + 4, true) +
+      (cubed - squared) * span * data.getFloat32(next + 8, true);
+  }
+
+  async function applyInstalled(root, parser, active) {
+    const motion = root.userData.mvInstalledStageMotion;
+    if (!motion || !Number.isFinite(motion.duration) || motion.duration <= 0 || motion.duration > 900 ||
+        !Array.isArray(motion.channels) || motion.channels.length > 5120) return null;
+    const nodes = new Map(), targets = [];
+    root.traverse((node) => {
+      const index = node.userData.mvInstalledStageNode;
+      if (Number.isInteger(index)) nodes.set(index, nodes.has(index) ? null : node);
+    });
+    let total = 0;
+    for (const { node: index, lanes } of motion.channels) {
+      const node = nodes.get(index);
+      if (!node || !Array.isArray(lanes) || !lanes.length || lanes.length > installedLanes.length) return null;
+      const runtime = [], seen = new Set();
+      for (const [lane, viewIndex] of lanes) {
+        const mapping = installedLanes[lane], view = parser.json.bufferViews?.[viewIndex];
+        if (!Number.isInteger(lane) || !mapping || seen.has(lane) || !Number.isInteger(viewIndex) || !view ||
+            !Number.isInteger(view.byteLength) || view.byteLength < installedKeyBytes || view.byteLength % installedKeyBytes) return null;
+        seen.add(lane);
+        total += view.byteLength / installedKeyBytes;
+        if (total > 100000) return null;
+        const bytes = await parser.getDependency("bufferView", viewIndex);
+        if (!active()) return null;
+        const [property, axis, sign] = mapping;
+        runtime.push({ target: node[property], axis, sign, data: new DataView(bytes) });
+      }
+      const rotation = seen.has(3) || seen.has(4) || seen.has(5) || seen.has(6);
+      targets.push({ node, runtime, restRotation: rotation ? node.quaternion.clone() : null });
+    }
+    let previous = NaN;
+    return {
+      update(seconds) {
+        if (!Number.isFinite(seconds)) return;
+        const time = Math.fround(clamp(seconds, 0, motion.duration));
+        if (time === previous) return;
+        previous = time;
+        for (const { node, runtime, restRotation } of targets) {
+          if (restRotation) node.quaternion.copy(restRotation);
+          for (const { target, axis, sign, data } of runtime) target[axis] = sign * sampleInstalled(data, time);
+          if (restRotation) node.quaternion.normalize();
+          node.updateMatrix();
+        }
+      },
+    };
+  }
+
   // A local stage GLB's selected take uses the MV clock. Sampling the
   // action directly also allows rewinding from its last frame without looping.
   function gltfTake(T, root, clip) {
@@ -570,6 +644,6 @@
     };
   }
 
-  global.MVStudioStageMotion = { apply, clipTime, evaluate, gltfCues, gltfTake, nativeActive, sampleTime,
+  global.MVStudioStageMotion = { apply, applyInstalled, clipTime, evaluate, gltfCues, gltfTake, nativeActive, sampleTime,
     sifacLasers, sifacMaterialClips, validCurve, weightedEvent };
 })(typeof window !== "undefined" ? window : globalThis);

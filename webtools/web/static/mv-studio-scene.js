@@ -1353,6 +1353,8 @@
           record.areaTemplate = await global.MVStudioSpotlightArea?.prepare(T, gltf);
           if (!active()) return null;
           record.stageMotion = global.MVStudioStageMotion?.apply(T, record.root);
+          record.installedStageMotion = await global.MVStudioStageMotion?.applyInstalled?.(record.root, gltf.parser, active);
+          if (!active()) return null;
           record.axisBillboard = global.MVStudioAxisBillboard?.create(T, record.root);
           record.lossyScale = global.MVStudioLossyScale?.create(T, record.root);
           record.stageLaserCores = await global.MVStudioStageLaserCores?.apply(T, record.root, gltf.parser, {
@@ -1541,6 +1543,7 @@
           for (const item of record.visibility) item.node.visible = quality[item.quality] !== false;
           record.stageFlash?.update(0, preview);
           record.stageMotion?.update(0, preview);
+          record.installedStageMotion?.update(0);
           record.stageSoftBillboards?.update(0);
           record.stageLaserCores?.update(0, preview, record.stageMotion);
           record.stageStationaryBursts?.update(0, preview, record.stageMotion);
@@ -2304,7 +2307,10 @@
       stageParticleSystems?.update(currentTime, project, particleCullingView(), particleClock, particleFrames);
       stageControlPrefabs?.update(currentTime, project);
       for (const record of records) record.stageFlash?.update(currentTime, project);
-      for (const record of records) record.stageMotion?.update(currentTime, project);
+      for (const record of records) {
+        record.stageMotion?.update(currentTime, project);
+        record.installedStageMotion?.update(currentTime);
+      }
       // LiveCoreLossyScale.LateUpdate follows the animators.
       for (const record of records) record.lossyScale?.apply();
       for (const record of records) record.stageSoftBillboards?.update(currentTime);

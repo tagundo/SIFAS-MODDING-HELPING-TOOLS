@@ -8,11 +8,11 @@ _PREFIX = "/EntryPoint/Live/Stages/MainStage/Effect/"
 
 
 class StageNodes:
-    def __init__(self, scene, glb, bindings):
+    def __init__(self, scene, glb, bindings, installed_motion=None):
         self.scene, self.glb = scene, glb
         self.roots, self.nodes = {}, {}
-        self.paths = {}
-        if not bindings:
+        self.paths, self.installed_curves, self.installed_branches = {}, {}, set()
+        if not bindings and installed_motion is None:
             return
         wanted = {tuple(binding[len(_PREFIX):].split("/")): binding
                   for binding in bindings if isinstance(binding, str) and binding.startswith(_PREFIX)}
@@ -30,6 +30,43 @@ class StageNodes:
         self.roots = {path: name for path, name in roots.items()
                       if not any(other != path and (path[:len(other)] == other or other[:len(path)] == path)
                                  for other in roots)}
+
+        if installed_motion is not None:
+            self._bind_installed(installed_motion)
+
+    def _bind_installed(self, motion):
+        roots = [path for path in self.paths.values() if path[-1] == "ElichikaStageRig"]
+        if len(roots) != 1:
+            raise viewer.ModelViewerError("The installed stage motion cannot find its original Unity rig.")
+        root, = roots
+        candidates = {}
+        for key, path in self.paths.items():
+            if path[:len(root)] == root and len(path) > len(root):
+                relative = "/".join(path[len(root):])
+                candidates.setdefault(relative, []).append(key)
+        for path, lane, data in motion["transformCurves"]:
+            matches = candidates.get(path, ())
+            if len(matches) != 1:
+                raise viewer.ModelViewerError("The installed stage motion target is missing or ambiguous.")
+            key, = matches
+            self.installed_curves.setdefault(key, []).append((lane, data))
+            self.installed_branches.add(self.paths[key])
+
+    def installed_branch(self, game):
+        path = self.paths.get(viewer._key(game), ()) if self.installed_branches else ()
+        return any(path[:index] in self.installed_branches for index in range(1, len(path) + 1))
+
+    def export_installed(self, motion):
+        channels = []
+        for key, curves in self.installed_curves.items():
+            transform = self.scene.transforms[key]
+            game = viewer._ref(transform, self.scene.tree(transform).get("m_GameObject"))
+            node = self._ensure(game)
+            self.glb.doc["nodes"][node]["extras"]["mvInstalledStageNode"] = node
+            channels.append({"node": node, "lanes": [[lane, self.glb.view(data)] for lane, data in curves]})
+        self.glb.doc["scenes"][0].setdefault("extras", {})["mvInstalledStageMotion"] = {
+            "duration": motion["duration"], "channels": channels,
+        }
 
     def binding(self, game):
         path = self.paths.get(viewer._key(game), ())

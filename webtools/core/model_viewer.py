@@ -1477,6 +1477,20 @@ def _penlight_material(tree):
     return {"floats": selected, "vectors": vectors, "keyword": mode}
 
 
+def _installed_shader_carrier(scene, renderer, references):
+    for pointer in references:
+        material = _ref(renderer, pointer)
+        if material is None:
+            return False
+        shader = _ref(material, scene.tree(material).get("m_Shader"))
+        if shader is None or shader.type.name != "Shader":
+            return False
+        name = scene.tree(shader).get("m_ParsedForm", {}).get("m_Name")
+        if name not in {"Elichika/StageCracker", "Elichika/StageLaser", "Elichika/StageShaft"}:
+            return False
+    return True
+
+
 def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=None, rig=None):
     # SIFAS downloads its facial prefab separately from the outfit. The base
     # Face mesh alone does not contain iris/mouth geometry. Do not invent it or
@@ -1512,10 +1526,11 @@ def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=Non
     if member_depth:
         face_depth_bindings, rig.face_mounts = faces.native_merge_bindings(scene, rig.selected, facial_sources)
     stage_nodes = None
-    if stage_materials and getattr(scene, "stage_motion_bindings", ()):
+    installed_motion = getattr(scene, "installed_stage_motion", None) if stage_materials else None
+    if stage_materials and (getattr(scene, "stage_motion_bindings", ()) or installed_motion is not None):
         from .mv_studio_stage_nodes import StageNodes
 
-        stage_nodes = StageNodes(scene, glb, scene.stage_motion_bindings)
+        stage_nodes = StageNodes(scene, glb, scene.stage_motion_bindings, installed_motion)
     # Native stage effects retain dormant renderers driven by authored animation.
     animated_effect = stage_nodes is not None and stage_nodes.roots and getattr(scene, "native_stage_effect", False)
     mesh_limit = MAX_NATIVE_STAGE_EFFECT_MESHES if animated_effect else MAX_MESHES
@@ -1675,11 +1690,13 @@ def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=Non
         overlay = False
         renderer_type = renderer.type.name
         material_refs = tree.get("m_Materials", ())
+        if installed_motion is not None and material_refs and _installed_shader_carrier(scene, renderer, material_refs):
+            continue  # Its vertices encode shader inputs, so the generic mesh renderer cannot draw them.
         if stage_nodes is not None and renderer_type in {"MeshRenderer", "SkinnedMeshRenderer"}:
             binding = stage_nodes.binding(game_object)
             overlay = binding is not None and mv_studio_stage_overlay.layer(scene, game_object)
             if renderer_type == "MeshRenderer":
-                stage_motion = binding
+                stage_motion = binding or stage_nodes.installed_branch(game_object)
             shared_material = material_refs and all(ref == material_refs[0] for ref in material_refs[1:])
             if animated_effect and binding and (len(material_refs) == 1 or
                     renderer_type == "SkinnedMeshRenderer" and not overlay and shared_material):
@@ -2227,6 +2244,8 @@ def _append_scene(scene, glb, faces, deadline, *, auto_only=False, materials=Non
             from .model_faces import renderer_role
             faces.rendered_roles.add(renderer_role(scene, renderer, game_object, mesh_obj,
                                                    _source_path(renderer) in faces.dynamic_sources))
+    if installed_motion is not None:
+        stage_nodes.export_installed(installed_motion)
     if stage_materials and axis_billboards:
         mv_studio_axis_billboard.tag(glb, stage_nodes, axis_billboards)
     if stage_materials and lossy_scales:
@@ -2313,6 +2332,7 @@ def _build(paths, deadline, face_context=None, rigged=False, *, _optional_deadli
     scene, glb = _Scene(env, deadline), _Glb()
     scene.preview_stage = bool((face_context or {}).get("_mv_stage"))
     scene.stage_motion_bindings = (face_context or {}).get("_mv_stage_motion_bindings", ())
+    scene.installed_stage_motion = (face_context or {}).get("_mv_installed_stage_motion")
     scene.native_stage_effect = (face_context or {}).get("_mv_native_stage_effect") is True
     if (face_context or {}).get("_mv_attach_key"):
         from .mv_studio_suit_attach import MemberAttach

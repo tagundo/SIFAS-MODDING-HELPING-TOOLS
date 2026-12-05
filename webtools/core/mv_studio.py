@@ -280,7 +280,8 @@ def _path(value, *, max_size=PACKAGE_BYTES):
 
 
 def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, stage_bindings=(),
-             native_stage_effect=False, attach="", prop_skeleton=(), warnings=None, reused=None, store=None):
+             native_stage_effect=False, attach="", prop_skeleton=(), warnings=None, reused=None, store=None,
+             installed_stage_motion=None):
     """Return (media URL, rig) of a model preview; ``warnings`` receives its conversion warnings.
 
     ``attach`` is the performer's m_suit_attach key and ``prop_skeleton`` the
@@ -302,10 +303,12 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
                tuple((item.name, game_models._sha(item)) for item in motions), tuple(stage_bindings),
                native_stage_effect) + ((attach,) if attach else ()) + (
             (json.dumps(list(prop_skeleton), sort_keys=True),) if prop_skeleton else ())
+        if installed_stage_motion is not None:
+            key += (installed_stage_motion["hash"],)
         if store is not None and not performer:
             try:
                 receipt = store.key("preview", str(key[0]), [list(item) for item in key[1]],
-                                    [list(item) for item in key[2]], list(key[3]), key[4])
+                                    [list(item) for item in key[2]], list(key[3]), key[4], *key[5:])
             except (TypeError, ValueError):
                 receipt = None
         cached = model_viewer._conversion_get(cache, key, time.monotonic() + model_viewer.BUILD_SECONDS)
@@ -339,6 +342,7 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
                       "_mv_stage": not performer, "_mv_authored_motion": performer and bool(motions),
                       "_mv_stage_motion_bindings": stage_bindings, "_mv_performer": performer,
                       "_mv_native_stage_effect": native_stage_effect,
+                      **({"_mv_installed_stage_motion": installed_stage_motion} if installed_stage_motion is not None else {}),
                       **({"_mv_attach_key": attach} if performer and attach else {}),
                       **({"_mv_prop_skeleton": list(prop_skeleton)} if performer and prop_skeleton else {})},
         motion_paths=list(map(str, motions)) or None)
@@ -976,7 +980,20 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                 ])
                 return _finish_game_import(project, native, progress, receipts, later)
             stage = selected.get("stage") or {}
-            stage_row, stage_file = load(selected.get("stageModel") or stage.get("model"), "stage", stage.get("name") or "Stage model")
+            stage_descriptor = selected.get("stageModel") or stage.get("model")
+            stage_row, stage_file = load(stage_descriptor, "stage", stage.get("name") or "Stage model")
+            installed_stage_motion = None
+            if stage_file is not None and selected.get("registered") and android_original and pack is None:
+                from . import mv_studio_installed_stage
+
+                try:
+                    installed_stage_motion = mv_studio_installed_stage.read(
+                        repo_root, selected["assetId"], stage.get("sceneName"), stage_descriptor["asset"])
+                except (ValueError, OSError) as error:
+                    warnings.append(str(error))
+                if installed_stage_motion and (installed_stage_motion["materialCurves"] or installed_stage_motion["beams"]
+                                               or installed_stage_motion["cameraDepth"]):
+                    warnings.append("Installed stage material animations and shader effects require the original engine.")
             effect_row, effect_file = load(selected.get("stageEffect") or stage.get("effect"), "effect", "Stage effects")
             from . import mv_studio_import_coverage
             shadow_gap, display_gaps = None, []
@@ -990,7 +1007,9 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                     converted, reused = [], []
                     row["previewUrl"], _ = _preview(preview_path, reuse=True, stage_bindings=bindings,
                                                     native_stage_effect=row is effect_row, warnings=converted,
-                                                    reused=reused, store=receipts)
+                                                    reused=reused, store=receipts,
+                                                    **({"installed_stage_motion": installed_stage_motion}
+                                                       if row is stage_row and installed_stage_motion is not None else {}))
                     for item in converted:
                         if item.get("code") == "member_shadow_prefabs_unavailable":
                             warnings.append(f"{row['label']}: {item.get('message')}")
