@@ -1041,8 +1041,14 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                 prop_state = "skipped"
                 if prop_file is not None:
                     try:
+                        attached = None
+                        if selected.get("registered"):
+                            slots = {entry["position"] for entry in performers if entry.get("model")}
+                            attached = mv_studio_props.registered_hand_attachment(prop_file, slots, deadline)
                         reused = []
                         prop_row["previewUrl"], _ = _preview(prop_file, reuse=True, reused=reused, store=receipts)
+                        if attached is not None:
+                            prop_row.update(attachment=attached, label="Performer prop")
                         prop_state = "cached" if reused else "done"
                     except (ValueError, OSError) as error:
                         warnings.append(f"{prop_row['label']}: {error}")

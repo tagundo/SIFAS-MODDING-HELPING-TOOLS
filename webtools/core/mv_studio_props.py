@@ -1,4 +1,4 @@
-"""Resolve a native animated fan to its performer and authored bone."""
+"""Resolve native member props to their performer and authored bone."""
 
 import math
 import re
@@ -19,6 +19,7 @@ _FAN_TEXTURES = {"_MainTex": 1024, "_RimlightTex": 256}
 _SKELETON_PREFIX = "ske_"
 _SKELETON_MEMBER = re.compile(r"Member([1-9][0-9]*)\Z")
 _SKELETON_NODES = 256
+_REGISTERED_HAND_PROP = "ElichikaHandProp"
 
 
 def _children(scene, transform):
@@ -139,6 +140,40 @@ def _find_transform(scene, names):
             if current is None:
                 matches.append(final)
     return matches[0] if len(matches) == 1 else None
+
+
+def registered_hand_attachment(path, member_slots, deadline):
+    """Bind the static preview of an installed native hand prop to its actual socket.
+
+    The generic GLB's world-space bake includes the prop's rest skin and grip.
+    The generated prefab uses identity placeholder transforms up to its hand.
+    That makes the resulting vertices local to the target hand in Web Studio.
+    """
+    import numpy as np
+
+    from .mv_studio_stage_coloring import _path
+
+    scene = viewer._Scene(viewer._environment([str(path)], deadline), deadline)
+    targets = []
+    for transform in scene.transforms.values():
+        if _transform_name(scene, transform) != _REGISTERED_HAND_PROP:
+            continue
+        game = viewer._ref(transform, scene.tree(transform).get("m_GameObject"))
+        full = _path(scene, game)
+        slot = _SKELETON_MEMBER.fullmatch(full[1]) if len(full) > 5 else None
+        if (slot and int(slot[1]) in member_slots and full[0].startswith(_SKELETON_PREFIX) and full[2] == "Model"
+                and full[-2] in {"LeftHand", "RightHand"} and scene.active(game)):
+            targets.append((int(slot[1]), full))
+    if len(targets) != 1:
+        return None
+    slot, full = targets[0]
+    socket = _find_transform(scene, full[:-1])
+    draws = [_path(scene, game) for _, tree, game in scene.renderers
+             if tree.get("m_Enabled", True) and scene.active(game)]
+    if (socket is None or not draws or any(draw[:len(full)] != full for draw in draws)
+            or not np.allclose(scene.world(socket), np.eye(4), atol=1e-7, rtol=0)):
+        raise ValueError("The installed hand prop cannot be mapped to its exact Web preview hand socket.")
+    return {"kind": "rigid", "performer": f"member-{slot}", "bone": "/".join(full[3:-1])}
 
 
 def _fan(scene, target):

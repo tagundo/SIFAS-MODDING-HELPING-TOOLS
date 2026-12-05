@@ -129,6 +129,40 @@ class MemberPropSkeletonMergeTests(unittest.TestCase):
             self.assertNotIn(moved, (None, plain, merged))
 
 
+class RegisteredHandAttachmentTests(unittest.TestCase):
+    def test_verified_registered_prop_reuses_the_baked_grip_at_the_exact_hand(self):
+        import numpy as np
+
+        names = ("ske_so2028", "Member1", "Model", "Reference", "LeftHand", "ElichikaHandProp")
+        target, socket, prop_draw, stage_draw = object(), object(), object(), object()
+        scene = SimpleNamespace(
+            transforms={1: target},
+            tree=lambda transform: {"m_GameObject": target},
+            renderers=[(None, {"m_Enabled": True}, prop_draw), (None, {"m_Enabled": False}, stage_draw)],
+            active=lambda game: True,
+            world=lambda transform: np.eye(4),
+        )
+        paths = {target: names, prop_draw: (*names, "AccessoryDraw0"), stage_draw: ("Stage",)}
+        with (patch.object(model_viewer, "_environment"), patch.object(model_viewer, "_Scene", return_value=scene),
+              patch.object(model_viewer, "_ref", return_value=target),
+              patch.object(mv_studio_props, "_transform_name", return_value="ElichikaHandProp"),
+              patch.object(mv_studio_props, "_find_transform", return_value=socket) as find,
+              patch("webtools.core.mv_studio_stage_coloring._path", side_effect=lambda scene, game: paths[game])):
+            identify = mv_studio_props.registered_hand_attachment
+            deadline = time.monotonic() + 5
+            self.assertEqual(identify("verified.bundle", {1}, deadline),
+                             {"kind": "rigid", "performer": "member-1", "bone": "Reference/LeftHand"})
+            find.assert_called_once_with(scene, names[:-1])
+            self.assertIsNone(identify("verified.bundle", {2}, deadline))
+            scene.renderers[1][1]["m_Enabled"] = True
+            with self.assertRaisesRegex(ValueError, "exact Web preview hand socket"):
+                identify("verified.bundle", {1}, deadline)
+            scene.renderers[1][1]["m_Enabled"] = False
+            scene.world = lambda transform: np.diag([2., 1., 1., 1.])
+            with self.assertRaisesRegex(ValueError, "exact Web preview hand socket"):
+                identify("verified.bundle", {1}, deadline)
+
+
 class MVStudioPropBindingsTests(unittest.TestCase):
     def test_matches_exact_animation_and_activation_target(self):
         tracks = [
