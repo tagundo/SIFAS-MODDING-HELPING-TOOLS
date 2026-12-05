@@ -6,6 +6,24 @@ from unittest.mock import patch
 from webtools.core import mv_native_cache as cache
 
 
+class NativeMVPackPlanTests(unittest.TestCase):
+    def test_missing_performer_model_stops_pack_planning(self):
+        root = Path.cwd()
+        catalog = root / "assets/db/gl"
+        for model in (None, {"available": False}):
+            with self.subTest(model=model):
+                selection = {
+                    "assetCatalog": "asset_a_en.db",
+                    "timeline": {"available": True},
+                    "stage": {"model": {"available": True}},
+                    "audio": {"acb": {"available": True}},
+                    "performers": [{"memberId": 9, "model": model}],
+                }
+                with patch.object(cache.studio, "resolve", return_value=selection):
+                    with self.assertRaisesRegex(ValueError, "original MV model for member 9 is unavailable"):
+                        cache._catalogue_packs(root, 1, 2, 3, catalog / "masterdata.db", catalog / "asset_a_en.db")
+
+
 class NativeMVCacheTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()

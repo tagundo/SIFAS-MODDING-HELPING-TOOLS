@@ -105,6 +105,11 @@ def _catalogue_packs(repo_root, live_id, asset_id, stage_id, master_path, catalo
     if (chosen["assetCatalog"] != catalog_path.name or not chosen["timeline"]["available"] or
             not chosen["stage"]["model"]["available"] or not chosen["audio"]["acb"]):
         raise ValueError("The selected original GL Android MV assets are unavailable.")
+    for performer in chosen["performers"]:
+        member = performer["memberId"]
+        model = performer["model"]
+        if type(member) is int and member > 0 and not (model and model["available"]):
+            raise ValueError(f"The original MV model for member {member} is unavailable in the selected GL Android catalog.")
     keys = [f"live:{asset_id}", f"live:{chosen['stage']['id']}", f"music:{live_id}"]
     keys.extend(f"suit:{performer['costumeId']}" for performer in chosen["performers"] if performer["costumeId"])
 
