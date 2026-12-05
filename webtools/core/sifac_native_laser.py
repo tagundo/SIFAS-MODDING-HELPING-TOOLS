@@ -24,7 +24,12 @@ def read_texture(archive):
     files = sifac_stage_source._arc(archive, native)
     if "common_tex.pac" in files:
         files = sifac_stage_source._arc(files["common_tex.pac"], native)
-    raw = files.get(_TEXTURE, b"")
+    return decode_texture(files.get(_TEXTURE, b""), decoder=btx)
+
+
+def decode_texture(raw, *, decoder=None):
+    if decoder is None:
+        _, _, decoder, _ = sifac_stage_source.decoder_modules()
     if len(raw) < 64 or raw[:4] != b"btx\0" or raw[16] or raw[18] or raw[23]:
         raise ValueError("The original laserbeam1.btx is missing or has an unsupported texture format.")
     width, height = struct.unpack_from("<HH", raw, 8)
@@ -32,7 +37,7 @@ def read_texture(archive):
     if not (0 < width <= 2048 and 0 < height <= 2048 and 48 <= offset <= len(raw)
             and offset + width * height * 4 == len(raw)):
         raise ValueError("The original laserbeam1.btx has incomplete pixels.")
-    texture = btx.decode_btx(raw)
+    texture = decoder.decode_btx(raw)
     if texture.name != "laserbeam1" or len(texture.rgba) != width * height * 4:
         raise ValueError("The original laserbeam1.btx has a different identity.")
     return {"name": texture.name, "width": width, "height": height, "rgba": texture.rgba,
