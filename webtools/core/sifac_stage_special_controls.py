@@ -69,6 +69,25 @@ def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names):
     return sorted(result, key=lambda event: (event["start"], event["sourceOrder"]))
 
 
+def compile_shaft_windows(spotlight_cues, path_by_name, duration):
+    """Resolve registered shaft emitters to rig paths and half-open score windows."""
+    if not isfinite(duration) or duration <= 0:
+        raise ValueError("Invalid SIFAC shaft playback duration.")
+    windows = []
+    for cue in spotlight_cues:
+        shaft = cue["registeredShaft"]
+        first, last = max(0., cue["start"]), min(duration, cue["start"] + cue["duration"])
+        if shaft is None or last <= first or not cue["bindings"]:
+            continue
+        try:
+            targets = [path_by_name[binding["anchor"]] for binding in cue["bindings"]]
+        except KeyError as error:
+            raise ValueError(f"SIFAC shaft anchor is absent from the rig: {error.args[0]}") from error
+        windows.append({"start": first, "end": last, "targets": targets, "shaft": shaft,
+                        "baseLightRgba": [1., 1., 1., 1.], "baseLightIntensity": 1.})
+    return windows
+
+
 def read_monitor_commands(raw):
     """Preserve authored monitor events, including disabled and unknown selectors."""
     commands = []

@@ -48,6 +48,22 @@ class StageSpecialControlTests(unittest.TestCase):
                          [(10., 0., "fixture_move"), (17., 5., "fixture_move")])
         self.assertEqual(payload[1]["bindings"], [{"anchor": "fixture_anchor_1", "material": None}])
 
+    def test_registered_shaft_windows_use_rig_paths_and_clip_to_score(self):
+        effect = _spotlight()
+        effect["spotlight"].update(rendererMode=1, alternateTargetSelector=0)
+        events = [{"id": str(start), "start": start, "duration": 5., "stageSourceCue": effect, "values": {}}
+                  for start in (1., 6., 15.)]
+        cues = controls.compile_spotlight_cues([{"events": events}], ["fixture_anchor_1"], [], [])
+        paths = {"fixture_anchor_1": "root/light/fixture_anchor_1"}
+        windows = controls.compile_shaft_windows(cues, paths, 8.)
+        self.assertEqual([(window["start"], window["end"]) for window in windows], [(1., 6.), (6., 8.)])
+        self.assertEqual(windows[0]["targets"], ["root/light/fixture_anchor_1"])
+        self.assertEqual(windows[0]["baseLightRgba"], [1., 1., 1., 1.])
+        self.assertEqual(windows[0]["baseLightIntensity"], 1.)
+        self.assertEqual(windows[0]["shaft"]["length"], 22.)
+        with self.assertRaisesRegex(ValueError, "fixture_anchor_1"):
+            controls.compile_shaft_windows(cues, {}, 8.)
+
     def test_monitor_preserves_disabled_entries_and_maps_only_native_modes(self):
         raw = _monitor_timeline([(0, 0, 3), (60, 1, 0), (120, 1, 1), (180, 4, 2), (240, 1, 9), (300, 1, -1)])
         rows = controls.read_monitor_commands(raw)
