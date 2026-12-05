@@ -12,6 +12,7 @@ _LASER_SYMBOL = "s_laser_datas"
 _LIGHT_SECTIONS = ("fogData", "colorCorrectionData", "diffusionData", "dofData")
 _LIGHT_RECORD = Struct("<13I")  # 0x34 bytes
 _LASER_RECORD = Struct("<21I")  # 0x54 bytes
+_LIGHT_KINDS = ("directional", "ambient", "point", "spot")
 _MAX_BYTES = 1024 * 1024
 _MAX_CHUNKS = 4096
 _MAX_RECORDS = 1024
@@ -88,16 +89,21 @@ def _records(data, name, layout):
 
 
 def parse_stage_light_data(data: bytes) -> dict:
-    """Return light records and named auxiliary sections as little-endian words."""
+    """Return source words and the verified fields of the native light records."""
     sections = _sections(data, (_LIGHT_SYMBOL, *_LIGHT_SECTIONS))
     lights = _records(sections, _LIGHT_SYMBOL, _LIGHT_RECORD)
+    for record in lights["records"]:
+        light = _light_fields(record["words"])
+        if light is not None:
+            record["light"] = light
     controls = {}
     for name in _LIGHT_SECTIONS:
         if name in sections:
             section = sections[name]
             if len(section) % 4 or len(section) // 4 > _MAX_AUX_WORDS:
                 raise ValueError(f"Invalid SIFAC {name} section size.")
-            controls[name] = {"words": [word for (word,) in iter_unpack("<I", section)]}
+            words = [word for (word,) in iter_unpack("<I", section)]
+            controls[name] = {"words": words, **_light_section_fields(name, words)}
     lights["sections"] = controls
     return lights
 
@@ -114,6 +120,52 @@ def parse_stage_laser_data(data: bytes) -> dict:
 
 _FLOAT = Struct("<f")
 _WORD = Struct("<I")
+
+
+def _float_words(words):
+    values = [_FLOAT.unpack(_WORD.pack(word))[0] for word in words]
+    return values if all(math.isfinite(value) for value in values) else None
+
+
+def _light_fields(words):
+    group, kind, color = words[:3]
+    if kind >= len(_LIGHT_KINDS):
+        return None
+    # The two authored colors are passed independently to every light kind.
+    light = {"kind": _LIGHT_KINDS[kind], "groupMask": group,
+             "color": list(_WORD.pack(color)), "color2": list(_WORD.pack(words[11]))}
+    if kind == 0:
+        angles = _float_words(words[3:5])
+        if angles is None:
+            return None
+        yaw, pitch = (math.radians(angle) for angle in angles)
+        # GfxScene rotates native +Z around X (pitch), then around Y (yaw).
+        direction = [math.cos(pitch) * math.sin(yaw), -math.sin(pitch), math.cos(pitch) * math.cos(yaw)]
+        light.update(yawDegrees=angles[0], pitchDegrees=angles[1], direction=direction)
+    elif kind == 2:
+        point = _float_words(words[5:11])
+        if point is None:
+            return None
+        light.update(position=point[:3], rangeMin=point[3], rangeMax=point[4], attenuation=point[5])
+    return light
+
+
+def _light_section_fields(name, words):
+    if name == "fogData" and len(words) == 5:
+        values = _float_words(words[2:])
+        if values is not None:
+            return {"nearColor": list(_WORD.pack(words[0])), "farColor": list(_WORD.pack(words[1])),
+                    "near": values[0], "far": values[1], "intensity": values[2]}
+    elif name == "colorCorrectionData" and len(words) == 5:
+        values = _float_words(words)
+        if values is not None:
+            return {"values": values, "enabled": any(value != 1.0 for value in values)}
+    elif name == "dofData" and len(words) == 6:
+        values = _float_words(words)
+        if values is not None:
+            keys = ("nearStart", "nearEnd", "nearRate", "farStart", "farEnd", "farRate")
+            return dict(zip(keys, values))
+    return {}
 
 
 def standard_beam(words):

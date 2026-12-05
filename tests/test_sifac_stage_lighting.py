@@ -31,17 +31,58 @@ def _blbn(sections):
 
 class SifacStageLightingTests(unittest.TestCase):
     def test_reads_light_records_and_sections_in_a_shared_data_chunk(self):
-        data, _ = _blbn({"s_light_datas": pack("<26I", *range(26)),
+        words = list(range(26))
+        words[1] = 44
+        data, _ = _blbn({"s_light_datas": pack("<26I", *words),
                          "fogData": pack("<3I", 0xFFFFFFFF, 0x3F800000, 13),
                          "dofData": pack("<2I", 5, 6),
                          "unrecognized_section": bytes(4)})
         lights = parse_stage_light_data(bytes(data))
         self.assertEqual(lights, {"section": "s_light_datas", "recordBytes": 52,
-                                  "records": [{"index": 0, "words": list(range(13))},
-                                              {"index": 1, "words": list(range(13, 26))}],
+                                  "records": [{"index": 0, "words": words[:13]},
+                                              {"index": 1, "words": words[13:]}],
                                   "sections": {"fogData": {"words": [0xFFFFFFFF, 0x3F800000, 13]},
                                                "dofData": {"words": [5, 6]}}})
         self.assertEqual(json.loads(json.dumps(lights, allow_nan=False)), lights)
+
+    def test_decodes_directional_ambient_and_point_lights(self):
+        color, color2 = 0xCC332211, 0xFFCCBBAA
+        directional = pack("<III8fII", 1, 0, color, 90, 30, *([0] * 6), color2, 0)
+        ambient = pack("<III8fII", 2, 1, color, *([0] * 8), color2, 0)
+        point = pack("<III8fII", 5, 2, color, 0, 0, 2, 3, 4, 5, 6, 0.25, color2, 0)
+        source, _ = _blbn({"s_light_datas": directional + ambient + point})
+        light, fill, local = [record["light"] for record in parse_stage_light_data(bytes(source))["records"]]
+        self.assertEqual((light["kind"], light["groupMask"], light["yawDegrees"], light["pitchDegrees"]),
+                         ("directional", 1, 90, 30))
+        for component, expected in zip(light["direction"], (0.86602540378, -0.5, 0)):
+            self.assertAlmostEqual(component, expected)
+        self.assertEqual(fill, {"kind": "ambient", "groupMask": 2,
+                                "color": [17, 34, 51, 204], "color2": [170, 187, 204, 255]})
+        self.assertEqual(local, {"kind": "point", "groupMask": 5,
+                                 "color": fill["color"], "color2": fill["color2"],
+                                 "position": [2, 3, 4], "rangeMin": 5, "rangeMax": 6, "attenuation": 0.25})
+
+    def test_decodes_verified_fog_and_post_processing_fields(self):
+        source, _ = _blbn({"s_light_datas": b"", "fogData": pack("<IIfff", 0x12010203, 0xEF040506, 7, 9, .25),
+                           "colorCorrectionData": pack("<5f", 1, 1, 1, 1, 1),
+                           "dofData": pack("<6f", 3, 6, 0.5, 13, 27, 1)})
+        sections = parse_stage_light_data(bytes(source))["sections"]
+        self.assertEqual({key: value for key, value in sections["fogData"].items() if key != "words"},
+                         {"nearColor": [3, 2, 1, 18], "farColor": [6, 5, 4, 239],
+                          "near": 7, "far": 9, "intensity": 0.25})
+        self.assertFalse(sections["colorCorrectionData"]["enabled"])
+        self.assertEqual({key: value for key, value in sections["dofData"].items() if key != "words"},
+                         {"nearStart": 3, "nearEnd": 6, "nearRate": 0.5,
+                          "farStart": 13, "farEnd": 27, "farRate": 1})
+
+    def test_keeps_nonfinite_source_words_without_exposing_nonfinite_json(self):
+        directional = pack("<III8fII", 1, 0, 0, float("nan"), *([0] * 7), 0, 0)
+        source, _ = _blbn({"s_light_datas": directional,
+                           "fogData": pack("<IIfff", 0, 0, 3, float("inf"), 1)})
+        output = parse_stage_light_data(bytes(source))
+        self.assertNotIn("light", output["records"][0])
+        self.assertNotIn("far", output["sections"]["fogData"])
+        json.dumps(output, allow_nan=False)
 
     def test_reads_laser_records_with_stable_source_indices(self):
         data, _ = _blbn({"s_laser_datas": pack("<42I", *range(42))})

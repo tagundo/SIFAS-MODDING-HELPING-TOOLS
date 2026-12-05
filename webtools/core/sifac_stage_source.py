@@ -148,12 +148,16 @@ def _decode_texture(raw, width, height, btx, png):
         return output.getvalue()
 
 
-def _stage_textures(packs, model, native, btx, png):
+def _texture_files(packs, native):
     files = {}
     for pack in ("texture.pac", "gimmick_tex.pac"):
         if pack in packs:
             files.update({_texture_name(name): raw for name, raw in _arc(packs[pack], native).items()
                           if name.endswith(".btx")})
+    return files
+
+
+def _stage_textures(files, model, btx, png):
     slots = {name for material in model.materials for name in (material.diffuse_tex, material.normal_tex) if name}
     images, notes, decoded = {}, [], {}
     total_pixels = 0
@@ -217,36 +221,78 @@ def read_cues(path, *, expected_sha256):
         raise ValueError("The SIFAC stage PAC is missing its original cue table.") from error
 
 
+def _stage_model(packs, native, bmarc):
+    if "model.pac" not in packs:
+        raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
+    models = [_parse_bmarc(data, name, bmarc).model for name, data in _arc(packs["model.pac"], native).items()
+              if name.endswith(".bmarc")]
+    models = [model for model in models if model is not None and model.has_geometry()]
+    if len(models) != 1:
+        raise ValueError("The SIFAC stage PAC must contain one visible stage model.")
+    return models[0]
+
+
+def _motion_files(packs, native):
+    entries = _arc(packs["motion.pac"], native) if "motion.pac" in packs else {}
+    return {name: data for name, data in entries.items() if name.endswith(".bmarc")}
+
+
+def _stage_controls(packs, native, pending):
+    controls = _arc(packs["data.pac"], native) if "data.pac" in packs else {}
+    cues = sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"]) if "gimmick_data.gmk" in controls else []
+    lighting = {}
+    for name, key, parser in (("light_data.lgt", "light", sifac_stage_lighting.parse_stage_light_data),
+                              ("laser_data.lsb", "laser", sifac_stage_lighting.parse_stage_laser_data)):
+        if name in controls:
+            try:
+                lighting[key] = parser(controls[name])
+            except ValueError as error:
+                pending.append(str(error))
+    return controls, cues, lighting
+
+
+def load_native(path, *, expected_sha256=None):
+    """Read the original PAC into a rigid Unity hierarchy and source take data."""
+    from . import sifac_native_stage, sifac_stage_cube
+
+    raw, digest = _read_pac(path, expected_sha256)
+    native, bmarc, btx, png = decoder_modules()
+    try:
+        packs = _arc(raw, native)
+        model = _stage_model(packs, native, bmarc)
+        files = _texture_files(packs, native)
+        images, _, notes = _stage_textures(files, model, btx, png)
+        cubes = {}
+        for name in sorted({_texture_name(material.env_tex) for material in model.materials if material.env_tex}):
+            if name in files:
+                try:
+                    cubes[name] = sifac_stage_cube.decode_btx_cube(files[name], expected_name=name)
+                except ValueError as error:
+                    notes.append(str(error))
+        motions, material_takes = _stage_motions(_motion_files(packs, native), native, bmarc)
+        stage = sifac_native_stage.build_hierarchy(model, images)
+        _, cues, lighting = _stage_controls(packs, native, notes)
+    except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
+    except btx.bcn.UnsupportedTextureFormat as error:
+        raise ValueError(str(error)) from error
+    return {**stage, "sha256": digest, "motionTakes": motions, "materialTakes": material_takes,
+            "sourceCues": cues, "sourceLighting": lighting, "cubeTextures": cubes, "notes": notes}
+
+
 def load_preview(path, *, expected_sha256=None):
     raw, digest = _read_pac(path, expected_sha256)
     native, bmarc, btx, png = decoder_modules()
     try:
         packs = _arc(raw, native)
-        if "model.pac" not in packs:
-            raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
-        models = [_parse_bmarc(data, name, bmarc).model for name, data in _arc(packs["model.pac"], native).items()
-                  if name.endswith(".bmarc")]
-        models = [model for model in models if model is not None and model.has_geometry()]
-        if len(models) != 1:
-            raise ValueError("The SIFAC stage PAC must contain one visible stage model.")
-        model = models[0]
-        images, texture_count, pending = _stage_textures(packs, model, native, btx, png)
-        motions = _arc(packs["motion.pac"], native) if "motion.pac" in packs else {}
-        motions = {name: data for name, data in motions.items() if name.endswith(".bmarc")}
+        model = _stage_model(packs, native, bmarc)
+        images, texture_count, pending = _stage_textures(_texture_files(packs, native), model, btx, png)
+        motions = _motion_files(packs, native)
         clips, material_takes = _stage_motions(motions, native, bmarc)
         payload = sifac_stage_geometry.build_preview(model, images, clips, stage_basis=True)
-        controls = _arc(packs["data.pac"], native) if "data.pac" in packs else {}
+        controls, cues, lighting = _stage_controls(packs, native, pending)
         pending.extend(_CONTROL_NOTES[suffix] for suffix in _CONTROL_NOTES
                        if any(name.endswith(suffix) for name in controls))
-        cues = sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"]) if "gimmick_data.gmk" in controls else []
-        lighting = {}
-        for name, key, parser in (("light_data.lgt", "light", sifac_stage_lighting.parse_stage_light_data),
-                                  ("laser_data.lsb", "laser", sifac_stage_lighting.parse_stage_laser_data)):
-            if name in controls:
-                try:
-                    lighting[key] = parser(controls[name])
-                except ValueError as error:
-                    pending.append(str(error))
     except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
         raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
     except btx.bcn.UnsupportedTextureFormat as error:

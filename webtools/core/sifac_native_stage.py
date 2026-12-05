@@ -1,0 +1,301 @@
+"""Prepare decoded SIFAC rigid stage draws for a Unity stage hierarchy in memory."""
+
+from collections import defaultdict, deque
+import math
+
+import numpy as np
+
+from . import sifac_stage_geometry as geometry
+
+
+_TO_UNITY = np.diag([1., 1., -1., 1.])
+_MAX_NODES = 512
+_MAX_TEXTURES = 64
+_MAX_DRAWS = 512
+_MAX_VERTICES = 1_000_000
+
+
+def _joint_name(value):
+    if (not isinstance(value, str) or not value.strip() or len(value) > 160
+            or any(char in "/\\" or ord(char) < 32 for char in value)):
+        raise ValueError("A native stage joint has an invalid name.")
+    return value
+
+
+def _joints(bones):
+    if len(bones) > _MAX_NODES:
+        raise ValueError("The native stage exceeds the joint limit.")
+    lookup = {bone.index: bone for bone in bones}
+    if len(lookup) != len(bones) or len({_joint_name(bone.name) for bone in bones}) != len(bones):
+        raise ValueError("The native stage contains ambiguous joint identities.")
+    children = {index: [] for index in lookup}
+    queue = deque()
+    for index, bone in lookup.items():
+        if bone.parent_index == -1:
+            queue.append(index)
+        elif bone.parent_index in children:
+            children[bone.parent_index].append(index)
+        else:
+            raise ValueError("A native stage joint has a missing parent.")
+    nodes, indices, world = [], {}, {}
+    while queue:
+        index = queue.popleft()
+        bone = lookup[index]
+        local = geometry._matrix(bone.local_matrix)
+        parent = indices.get(bone.parent_index)
+        world[index] = local if parent is None else world[bone.parent_index] @ local
+        indices[index] = len(nodes)
+        nodes.append({"name": bone.name, "parent": parent, **geometry._trs(_TO_UNITY @ local @ _TO_UNITY)})
+        queue.extend(children[index])
+    if len(nodes) != len(bones):
+        raise ValueError("The native stage joint hierarchy contains a cycle.")
+    return nodes, indices, world
+
+
+def _owner(mesh, joint_indices):
+    if not len(mesh.skin):
+        return None
+    if len(mesh.skin) != len(mesh.positions):
+        raise ValueError("A native stage draw's joint weights do not match its vertices.")
+    owner = None
+    for influences in mesh.skin:
+        positive = set()
+        for joint, weight in influences:
+            if joint not in joint_indices or not math.isfinite(weight) or weight < 0:
+                raise ValueError("A native stage draw has invalid joint weights.")
+            if weight > 0:
+                positive.add(joint)
+        if len(positive) != 1 or (owner is not None and owner not in positive):
+            raise ValueError("The native stage adapter needs draws rigidly bound to one joint.")
+        owner = positive.pop()
+    return owner
+
+
+def _unit(vectors):
+    return vectors / np.linalg.norm(vectors, axis=1)[:, None]
+
+
+def _tangents(mesh, normals, inverse):
+    count = len(normals)
+    linear = inverse[:3, :3].T @ _TO_UNITY[:3, :3]
+    tangents = geometry._rows(mesh.tangents, count, 3) @ linear
+    binormals = geometry._rows(mesh.binormals, count, 3) @ linear
+    tangents -= normals * np.sum(tangents * normals, axis=1, keepdims=True)
+    missing = np.linalg.norm(tangents, axis=1) < 1e-10
+    if missing.any():
+        axes = np.eye(3)[np.argmin(np.abs(normals[missing]), axis=1)]
+        tangents[missing] = np.cross(axes, normals[missing])
+    tangents = _unit(tangents)
+    # PNG UV conversion reverses V, hence the bitangent in Unity is -B.
+    handedness = np.where(np.sum(np.cross(normals, tangents) * -binormals, axis=1) < 0, -1, 1)
+    return np.column_stack((tangents, handedness)).tolist()
+
+
+def _draw(mesh, matrix, material):
+    count = len(mesh.positions)
+    inverse = geometry._inverse(matrix)
+    positions = geometry._rows(mesh.positions, count, 3)
+    positions = (positions - matrix[:3, 3]) @ inverse[:3, :3].T
+    faces = np.asarray(mesh.triangles, dtype=np.int64)
+    if faces.shape != (len(mesh.triangles), 3) or (faces < 0).any() or (faces >= count).any():
+        raise ValueError("A native stage triangle references a missing vertex.")
+    axes = _TO_UNITY[:3, :3]
+    draw = {"material": material, "positions": (positions @ axes).tolist(),
+            # Noesis reverses the stored Blade indices for its target basis.
+            # Reflecting Z for Unity restores the stored order once.
+            "triangles": faces[:, (0, 2, 1)].tolist()}
+    if len(mesh.normals):
+        # The decoder baked directions using the bind's linear transform.
+        # Undo that exact operation before passing native local-space normals.
+        local = geometry._rows(mesh.normals, count, 3) @ inverse[:3, :3].T
+        normals = _unit(geometry._normals(local, positions, faces) @ axes)
+        draw["normals"] = normals.tolist()
+        if len(getattr(mesh, "tangents", ())) and len(getattr(mesh, "binormals", ())):
+            draw["tangents"] = _tangents(mesh, normals, inverse)
+    for label, values in (("uv0", mesh.uvs), ("uv1", mesh.uvs2)):
+        if len(values):
+            uv = geometry._rows(values, count, 2)
+            uv[:, 1] = 1 - uv[:, 1]
+            draw[label] = uv.tolist()
+    if len(mesh.colors):
+        colors = geometry._rows(mesh.colors, count, 4)
+        if ((colors < 0) | (colors > 255)).any():
+            raise ValueError("A native stage draw has an invalid vertex color.")
+        draw["colors"] = (colors / 255).tolist()
+    return draw
+
+
+def _materials(meshes, materials, images):
+    sources = {material.name: material for material in materials}
+    if len(sources) != len(materials):
+        raise ValueError("The native stage has ambiguous material identities.")
+    indices, texture_indices, table, textures, unresolved = {}, {}, [], [], set()
+    for name in dict.fromkeys(mesh.material_name for mesh in meshes):
+        material = sources.get(name)
+        color = tuple(material.ambient) if material is not None else (1., 1., 1., 1.)
+        if len(color) != 4 or not all(math.isfinite(value) and 0 <= value <= 1 for value in color):
+            raise ValueError("A native stage material has an invalid ambient color.")
+        texture = material.diffuse_tex if material is not None else None
+        image = images.get(texture)
+        if image is not None and texture not in texture_indices:
+            if not isinstance(image, bytes) or not image.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("A native stage material has an invalid diffuse PNG.")
+            texture_indices[texture] = len(textures)
+            textures.append(image)
+        if texture and image is None:
+            unresolved.add(texture)
+        indices[name] = len(table)
+        table.append({"name": name or "Default", "texture": texture_indices.get(texture), "color": list(color)})
+    if len(textures) > _MAX_TEXTURES:
+        raise ValueError("The native stage exceeds the diffuse texture limit.")
+    return indices, table, textures, sorted(unresolved)
+
+
+def build_hierarchy(model, images):
+    """Return a native hierarchy and ordered PNG bytes from an already decoded model.
+
+    Rigid draws attach to their real transform, with original joint and material
+    identity. Static geometry without weights stays on a stage root. Images are
+    already decoded by the source reader and stay in memory.
+    """
+    meshes = [mesh for mesh in model.submeshes if len(mesh.positions) and len(mesh.triangles)]
+    if not meshes:
+        raise ValueError("The native stage has no visible triangle draws.")
+    count = sum(len(mesh.positions) for mesh in meshes)
+    if len(meshes) > _MAX_DRAWS or count > _MAX_VERTICES:
+        raise ValueError("The native stage exceeds the geometry limit.")
+    nodes, joint_indices, world = _joints(model.bones)
+    material_indices, materials, textures, unresolved = _materials(meshes, model.materials, images)
+    static = []
+    for mesh in meshes:
+        owner = _owner(mesh, joint_indices)
+        draw = _draw(mesh, world[owner] if owner is not None else np.eye(4), material_indices[mesh.material_name])
+        if owner is None:
+            static.append(draw)
+        else:
+            nodes[joint_indices[owner]].setdefault("submeshes", []).append(draw)
+    if static:
+        names = {node["name"] for node in nodes}
+        name = next((name for name in ("StageGeometry", *(f"StageGeometry_{i}" for i in range(1, _MAX_NODES)))
+                     if name not in names), None)
+        if name is None or len(nodes) >= _MAX_NODES:
+            raise ValueError("The native stage exceeds the joint limit.")
+        nodes.append({"name": name, "parent": None, **geometry._trs(np.eye(4)), "submeshes": static})
+    hierarchy = {"nodes": nodes, "materials": materials}
+    coverage = {"joints": len(model.bones), "draws": len(meshes), "vertices": count,
+                "triangles": sum(len(mesh.triangles) for mesh in meshes), "diffuseTextures": len(textures),
+                "unresolvedDiffuseTextures": unresolved}
+    return {"hierarchy": hierarchy, "textures": textures, "coverage": coverage}
+
+
+_NATIVE_PROPERTIES = {
+    "translation": ("localPosition", (1, 1, -1)),
+    "rotation": ("localRotation", (-1, -1, 1, 1)),
+    "scale": ("localScale", (1, 1, 1)),
+}
+_TRANSFORM_PRECISION = 1e-5
+
+
+def _same_pose(left, right):
+    return all(abs(a - b) <= _TRANSFORM_PRECISION for a, b in zip(left, right))
+
+
+def _constant_channels(take, joints):
+    channels = {}
+    for track in take.tracks:
+        if track.bone_name not in joints:
+            continue
+        for name, (_, basis) in _NATIVE_PROPERTIES.items():
+            keys = getattr(track, name)
+            if not keys:
+                continue
+            value = tuple(keys[0][1])
+            if (len(value) != len(basis) or not all(map(math.isfinite, value))
+                    or any(tuple(key) != value for _, key in keys[1:])):
+                raise ValueError(f"Stage take '{take.name}' needs time-varying transform sampling.")
+            converted = tuple(axis * sign for axis, sign in zip(value, basis))
+            if name == "rotation":
+                rest = joints[track.bone_name][name]
+                length = math.hypot(*converted)
+                if length < 1e-10:
+                    raise ValueError("A stage take has a zero quaternion.")
+                sign = -1 if sum(a * b for a, b in zip(converted, rest)) < 0 else 1
+                converted = tuple(sign * axis / length for axis in converted)
+            channel = track.bone_name, name
+            if channel in channels:
+                raise ValueError("A stage take binds one joint property more than once.")
+            channels[channel] = converted
+    return channels
+
+
+def build_motion_curves(stage, cue_tracks, duration):
+    """Compile held native transform curves for constant source takes.
+
+    Native GMK clips start at unit weight. Overlapping translation and scale
+    samples are averaged, and mode 3 restores the BML rest pose on removal
+    for takes with an ANMT block. Curves use seconds on the soundtrack clock.
+    """
+    if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 900:
+        raise ValueError("Choose a native stage playback duration up to 900 seconds.")
+    nodes = stage["hierarchy"]["nodes"]
+    joints = {node["name"]: node for node in nodes}
+    paths, path_by_name = [], {}
+    for node in nodes:
+        index, name = node["parent"], node["name"]
+        path = name if index is None else paths[index] + "/" + name
+        paths.append(path)
+        path_by_name[name] = path
+
+    takes = {take.name: take for take in stage["motionTakes"]}
+    material_names = {take["name"] for take in stage["materialTakes"]}
+    active = defaultdict(list)
+    cached = {}
+    for lane in cue_tracks:
+        for event in lane["events"]:
+            take = event["values"].get("animationTake")
+            if take not in takes or event["duration"] <= 0 or event["start"] >= duration:
+                continue
+            if take not in cached:
+                cached[take] = _constant_channels(takes[take], joints)
+            restore = event["stageSourceCue"].get("loopMode") in (0, 3) and take in material_names
+            stop = min(duration, event["start"] + event["duration"])
+            for channel, value in cached[take].items():
+                active[channel].append((event["start"], stop, value, restore))
+
+    curves = []
+    for (joint, property_name), spans in active.items():
+        rest = joints[joint][property_name]
+        if all(_same_pose(value, rest) for _, _, value, _ in spans):
+            continue
+        changes = defaultdict(list, {0.: []})
+        for identifier, (first, last, value, restore) in enumerate(spans):
+            if not restore:
+                raise ValueError(f"Stage joint '{joint}' needs the source clip's removal behavior.")
+            changes[first].append((identifier, value))
+            if last < duration:
+                changes[last].append((identifier, None))
+        current, poses = {}, []
+        for stamp, edited in sorted(changes.items()):
+            for identifier, value in edited:
+                if value is None:
+                    del current[identifier]
+                else:
+                    current[identifier] = value
+            if not current:
+                pose = rest
+            elif property_name == "rotation":
+                pose = next(iter(current.values()))
+                if not all(_same_pose(pose, row) for row in current.values()):
+                    raise ValueError(f"Stage joint '{joint}' needs concurrent quaternion blending.")
+            else:
+                pose = [math.fsum(axes) / len(current) for axes in zip(*current.values())]
+            if not poses or not _same_pose(pose, poses[-1][1]):
+                poses.append((stamp, pose))
+        native_property, _ = _NATIVE_PROPERTIES[property_name]
+        for axis, name in enumerate("xyzw"[:len(rest)]):
+            if property_name == "rotation" or any(abs(pose[axis] - rest[axis]) > _TRANSFORM_PRECISION for _, pose in poses):
+                curves.append({"path": path_by_name[joint], "property": native_property + "." + name,
+                               "keys": [[stamp, pose[axis], 0., 0., True] for stamp, pose in poses]})
+    if sum(len(curve["keys"]) for curve in curves) > 100_000:
+        raise ValueError("The native stage exceeds the transform key limit.")
+    return curves
