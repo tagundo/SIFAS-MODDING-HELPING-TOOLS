@@ -173,7 +173,8 @@ def _orientation(source_names, source_world, target_names, target_world, supplie
         if (axis.shape != (3, 3) or not np.isfinite(axis).all()
                 or not np.allclose(axis.T @ axis, np.eye(3), atol=1e-6)):
             raise ValueError("The actor orientation must be an orthogonal 3×3 basis.")
-        return axis
+        left, _, right = np.linalg.svd(axis)
+        return left @ right
     source = _body_frame(source_names, source_world)
     target = _body_frame(target_names, target_world)
     estimated = target @ np.linalg.inv(source)
@@ -276,17 +277,69 @@ def _source_batch(frames, local, parents, order, tracks):
     return posed
 
 
-def _mapped_scales(record, frames, source_local, target_local, convention):
-    """Preserve source scale deltas only where their mapping adds no shear."""
-    original = np.diag(_rotation(source_local).T @ source_local)
-    target = np.diag(_rotation(target_local).T @ target_local)
-    ratios = _sample(record, frames) / original
-    oriented = (convention.T * ratios[:, None, :]) @ convention
-    diagonal = np.diagonal(oriented, axis1=1, axis2=2)
-    off_axis = oriented - np.eye(3) * diagonal[:, None, :]
-    if np.max(np.abs(off_axis)) > 1e-4 or (diagonal <= 0).any():
-        return None
-    return target * diagonal
+def _scale_channels(mapped, tracks, frames, slocal, target_nodes, conventions):
+    channels, affine = [], []
+    for node, source in mapped.items():
+        record = tracks[source].get("scale")
+        if record is None:
+            continue
+        source_rest = slocal[source][:3, :3]
+        source_scale = np.diag(_rotation(source_rest).T @ source_rest)
+        ratios = _sample(record, frames) / source_scale
+        if not np.isfinite(ratios).all() or np.max(np.abs(ratios)) > np.finfo(np.float32).max:
+            raise ValueError("The actor motion contains an unsupported scale.")
+        if np.allclose(ratios, 1, atol=1e-7, rtol=0):
+            continue
+        target_scale = np.asarray(target_nodes[node].get("scale", (1, 1, 1)), dtype=float)
+        convention = conventions[node]
+        oriented = (convention.T * ratios[:, None, :]) @ convention
+        diagonal = np.diagonal(oriented, axis1=1, axis2=2)
+        off_axis = oriented - np.eye(3) * diagonal[:, None, :]
+        if np.max(np.abs(off_axis)) <= 1e-7:
+            channels.append({"node": node, "path": "scale", "values": (target_scale * diagonal).astype(np.float32)})
+        else:
+            # A reflection of the scale axes commutes with diagonal scale. Use a
+            # proper rotation to encode the same affine map as glTF quaternions.
+            if np.linalg.det(convention) < 0:
+                convention = convention.copy()
+                convention[0] *= -1
+            affine.append({"node": node, "basis": convention, "restScale": target_scale,
+                           "values": ratios.astype(np.float32)})
+    return channels, affine
+
+
+def apply_affine_scales(document, keys):
+    """Insert neutral-at-bind scale nodes in a private destination glTF document.
+
+    A joint with authored scale D retains its local TRS. Children and skin
+    matrices use its new descendant, whose relative product is
+    D⁻¹ · Cᵀ · animatedScale · C · D. Existing skin palette slots, joint inverse
+    bind matrices, pose bindings, and other animations retain their meaning.
+    """
+    affine = keys.get("affineScales", ())
+    if not affine:
+        return keys
+    nodes = document["nodes"]
+    if len(nodes) + 3 * len(affine) > _MAX_NODES:
+        raise ValueError("The actor scale nodes exceed the preview hierarchy limit.")
+    channels, skins = list(keys["channels"]), document.get("skins", ())
+    replacements = {}
+    for entry in affine:
+        joint, axis, rest = entry["node"], entry["basis"], entry["restScale"]
+        first, oriented, tail = range(len(nodes), len(nodes) + 3)
+        rotations = _quaternions(np.stack((axis.T, axis))).tolist()
+        nodes.extend(({"scale": (1 / rest).tolist(), "children": [oriented]},
+                      {"rotation": rotations[0], "children": [tail]},
+                      {"rotation": rotations[1], "scale": rest.tolist(),
+                       "children": nodes[joint].get("children", [])}))
+        nodes[joint]["children"] = [first]
+        replacements[joint] = tail
+        channels.append({"node": oriented, "path": "scale", "values": entry["values"]})
+    for skin in skins:
+        skin["joints"] = [replacements.get(joint, joint) for joint in skin["joints"]]
+    result = {**keys, "channels": channels}
+    del result["affineScales"]
+    return result
 
 
 def _ancestors(node, parents):
@@ -304,7 +357,8 @@ def build_keys(model, clip, target_nodes, target_bones, *, first_frame, last_fra
     destination glTF rest-world. ``aliases`` maps a destination bone name to a
     source name. Each result channel uses the common zero-based seconds array.
     Only the pelvis trajectory drives translation, preserving destination limb
-    lengths. Source scale is retained wherever its basis requires no shear.
+    lengths. Apply ``apply_affine_scales`` to the destination glTF before
+    appending the channels to retain source scale when its axes differ.
     """
     fps = float(clip.fps)
     if (type(first_frame) is not int or type(last_frame) is not int
@@ -368,10 +422,8 @@ def build_keys(model, clip, target_nodes, target_bones, *, first_frame, last_fra
     if len(frames) * (len(mapped) + len(scale_nodes) + len(roll_channels) + 1) > _MAX_SAMPLES:
         raise ValueError("The actor motion exceeds the preview keyframe limit.")
     rotations = {node: np.empty((len(frames), 4), dtype=np.float64) for node in mapped}
-    scales = {node: np.empty((len(frames), 3), dtype=np.float64) for node in scale_nodes}
     translation = np.empty((len(frames), 3)) if root is not None else None
     absolute = {node for node, name in names.items() if "Arm" in name or "Hand" in name}
-    skipped_scale = set()
     for begin in range(0, len(frames), _BATCH):
         slots = slice(begin, begin + _BATCH)
         batch = frames[slots]
@@ -392,13 +444,6 @@ def build_keys(model, clip, target_nodes, target_bones, *, first_frame, last_fra
                 dest = axis @ animated_world @ srot[src].T @ axis.T @ trot[node]
             rotations[node][slots] = _quaternions(transposed_parent @ dest)
             target_rotations[node] = dest
-        for node in scale_nodes - skipped_scale:
-            src = mapped[node]
-            scale = _mapped_scales(tracks[src]["scale"], batch, slocal[src][:3, :3], tlocal[node][:3, :3], conventions[node])
-            if scale is None:
-                skipped_scale.add(node)
-            else:
-                scales[node][slots] = scale
         if translation is not None:
             pelvis = np.broadcast_to(worlds[hip], (len(batch), 4, 4))[:, :3, 3]
             if begin == 0:
@@ -415,14 +460,13 @@ def build_keys(model, clip, target_nodes, target_bones, *, first_frame, last_fra
         q = np.column_stack((np.sin(half_angle), np.zeros((len(frames), 2)), np.cos(half_angle)))
         q = _quaternions(_rotation(tlocal[node][:3, :3]) @ _basis(q))
         channels.append({"node": node, "path": "rotation", "values": _continuous(q).astype(np.float32)})
-    channels.extend({"node": node, "path": "scale", "values": rows.astype(np.float32)}
-                    for node, rows in scales.items() if node not in skipped_scale
-                    and np.max(np.abs(rows - np.diag(_rotation(tlocal[node][:3, :3]).T @ tlocal[node][:3, :3]))) > 1e-5)
+    scale_channels, affine_scales = _scale_channels(mapped, tracks, frames, slocal, target_nodes, conventions)
+    channels.extend(scale_channels)
     if translation is not None:
         channels.append({"node": root, "path": "translation", "values": translation.astype(np.float32)})
     by_source = {node: name for name, node in snames.items()}
     return {"times": ((frames - first_frame) / fps).astype(np.float32), "channels": channels,
-            "basis": axis.tolist(), "firstFrame": first_frame, "lastFrame": last_frame,
+            "basis": axis.tolist(), "firstFrame": first_frame, "lastFrame": last_frame, "affineScales": affine_scales,
             "coverage": {"mappedJoints": len(mapped), "rootMotion": root is not None, "rollJoints": len(roll_channels),
                          "unmappedTracks": sorted(source_track_names - {by_source[node] for node in mapped.values()}),
-                         "scaleJointsWithShear": sorted(names[node] for node in skipped_scale)}}
+                         "exactAffineScaleJoints": sorted(names[entry["node"]] for entry in affine_scales)}}

@@ -167,6 +167,7 @@ def load_preview(rest_path, motion_path, *, target_raw, target_bones, first_fram
     keys = sifac_actor_motion.build_keys(model, clip, glb.doc.get("nodes", []), target_bones,
                                         first_frame=first_frame, last_frame=last_frame,
                                         source_to_target=source_to_target, aliases=aliases)
+    keys = sifac_actor_motion.apply_affine_scales(glb.doc, keys)
     animation = _append(glb, clip.name, keys)
     token = model_viewer.cache_preview(glb.finish())
     source = {"kind": "sifac-actor-bma", "restPath": str(rest_path), "restSha256": rest_sha256, "restMember": rest_member,

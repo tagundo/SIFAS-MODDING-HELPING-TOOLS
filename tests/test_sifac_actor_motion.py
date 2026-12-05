@@ -1,4 +1,5 @@
 """Numerical actor-retarget regression tests for a wholly authored skeleton."""
+from copy import deepcopy
 import math
 from types import SimpleNamespace as NS
 import unittest
@@ -100,6 +101,44 @@ class SifacActorMotionTests(unittest.TestCase):
         result = sifac_actor_motion.build_keys(model, clip, nodes, rig, first_frame=0, last_frame=3)
         roll = next(channel for channel in result["channels"] if channel["node"] == indexes["LeftArmRoll"])
         np.testing.assert_allclose(roll["values"], [x_rotation(-value / 2) for value in degrees], atol=1e-7)
+
+    def test_exact_off_axis_scale_preserves_skin_and_the_original_pose_node(self):
+        model, clip, nodes, rig, indexes = _fixture()
+        finger = indexes["LeftHandIndex1"]
+        original_child = len(nodes)
+        nodes[finger].update(rotation=_quat_z(75), scale=[1.2, .7, 1.4], children=[original_child],
+                             extras={"elichika_node": 42})
+        nodes.append({"translation": [.1, 0, 0]})
+        scales = [[1, 1, 1], [2, .5, 1.2], [2.5, 1, .9], [.75, 1.2, 1]]
+        next(track for track in clip.tracks if track.bone_name == "LeftHandIndex1").scale = list(enumerate(scales))
+        old_anim = {"channels": [{"target": {"node": finger, "path": "rotation"}}]}
+        palettes = [{"joints": [indexes["Hips"], finger], "inverseBindMatrices": 3, "skeleton": indexes["Hips_Position"]}]
+        doc = {"nodes": nodes, "skins": deepcopy(palettes), "animations": [deepcopy(old_anim)]}
+        original = deepcopy(nodes[finger])
+        keys = sifac_actor_motion.build_keys(model, clip, nodes, rig, first_frame=0, last_frame=3)
+        self.assertEqual(keys["coverage"]["exactAffineScaleJoints"], ["LeftHandIndex1"])
+        basis = keys["affineScales"][0]["basis"]
+        result = sifac_actor_motion.apply_affine_scales(doc, keys)
+        self.assertNotIn("affineScales", result)
+        first = nodes[finger]["children"][0]
+        oriented = nodes[first]["children"][0]
+        tail = nodes[oriented]["children"][0]
+        self.assertEqual(nodes[tail]["children"], [original_child])
+        self.assertEqual({**nodes[finger], "children": [original_child]}, original)
+        self.assertEqual(doc["skins"], [{**palettes[0], "joints": [indexes["Hips"], tail]}])
+        self.assertEqual(doc["animations"], [old_anim])
+
+        rest = np.diag(original["scale"])
+        matrix = sifac_actor_motion._target_rest
+        pose = next(channel["values"] for channel in result["channels"] if channel["node"] == finger)
+        animated_scales = next(channel["values"] for channel in result["channels"] if channel["node"] == oriented)
+        np.testing.assert_allclose(matrix(nodes[first]) @ matrix(nodes[oriented]) @ matrix(nodes[tail]), np.eye(4), atol=1e-12)
+        for sample, quaternion in enumerate(pose):
+            rotation = sifac_actor_motion._basis(quaternion)
+            expected = rotation @ basis.T @ np.diag(scales[sample]) @ basis @ rest
+            actual = (matrix({**nodes[finger], "rotation": quaternion}) @ matrix(nodes[first])
+                      @ matrix({**nodes[oriented], "scale": animated_scales[sample]}) @ matrix(nodes[tail]))[:3, :3]
+            np.testing.assert_allclose(actual, expected, atol=1e-7)
 
     def test_rejects_invalid_cut_and_ambiguous_target_hierarchy(self):
         model, clip, nodes, rig, indexes = _fixture()
