@@ -3,12 +3,14 @@
   "use strict";
 
   const route = "/api/mv-studio/";
+  const STAGE_TAKES_TRACK = "stage:takes";
   // MV-only song registration is the "register" plugin panel (mv-studio-register.js).
   const panelKeys = ["quality", "assets", "performers", "soundtrack", "tracks", "events", "warnings"];
   const panelNames = ["MV quality settings", "MV assets", "Performers", "Soundtrack", "Tracks", "Selected event", "Import notes"];
   const assetKinds = [
     ["stage", "Stage"], ["background", "Background"], ["outfit", "Performer outfit"],
-    ["props", "Props"], ["effect", "Effects"], ["audio", "Soundtrack"], ["other", "Other asset"],
+    ["props", "Props"], ["effect", "Effects"], ["audio", "Soundtrack"], ["camera", "SIFAC camera"],
+    ["other", "Other asset"],
   ];
   const kinds = {
     camera: "Camera", dance: "Dance", mouth: "Mouth", eyes: "Eyes", gaze: "Gaze", cheek: "Cheek",
@@ -34,6 +36,7 @@
   let visible = false, playing = false, time = 0, frame = 0, pixelsPerSecond = 1;
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
   let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer, timelineFollow;
+  let cameraSourceFrame = 0, cameraFitSoundtrack = true;
   let lastGamePayload = null;
   let beforeModReturn = null;
   let inspectorResizer;
@@ -461,12 +464,120 @@
       list.append(item);
     }
     if (list.childElementCount) box.append(list);
+    const stage = project.stage;
+    const coverage = stage?.sourceCoverage?.pending;
+    const pendingNotes = Array.isArray(coverage) ? coverage.filter(note => typeof note === "string" && note) : [];
+    if (pendingNotes.length) {
+      const notes = make("ul", null, { class: "mv-asset-list", "aria-label": t("Import notes") });
+      for (const note of pendingNotes) notes.append(make("li", t(note)));
+      box.append(notes);
+    }
+    const takes = Array.isArray(stage?.takeOptions) ? stage.takeOptions.filter(option =>
+      typeof option?.name === "string" && option.name && finite(option.duration) && option.duration > 0 && option.duration <= 3600) : [];
+    if (stage?.glb && takes.length) {
+      const selectedTake = () => takes.find(option => option.name === stage.animationTake) || takes[0];
+      if (takes.length > 1) {
+        const take = make("select", null, { id: "mv-stage-take" });
+        for (const option of takes) take.append(new Option(option.name, option.name));
+        take.value = selectedTake().name;
+        take.disabled = !!pending || !!gameImport;
+        take.addEventListener("change", () => {
+          if (!pending && !gameImport && project?.stage === stage) {
+            const option = takes.find(item => item.name === take.value);
+            if (option) changeStageTake(stage, option);
+          }
+          take.value = selectedTake().name;
+        });
+        box.append(field("Stage animation", take));
+      }
+      if (!project.nativeTimeline) {
+        if (takes.length === 1) box.append(field("Stage animation", make("span", takes[0].name)));
+        const addTake = button(t("Add event at playhead"), () => {
+          if (project?.stage === stage) addStageTake(selectedTake());
+        }, { id: "mv-add-stage-take" });
+        addTake.disabled = !!pending || !!gameImport;
+        box.append(addTake);
+      }
+    }
     const choice = make("select", null, { id: "mv-asset-kind" });
-    replaceOptions(choice, assetKinds.map(([id, label]) => ({ id, label })), assetKind);
-    choice.addEventListener("change", () => { assetKind = choice.value; });
+    const available = assetKinds.filter(([id]) => id !== "camera" || project.source?.kind === "mod" && !project.nativeTimeline);
+    if (!available.some(([id]) => id === assetKind)) assetKind = "stage";
+    replaceOptions(choice, available.map(([id, label]) => ({ id, label })), assetKind);
+    choice.addEventListener("change", () => { assetKind = choice.value; renderAssets(); });
     const add = button(t("Import MV asset"), () => importAsset(assetKind), { id: "mv-add-asset" });
     add.disabled = !!pending;
-    box.append(field("Asset type", choice), add);
+    box.append(field("Asset type", choice));
+    if (assetKind === "camera") {
+      box.append(field("Source start frame", numberInput(cameraSourceFrame, { id: "mv-camera-source-frame", min: 0, step: 1 },
+        value => { cameraSourceFrame = Math.max(0, Math.round(value)); })));
+      if (finite(project.soundtrack?.duration)) {
+        const fit = make("input", null, { type: "checkbox", id: "mv-camera-fit-audio" });
+        fit.checked = cameraFitSoundtrack;
+        fit.addEventListener("change", () => { cameraFitSoundtrack = fit.checked; });
+        box.append(field("End at soundtrack", fit));
+      }
+    }
+    box.append(add);
+  }
+
+  function isStageTakeTrack(track) {
+    return track.kind === "stage" && !track.nativeClass &&
+      track.events.some(event => typeof event.values?.animationTake === "string");
+  }
+
+  function changeStageTake(stage, take) {
+    const previous = project.duration;
+    if (project.source?.kind === "mod" && !project.nativeTimeline && !project.tracks.some(isStageTakeTrack)) {
+      let duration = previous;
+      if (previous === stage.animationDuration) {
+        const soundtrack = project.soundtrack;
+        duration = finite(soundtrack?.duration) ? Math.max(0, soundtrack.duration - audioOffset()) : 0;
+        for (const performer of project.performers || []) {
+          if (finite(performer.animationDuration)) duration = Math.max(duration, performer.animationDuration);
+        }
+        for (const track of project.tracks) {
+          for (const event of track.events) duration = Math.max(duration, event.start + event.duration);
+        }
+      }
+      project.duration = Math.max(duration, take.duration);
+    }
+    stage.animationTake = take.name;
+    stage.animationDuration = take.duration;
+    if (!nativePlayback?.active) {
+      if (time > project.duration) {
+        pause();
+        seek(project.duration);
+      } else scene?.seek(time, project);
+    }
+    if (previous !== project.duration) {
+      updatePlayButton();
+      renderTimeline();
+    }
+  }
+
+  function addStageTake(take) {
+    if (ctx.locked() || project.nativeTimeline) return;
+    const end = time + take.duration;
+    if (end > 3600) {
+      report(t("Move the playhead earlier to fit this event."), true);
+      return;
+    }
+    const target = { kind: "project" }, changes = [];
+    let track = project.tracks.find(item => item.id === STAGE_TAKES_TRACK || isStageTakeTrack(item));
+    if (track && (track.kind !== "stage" || track.nativeClass || !canChangeEvents(track))) return;
+    if (!track) {
+      track = { id: STAGE_TAKES_TRACK, kind: "stage", label: t("Stage animation"), events: [] };
+      changes.push({ target, path: ["tracks"], op: "insert", index: project.tracks.length, value: track });
+    }
+    const id = nextEventId(track);
+    const event = { id, label: take.name, start: time, duration: take.duration, values: { animationTake: take.name } };
+    changes.push({ target: { kind: "track", track: track.id }, path: ["events"], op: "insert",
+      index: track.events.length, value: event });
+    if (end > project.duration) changes.push({ target, path: ["duration"], after: end });
+    if (edit({ label: "Add event at playhead", detail: take.name, changes })) {
+      const added = findEvent(track.id, id);
+      if (added) chooseEvent(added.track, added.event, false);
+    }
   }
 
   function renderPerformers() {
@@ -507,7 +618,7 @@
     bones.sort((first, second) => Number(hand(second)) - Number(hand(first)));
     const socket = make("select", null, { id: "mv-hand-prop-bone" });
     replaceOptions(socket, bones.map((bone) => ({ id: bone.path, label: bone.path })), bones[0].path);
-    const add = button(t("Import hand prop (GLB)"), () => importPerformerProp(actor.id, socket.value), { id: "mv-add-hand-prop" });
+    const add = button(t("Import hand prop"), () => importPerformerProp(actor.id, socket.value), { id: "mv-add-hand-prop" });
     add.disabled = socket.disabled = !!pending;
     box.append(field("Prop attachment bone", socket), add,
       make("p", t("Hand props are available in Web preview."), { class: "mv-field-note" }));
@@ -537,7 +648,7 @@
         next.assets.push({ ...asset, attachment: { kind: "rigid", performer, bone } });
         if (!signal.aborted) await commit(next, true);
       });
-    }, t("Import hand prop (GLB)"), ["glb"]);
+    }, t("Import hand prop"), ["glb", "bmarc"]);
   }
 
   // The costume override of a game MV member: re-imports the MV with that suit (and
@@ -1084,6 +1195,14 @@
   }
 
   // Use a fresh id even if the undo history holds a previously deleted clip under that id.
+  function nextEventId(track) {
+    const ids = new Set(project.tracks.flatMap((item) => item.events.map((clip) => clip.id)));
+    const used = (id) => ids.has(id) || history.originals.get(id) !== undefined;
+    let number = 1;
+    while (used(`${track.id}:u${number}`)) number++;
+    return `${track.id}:u${number}`;
+  }
+
   function duplicateEvent(track, event, at) {
     if (ctx.locked() || !canChangeEvents(track) || event.editable === false) return;
     const native = project.nativeTimeline === true;
@@ -1093,12 +1212,8 @@
       ctx.report(t("Move the playhead earlier to fit this event."), true);
       return;
     }
-    const ids = new Set(project.tracks.flatMap((item) => item.events.map((clip) => clip.id)));
-    const used = (id) => ids.has(id) || history.originals.get(id) !== undefined;
-    let number = 1;
-    while (used(`${track.id}:u${number}`)) number++;
     const clone = copy(source);
-    clone.id = `${track.id}:u${number}`;
+    clone.id = nextEventId(track);
     clone.start = finite(at) ? at : clamp(event.start + event.duration, 0, Math.max(0, project.duration - event.duration));
     delete clone.editable;
     if (native) {
@@ -1904,11 +2019,13 @@
   function historyChanged({ command, direction, changes }) {
     if (!project) return;
     const tracks = new Set(), timing = new Set(), kinds = new Set();
-    let selectedTouched = false, selectedTiming = false, structure = false, wholeValues = false;
+    let selectedTouched = false, selectedTiming = false, structure = false, wholeValues = false, durationChanged = false;
     for (const change of changes) {
       const target = change.target;
       kinds.add(target.kind);
       if (target.kind === "event" || target.kind === "track") tracks.add(target.track);
+      if (target.kind === "project" && change.path[0] === "tracks") structure = true;
+      if (target.kind === "project" && change.path[0] === "duration") durationChanged = true;
       // Added or removed clips redraw the timeline; a track setting (mute) only its label.
       if (target.kind === "track" && change.path[0] === "events") { structure = true; timing.add(target.track); }
       if (target.kind === "track" && selected && selected.track === target.track) selectedTouched = true;
@@ -1928,11 +2045,14 @@
       selectedTouched = selectedTiming = true;
     }
     if (structure) project.tracks = project.tracks.slice();
-    seek(time, kinds.has("soundtrack"), false);
+    const pastEnd = durationChanged && time > project.duration;
+    if (pastEnd) pause();
+    seek(time, kinds.has("soundtrack") || pastEnd, false);
+    if (durationChanged) updatePlayButton();
     // The Edit tab lists tracks by edit state: rebuild it only when that set changes
     // (a slider drag on an already edited clip keeps its lanes).
     const editTab = activeTab === "edit" && (tracks.size || kinds.has("editor")) && editSignature() !== lastEditSignature;
-    if (editTab || structure) renderTimeline();
+    if (editTab || structure || durationChanged) renderTimeline();
     else {
       for (const id of tracks) {
         const track = project.tracks.find((item) => item.id === id);
@@ -2366,7 +2486,7 @@
       if (!opened || !draft || draft !== project) return;
       if (draft.webPreviewPending === true && !nativePlayback?.active) changeRenderer(false);
       else nativePlayback?.openImported(draft);
-    }, t("Open mod or project"), ["zip", "unity", "bundle", "asset", "bytes", "json", "glb"]);
+    }, t("Open mod or project"), ["zip", "unity", "bundle", "asset", "bytes", "json", "glb", "pac"]);
   }
 
   function outfitMotionSource(actor) {
@@ -2387,17 +2507,32 @@
       return;
     }
     const activeProject = project;
+    let cameraTiming;
+    if (kind === "camera") {
+      cameraTiming = { start: time, sourceStartFrame: cameraSourceFrame };
+      const end = project.soundtrack?.duration;
+      if (cameraFitSoundtrack && finite(end)) {
+        const remaining = end - audioOffset() - time;
+        if (remaining < .001) { report(t("Move the playhead before the end of the soundtrack."), true); return; }
+        cameraTiming.duration = remaining;
+      }
+    }
     settings.pickFile((path) => {
       if (activeProject !== project || !visible) return;
       operation("Importing MV asset…", async (signal) => {
         const currentActor = activeProject.performers.find((actor) => actor.id === replaceActor);
         const motionSource = outfitMotionSource(currentActor);
-        const response = await request("asset", { path, kind, ...(motionSource ? { motionSource } : {}) }, signal);
+        const response = await request("asset", { path, kind, ...(motionSource ? { motionSource } : {}),
+          ...(cameraTiming ? { cameraTiming } : {}) }, signal);
         if (!response.asset || typeof response.asset.id !== "string") throw new Error("The MV asset could not be imported.");
         const next = copy(project);
         next.assets = (next.assets || []).filter((asset) => asset.id !== response.asset.id);
         next.assets.push(response.asset);
         if (response.stage) {
+          const oldSource = next.stage?.stageSource;
+          if (oldSource?.kind === "sifac-pac" && oldSource.assetId !== response.asset.id) {
+            next.assets = next.assets.filter(asset => asset.kind !== "stage" || asset.id !== oldSource.assetId);
+          }
           next.stage = response.stage;
           if (next.source?.kind === "mod" && !next.nativeTimeline && Number.isFinite(next.stage.animationDuration)) {
             next.duration = Math.max(next.duration, next.stage.animationDuration);
@@ -2413,12 +2548,22 @@
             next.duration = Math.max(next.duration, response.performer.animationDuration);
           }
         }
-        if (response.soundtrack) next.soundtrack = response.soundtrack;
+        if (response.cameraTrack) {
+          next.tracks.push(response.cameraTrack);
+          for (const event of response.cameraTrack.events) next.duration = Math.max(next.duration, event.start + event.duration);
+        }
+        if (response.soundtrack) {
+          next.soundtrack = response.soundtrack;
+          if (next.source?.kind === "mod" && !next.nativeTimeline && finite(next.soundtrack.duration)) {
+            next.duration = Math.max(next.duration, next.soundtrack.duration);
+          }
+        }
         await commit(next, true, kind === "outfit" && response.performer ? replaceActor : null);
         if (!byId("mv-status").classList.contains("mv-error")) report(t(response.motionWarning || ""));
       });
     }, t(kind === "audio" ? "Import soundtrack" : "Import MV asset"), kind === "audio"
-      ? ["m4a", "mp3", "ogg", "wav", "flac", "awb"] : ["unity", "bundle", "asset", "bytes", "zip", "glb"]);
+      ? ["m4a", "mp3", "ogg", "wav", "flac", "awb"] : kind === "camera" ? ["bscam"] : ["unity", "bundle", "asset", "bytes", "zip", "glb",
+        ...(kind === "stage" ? ["pac"] : []), ...(kind === "props" ? ["bmarc"] : [])]);
   }
 
   async function writeProject(endpoint, signal) {

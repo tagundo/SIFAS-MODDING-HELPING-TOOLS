@@ -39,6 +39,12 @@ and its language picker. Existing `#gallery` links open the texture-preview tool
 
 No web framework is required — the server is built on Python's standard library.
 
+### SIFAC sources in 3D MV
+
+Set `SIFAC_TOOLS_DIR` to the `tools` folder of the Noesis decoder checkout. Start WebUI from that environment. Open a stage `.pac` in 3D MV, select a named motion in MV Assets, and use **Add event at playhead** to place it on the stage track. The editor saves a verified local reference to the PAC. [Noesis decoder](https://github.com/tagundo/noesis-llsifac/tree/2a26ecacfea9082a6e17dad010c953101ced6a58)
+
+For a standalone project, import a `.bscam` using the SIFAC camera asset type. The start frame can be set explicitly, and the camera can stop at the soundtrack's end while retaining its source frame rate. The performer panel also accepts an original hand-prop `.bmarc` with its adjacent `.btx` textures, attached to the selected bone.
+
 ## Run it
 
 From the repo root:

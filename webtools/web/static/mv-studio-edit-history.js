@@ -84,6 +84,7 @@
     function resolve(value, target, make) {
       if (!value || !isObject(target)) return null;
       switch (target.kind) {
+        case "project": return value;
         case "event": {
           const track = value.tracks.find((item) => item.id === target.track);
           return track && Array.isArray(track.events) ? track.events.find((item) => item && item.id === target.event) || null : null;

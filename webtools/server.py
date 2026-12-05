@@ -394,8 +394,10 @@ class Handler(BaseHTTPRequestHandler):
                 data = self._viewer_feature_request({"path"}, token=False)
                 return self._send_json(mv_studio.open_project(data["path"]))
             if action == "asset":
-                data = self._viewer_feature_request({"path", "kind"}, token=False, optional_fields={"motionSource"})
-                result = mv_studio.import_asset(data["path"], data["kind"], motion_source=data.get("motionSource"))
+                data = self._viewer_feature_request({"path", "kind"}, token=False,
+                                                    optional_fields={"motionSource", "cameraTiming"})
+                result = mv_studio.import_asset(data["path"], data["kind"], motion_source=data.get("motionSource"),
+                                                camera_timing=data.get("cameraTiming"))
                 self._label_mv_costume(result, data["path"])
                 return self._send_json(result)
             if action == "camera-track":

@@ -39,7 +39,7 @@ MAX_NATIVE_STAGE_EFFECT_MESHES = 192
 MAX_TEXTURE_PIXELS = 32 * 1024 * 1024
 MAX_GLB_BYTES = 64 * 1024 * 1024
 MAX_CACHE_BYTES = 64 * 1024 * 1024
-MAX_CACHE_ENTRIES = 2
+MAX_CACHE_ENTRIES = 16
 CACHE_SECONDS = 600
 BUILD_SECONDS = 120
 FINAL_BINDING_SECONDS = 20
@@ -2570,17 +2570,24 @@ def prepare(paths, *, face_context=None, rigged=False, motion_paths=None, reimpo
         except Exception as error:
             transient_failures.note_if_environmental(error)
             raise ModelViewerError("This model could not be opened. Its format or linked assets may be unsupported.") from error
-        token = secrets.token_hex(16)
-        with _CACHE_LOCK:
-            now = time.monotonic()
-            _SESSIONS[token] = (now + CACHE_SECONDS, data, companions)
-            _prune(now)
+        token = cache_preview(data, companions)
         return {"id": token, "url": f"/api/viewer/model/{token}.glb",
                 "source_names": [os.path.basename(path) for path in paths],
                 "stats": dict(stats), "warnings": warnings, "faces": faces, "rig": rig}
     finally:
         _REQUEST_STATE.reimport = previous_reimport
         _BUILD_LOCK.release()
+
+
+def cache_preview(data, companions=()):
+    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_CACHE_BYTES:
+        raise ModelViewerError("This model exceeds the in-memory preview size.")
+    token = secrets.token_hex(16)
+    with _CACHE_LOCK:
+        now = time.monotonic()
+        _SESSIONS[token] = (now + CACHE_SECONDS, data, companions)
+        _prune(now)
+    return token
 
 
 def get_model(token):

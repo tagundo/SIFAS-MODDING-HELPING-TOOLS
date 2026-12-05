@@ -14,7 +14,7 @@ const evidence = process.env.EVIDENCE_DIR || fs.mkdtempSync(path.join(os.tmpdir(
 const modelName = 'stage-fixture.glb';
 fs.mkdirSync(modded, { recursive: true });
 fs.mkdirSync(evidence, { recursive: true });
-fs.writeFileSync(path.join(modded, modelName), fixture().glb);
+fs.writeFileSync(path.join(modded, modelName), fixture({ stageTakes: true }).glb);
 const wav = Buffer.alloc(44 + 160000);
 wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
 wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
@@ -270,6 +270,7 @@ async function registrationControls(page) {
 }
 
 async function localAndGame(page, url) {
+  const firstTake = 'Synthetic test motion', alternateTake = 'Synthetic alternate stage take';
   await page.goto(url + '/#mv');
   await page.waitForFunction(() => MVStudio.getState().visible);
   // Keeps the scene the editor creates (on the first load), so the scrub checks can watch its seeks.
@@ -285,6 +286,15 @@ async function localAndGame(page, url) {
   let releaseModel;
   const waitingForModel = new Promise(resolve => { releaseModel = resolve; });
   const delayedModel = async route => { await waitingForModel; await route.continue(); };
+  // Exercise the named-take receipt used by PAC stages with real synthetic glTF takes.
+  const openWithTakes = async route => {
+    const response = await route.fetch();
+    const project = await response.json();
+    project.stage.takeOptions = [{ name: firstTake, duration: 1 }, { name: alternateTake, duration: 2 }];
+    project.stage.sourceCues = [{ name: firstTake }];
+    return route.fulfill({ response, json: project });
+  };
+  await page.route('**/api/mv-studio/open?*', openWithTakes);
   await page.route('**/api/mv-studio/media/*.glb', delayedModel);
   try {
     await chooseLocal(page, modded, modelName);
@@ -295,17 +305,19 @@ async function localAndGame(page, url) {
     assert(!(await page.locator('#mv-camera-mode').isVisible()));
   } finally { releaseModel(); }
   await page.locator('#mv-camera-mode').waitFor();
+  await page.unroute('**/api/mv-studio/open?*', openWithTakes);
   await page.unroute('**/api/mv-studio/media/*.glb', delayedModel);
   const local = await page.evaluate(() => MVStudio.getState().project);
   assert(local.assets.find(asset => asset.kind === 'stage'));
   assert.equal(local.duration, 1, 'an animated stage can play without a soundtrack');
   assert.equal(local.stage.animationDuration, 1);
+  const scrubTo = (seconds) => page.locator('#mv-seek').evaluate((input, time) => {
+    input.value = String(time);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, seconds);
   for (const [seconds, expected] of [[0.5, 0.258819], [1, 0.5], [0, 0]]) {
-    await page.locator('#mv-seek').evaluate((input, time) => {
-      input.value = String(time);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    }, seconds);
+    await scrubTo(seconds);
     await page.waitForFunction((turn) => {
       const node = window.mvStageTakeProbe;
       if (!node) return false;
@@ -314,6 +326,113 @@ async function localAndGame(page, url) {
         Math.abs(node.matrixWorld.elements[0] - (1 - 2 * turn * turn)) < 1e-5;
     }, expected);
   }
+  const assets = page.locator('#mv-assets');
+  if (!(await assets.evaluate(panel => panel.open))) await assets.locator(':scope > summary').click();
+  const stageTake = page.locator('#mv-stage-take');
+  assert.deepEqual(await stageTake.locator('option').allTextContents(), [firstTake, alternateTake]);
+  assert.equal(await stageTake.inputValue(), firstTake);
+  let reloadedStage = false;
+  const modelReload = route => { reloadedStage = true; return route.continue(); };
+  await page.route('**/api/mv-studio/media/*.glb', modelReload);
+  await scrubTo(.5);
+  await stageTake.selectOption(alternateTake);
+  const alternatePose = x => page.waitForFunction((expected) => {
+    const node = window.mvStageTakeProbe;
+    return node && Math.abs(node.position.x - expected) < 1e-5 && Math.abs(node.quaternion.z) < 1e-5;
+  }, x);
+  await alternatePose(1);
+  assert.equal(await page.evaluate(() => MVStudio.getState().time), .5);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '2');
+  await scrubTo(2);
+  await alternatePose(4);
+  await stageTake.selectOption(firstTake);
+  await page.waitForFunction(() => window.mvStageTakeProbe.position.x === 0 &&
+    Math.abs(window.mvStageTakeProbe.quaternion.z - .5) < 1e-5);
+  assert.equal(await page.evaluate(() => MVStudio.getState().time), 1);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '1');
+  assert.equal(reloadedStage, false, 'switching the take keeps the already-loaded stage');
+  await page.unroute('**/api/mv-studio/media/*.glb', modelReload);
+
+  const assetKind = page.locator('#mv-asset-kind');
+  const extensions = page.locator('#picker-device-input');
+  for (const [kind, pac] of [['stage', true], ['props', false]]) {
+    await assetKind.selectOption(kind);
+    await page.locator('#mv-add-asset').click();
+    await page.locator('#picker').waitFor();
+    assert.equal((await extensions.getAttribute('accept')).split(',').includes('.pac'), pac);
+    await page.keyboard.press('Escape');
+    await page.locator('#picker').waitFor({ state: 'hidden' });
+  }
+  await stageTake.selectOption(alternateTake);
+  const savedTake = page.locator('#mv-save-result a');
+  const reopenSaved = async () => {
+    const previous = await page.evaluate(() => MVStudio.getState().project.token);
+    const lastPath = await savedTake.count() ? await savedTake.getAttribute('title') : null;
+    await page.locator('#mv-save').click();
+    await page.waitForFunction(last => {
+      const link = document.querySelector('#mv-save-result a');
+      return link?.title && link.title !== last;
+    }, lastPath);
+    const savedPath = await savedTake.getAttribute('title');
+    await page.locator('#mv-open').click();
+    assert((await page.locator('#picker-device-input').getAttribute('accept')).split(',').includes('.pac'));
+    await page.locator('#picker-entries li').filter({ hasText: path.basename(path.dirname(savedPath)) }).click();
+    await chooseFile(page, path.dirname(savedPath), path.basename(savedPath));
+    await page.waitForFunction(token => MVStudio.getState().project?.token !== token, previous);
+    await page.locator('#mv-camera-mode').waitFor();
+  };
+  await reopenSaved();
+  assert.equal(await stageTake.inputValue(), alternateTake);
+  await scrubTo(.5);
+  await alternatePose(1);
+
+  const stageEvents = () => page.evaluate(() => MVStudio.getState().project.tracks
+    .filter(track => track.kind === 'stage').flatMap(track => track.events));
+  assert.deepEqual(await stageEvents(), [], 'source cue names do not create a schedule');
+  const addStageTake = page.locator('#mv-add-stage-take');
+  await addStageTake.click();
+  let stageClips = await stageEvents();
+  assert.deepEqual(stageClips.map(({ start, duration, values }) => ({ start, duration, values })),
+    [{ start: .5, duration: 2, values: { animationTake: alternateTake } }]);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '2.5');
+  await scrubTo(.25);
+  await alternatePose(0);
+  await scrubTo(.75);
+  await alternatePose(.5);
+  await stageTake.selectOption(firstTake);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '2.5');
+  await addStageTake.click();
+  stageClips = await stageEvents();
+  assert.deepEqual(stageClips.map(({ start, duration, values }) => ({ start, duration, values })), [
+    { start: .5, duration: 2, values: { animationTake: alternateTake } },
+    { start: .75, duration: 1, values: { animationTake: firstTake } },
+  ]);
+  const blendedPose = () => page.waitForFunction(() => {
+    const node = window.mvStageTakeProbe;
+    return Math.abs(node.position.x - 1.5) < 1e-5 && Math.abs(node.quaternion.z - .258819) < 1e-5;
+  });
+  await scrubTo(1.25);
+  await blendedPose();
+  await scrubTo(1.75);
+  await alternatePose(2.5);
+  await scrubTo(2.5);
+  await alternatePose(4);
+  await page.locator('#mv-undo').click();
+  assert.deepEqual(await stageEvents(), stageClips.slice(0, 1));
+  await stageTake.selectOption(alternateTake);
+  await page.locator('#mv-undo').click();
+  assert.deepEqual(await stageEvents(), []);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '2');
+  await scrubTo(.5);
+  await alternatePose(1);
+  await page.locator('#mv-redo').click();
+  await page.locator('#mv-redo').click();
+  assert.deepEqual(await stageEvents(), stageClips);
+  await reopenSaved();
+  assert.deepEqual(await stageEvents(), stageClips);
+  await scrubTo(1.25);
+  await blendedPose();
+
   assert(await page.locator('#mv-scene canvas').isVisible());
   assert(await page.locator('#mv-camera-mode').isVisible());
   await page.locator('#mv-camera-mode').selectOption('orbit');
@@ -323,7 +442,9 @@ async function localAndGame(page, url) {
   }).then(response => response.json());
   assert(soundtrack.soundtrack.url);
 
+  const pendingStageNote = 'Synthetic stage cue dependency is unresolved.';
   const gameProject = { ...local, name: 'MV Studio sample', duration: 35,
+    stage: { ...local.stage, sourceCoverage: { pending: [pendingStageNote] } },
     performers: [{ id: 'actor-1', label: 'Actor 1', position: 1, glb: local.stage.glb, transform: { position: [0, 0, 0] },
       costumeId: 51, viewStatus: 1, suitSource: 'memberInit',
       costumes: [{ id: 51, name: 'Winter uniform', asset: 'a' }, { id: 52, name: 'Stage suit', asset: 'b' },
@@ -406,6 +527,7 @@ async function localAndGame(page, url) {
   assert.match(await page.locator('#mv-game-song option').textContent(), /MV 전용/);
   await page.locator('#mv-game-load').click();
   await page.locator('.mv-clip[data-event=sample-clip]').waitFor();
+  assert.equal(await assets.locator('ul[aria-label="불러오기 결과"] li').textContent(), pendingStageNote);
   assert.equal(catalogRequests, 1);
   assert.deepEqual(request, { region: 'gl', platform: 'android', liveId: 12, assetId: 34, download: false });
   showPickerFixtures = false;

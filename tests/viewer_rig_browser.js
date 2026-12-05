@@ -50,6 +50,14 @@ function fixture(options = {}) {
     materials:[{name:'Synthetic neutral material',pbrMetallicRoughness:{baseColorFactor:[.8,.15,.1,1],metallicFactor:0,roughnessFactor:1},extensions:{KHR_materials_unlit:{}}}],
     extensionsUsed:['KHR_materials_unlit'],buffers:[{byteLength:length}],bufferViews:views,accessors};
   doc.animations.push(Object.assign({},doc.animations[0],{name:'Synthetic motion visibility'}));
+  if (options.stageTakes) {
+    const takeTimes = attribute([0, 2], Float32Array, 'SCALAR', 5126, 2, { min: [0], max: [2] });
+    const takePositions = attribute([0, .5, 0, 4, .5, 0], Float32Array, 'VEC3', 5126, 2);
+    doc.animations[1] = { name: 'Synthetic alternate stage take',
+      samplers: [{ input: takeTimes, output: takePositions, interpolation: 'LINEAR' }],
+      channels: [{ sampler: 0, target: { node: 2, path: 'translation' } }] };
+    doc.buffers[0].byteLength = length;
+  }
   if(options.allSaved){
     doc.nodes[3].name='SkirtA1_Dyna';doc.nodes[3].children=[5];
     doc.nodes.push({name:'LeftSkirtChild_Dyna',translation:[0,.5,0],extras:{elichika_node:5,role:'bone'}});

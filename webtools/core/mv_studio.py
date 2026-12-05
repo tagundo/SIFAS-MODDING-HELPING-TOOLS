@@ -34,6 +34,7 @@ _MEDIA_NAME = re.compile(r"[a-f0-9]{32}\.(?:glb|wav|ogg|mp3|m4a|flac)\Z")
 _TOKEN = re.compile(r"[a-f0-9]{32}\Z")
 _NATIVE_DIGEST = re.compile(rb"[a-f0-9]{64}\Z")
 _MEDIA_URL = "/api/mv-studio/media/"
+_SOURCE_PREVIEW_URL = re.compile(r"/api/viewer/model/[a-f0-9]{32}\.glb\Z")
 _UNITY_SUFFIXES = {".unity", ".unity3d", ".assets", ".bundle", ".bytes"}
 _PREVIEW_KIND = {"stage", "effect", "props", "background", "performer", "outfit"}
 # LiveCoreMemberManager.MemberMax and LiveConstants.MaxMember: an MV has up to 12 performers.
@@ -417,7 +418,7 @@ def _song_audio(path, offset=0):
     return info
 
 
-def _asset(path, kind, *, stage_bindings=()):
+def _asset(path, kind, *, stage_bindings=(), camera_timing=None):
     if path.stat().st_size > MEDIA_BYTES:
         raise ValueError("The file exceeds the individual MV asset size limit.")
     label = path.name
@@ -426,6 +427,33 @@ def _asset(path, kind, *, stage_bindings=()):
     if kind == "audio":
         result["soundtrack"] = _song_audio(path)
         row["previewUrl"] = result["soundtrack"]["url"]
+    elif kind == "stage" and path.suffix.lower() == ".pac":
+        from . import sifac_stage_source
+
+        stage = sifac_stage_source.load_preview(path)
+        stage["stageSource"]["assetId"] = row["id"]
+        result["stage"] = {**stage, "label": label}
+        row["previewUrl"] = stage["glb"]
+    elif kind == "props" and path.suffix.lower() == ".bmarc":
+        from . import sifac_prop_source
+
+        prop = sifac_prop_source.load_preview(path)
+        row.update(previewUrl=prop["glb"], propSource=prop["propSource"], sourceCoverage=prop["sourceCoverage"])
+    elif kind == "camera" and path.suffix.lower() == ".bscam":
+        from . import mv_studio_sifac_camera, sifac_stage_source
+
+        _, bmarc, _, _ = sifac_stage_source.decoder_modules()
+        timing = camera_timing if camera_timing is not None else {}
+        if not isinstance(timing, dict) or timing.keys() - {"start", "sourceStartFrame", "duration"}:
+            raise ValueError("Choose valid timing for the SIFAC camera.")
+        with path.open("rb") as stream:
+            raw = stream.read(mv_studio_sifac_camera.MAX_FILE_BYTES + 1)
+        result["cameraTrack"] = mv_studio_sifac_camera.build_track(
+            raw, parse_bscam=bmarc.parse_bscam, track_id="camera:" + row["id"], name=path.stem,
+            timeline_start=timing.get("start", 0), source_axes="right-handed-y-up-reflect-z", source_forward="negative-z",
+            meters_per_unit=1.0, source_fov="vertical-degrees", source_start_frame=timing.get("sourceStartFrame", 0),
+            playback_duration=timing.get("duration"))
+        row["sourceFormat"] = "sifac-bscam"
     elif kind in _PREVIEW_KIND:
         url, rig, duration = _preview_file(path, kind, stage_bindings=stage_bindings)
         row["previewUrl"] = url
@@ -443,13 +471,13 @@ def _asset(path, kind, *, stage_bindings=()):
     return result
 
 
-def import_asset(path, kind, *, motion_source=None):
+def import_asset(path, kind, *, motion_source=None, camera_timing=None):
     if kind == "effects":
         kind = "effect"
     if not isinstance(kind, str) or kind not in _ROLES:
         raise ValueError("Choose the kind of MV asset to replace.")
     if motion_source is None:
-        return _asset(_path(path), kind)
+        return _asset(_path(path), kind, camera_timing=camera_timing)
     from . import mv_studio_outfit_motion
 
     if kind != "outfit" or not isinstance(motion_source, dict):
@@ -1184,6 +1212,77 @@ def _references(project):
     return sorted(names)
 
 
+def _pac_source(project):
+    stage = project.get("stage") or {}
+    source = stage.get("stageSource")
+    if source is None:
+        return None
+    if (not isinstance(source, dict) or source.get("kind") != "sifac-pac"
+            or not isinstance(source.get("sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", source["sha256"])
+            or not isinstance(source.get("assetId"), str)):
+        raise ValueError("The saved SIFAC stage source is invalid.")
+    rows = [row for row in project["assets"] if row.get("kind") == "stage" and row.get("id") == source["assetId"]]
+    if len(rows) != 1:
+        raise ValueError("The saved SIFAC stage is missing its asset entry.")
+    return stage, source, rows[0]
+
+
+def _prop_sources(project):
+    for asset in project["assets"]:
+        source = asset.get("propSource")
+        if source is None:
+            continue
+        if (asset.get("kind") != "props" or not isinstance(source, dict)
+                or source.get("kind") != "sifac-prop-bmarc"
+                or not isinstance(source.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", source["sha256"])
+                or not isinstance(source.get("textureSha256"), dict) or len(source["textureSha256"]) > 256
+                or any(not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                       for digest in source["textureSha256"].values())):
+            raise ValueError("The saved SIFAC hand prop source is invalid.")
+        yield asset, source
+
+
+def _restore_pac_stage(project):
+    selected = _pac_source(project)
+    if selected is None:
+        return
+    from . import sifac_stage_source
+
+    stage, source, asset = selected
+    path = _path(source.get("path"))
+    if path.suffix.lower() != ".pac":
+        raise ValueError("The saved stage must reference a SIFAC PAC file.")
+    loaded = sifac_stage_source.load_preview(path, expected_sha256=source["sha256"])
+    take = next((row for row in loaded["takeOptions"] if row["name"] == stage.get("animationTake")), None)
+    loaded["stageSource"]["assetId"] = source["assetId"]
+    stage.pop("animationDuration", None)
+    stage.update(loaded)
+    if take is not None:
+        stage["animationDuration"] = take["duration"]
+    else:
+        stage.pop("animationTake", None)
+    asset["previewUrl"] = stage["glb"]
+
+
+def _restore_prop_sources(project):
+    for asset, source in _prop_sources(project):
+        from . import sifac_prop_source
+
+        path = _path(source.get("path"))
+        texture_root = source.get("textureRoot")
+        if texture_root is not None and (not isinstance(texture_root, str) or not 0 < len(texture_root) <= 4096):
+            raise ValueError("The saved SIFAC hand prop texture source is invalid.")
+        loaded = sifac_prop_source.load_preview(path, texture_root=texture_root, expected_sha256=source["sha256"],
+                                                expected_textures=source["textureSha256"])
+        asset.update(previewUrl=loaded["glb"], propSource=loaded["propSource"], sourceCoverage=loaded["sourceCoverage"])
+
+
+def _check_source_preview(url):
+    if not isinstance(url, str) or not _SOURCE_PREVIEW_URL.fullmatch(url):
+        raise ValueError("Reopen the original SIFAC source before saving.")
+
+
 def _destination(name, suffix):
     if not isinstance(name, str):
         raise ValueError("Enter a name for the MV file.")
@@ -1198,6 +1297,19 @@ def _receipt(path):
 
 def save(project, name=None):
     data = _document(project)
+    pac = _pac_source(project) is not None
+    if pac or any(_prop_sources(project)):
+        project = deepcopy(project)
+        if pac:
+            stage, _, asset = _pac_source(project)
+            _check_source_preview(stage.get("glb"))
+            if asset.get("previewUrl") != stage["glb"]:
+                raise ValueError("Reopen the original SIFAC stage before saving.")
+            del stage["glb"], asset["previewUrl"]
+        for asset, _ in _prop_sources(project):
+            _check_source_preview(asset.get("previewUrl"))
+            del asset["previewUrl"]
+        data = _document(project)
     files = [("media/" + token, media(token)[0]) for token in _references(project)]
     source = _native(project)
     if source is None and project.get("nativeTimeline") is True:
@@ -1443,6 +1555,8 @@ def _open_saved(archive, entries):
         if _media_name(raw, extension) != name:
             raise ValueError("A preview asset has changed since the project was saved.")
         _media(raw, extension)
+    _restore_pac_stage(project)
+    _restore_prop_sources(project)
     timeline = entries.get("source-timeline.unity")
     if timeline is not None and not 0 < timeline.file_size <= MEDIA_BYTES:
         raise ValueError("The saved project contains an invalid original timeline.")
@@ -1795,6 +1909,8 @@ def open_project(path):
         _document(value)
         for name in _references(value):
             media(name)
+        _restore_pac_stage(value)
+        _restore_prop_sources(value)
         return _register(value, _native(value))
     project = _blank(selected.stem)
     if not zipfile.is_zipfile(selected):

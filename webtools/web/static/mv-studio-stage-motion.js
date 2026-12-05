@@ -292,7 +292,7 @@
     return { update, curveTargets, accepts: event => acceptedEvents.has(event) };
   }
 
-  // A local stage GLB's first authored take uses the MV clock. Sampling the
+  // A local stage GLB's selected take uses the MV clock. Sampling the
   // action directly also allows rewinding from its last frame without looping.
   function gltfTake(T, root, clip) {
     if (!Number.isFinite(clip?.duration) || clip.duration <= 0 || clip.duration > 3600) return null;
@@ -310,5 +310,45 @@
     };
   }
 
-  global.MVStudioStageMotion = { apply, clipTime, evaluate, gltfTake, nativeActive, sampleTime, validCurve, weightedEvent };
+  function gltfCues(T, root) {
+    const mixer = new T.AnimationMixer(root), actions = new Map();
+    return {
+      update(time, cues, end) {
+        const active = new Map();
+        for (const { event, clip } of cues) {
+          const stop = event.start + event.duration;
+          if (event.duration > 0 && time >= event.start && (time < stop || time === stop && stop === end)) {
+            active.set(event, clip);
+          }
+        }
+        for (const [event, entry] of actions) {
+          if (active.get(event) === entry.source) continue;
+          entry.action.stop();
+          mixer.uncacheClip(entry.clip);
+          actions.delete(event);
+        }
+        for (const [event, clip] of active) {
+          let entry = actions.get(event);
+          if (!entry) {
+            // A take can be used in two overlapping clips with different local times.
+            const instance = new T.AnimationClip(clip.name, clip.duration, clip.tracks, clip.blendMode);
+            const action = mixer.clipAction(instance).play();
+            action.paused = true;
+            entry = { action, clip: instance, source: clip };
+            actions.set(event, entry);
+          }
+          const local = (time - event.start) * number(event.values.timeScale, 1) + number(event.values.clipIn, 0);
+          entry.action.time = clamp(local, 0, clip.duration);
+        }
+        mixer.update(0);
+      },
+      dispose() {
+        mixer.stopAllAction();
+        mixer.uncacheRoot(root);
+        actions.clear();
+      },
+    };
+  }
+
+  global.MVStudioStageMotion = { apply, clipTime, evaluate, gltfCues, gltfTake, nativeActive, sampleTime, validCurve, weightedEvent };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -1,0 +1,61 @@
+"""Read the descriptors in a SIFAC stage's decoded gimmick_data.gmk."""
+
+from struct import Struct
+
+
+_SYMBOL = b"SYM\0\x18\0\0\0"
+_TABLE = b"s_gimmick_datas\0"
+_SYMBOL_FIELDS = Struct("<QQ4xI")
+# ID, three unknown IDs, name, kind, clip, attachment, and index.
+_GIMMICK = Struct("<Iiii8xQI4xQ8xQi44x")
+_MAX_SIZE = 1024 * 1024
+_MAX_NAME_LENGTH = 256
+
+
+def _read_name(data, offset):
+    if not offset:
+        return None
+    if 12 <= offset < len(data):
+        end = data.find(b"\0", offset, offset + _MAX_NAME_LENGTH)
+        if end > offset:
+            return data[offset:end].decode("utf-8")
+    raise ValueError("Invalid SIFAC stage gimmick string pointer.")
+
+
+def parse_gimmick_data(data: bytes) -> list[dict]:
+    """Return descriptors in source order, preserving unknown numeric values.
+
+    Clip and attachment names are references into stage resources. A missing
+    index is encoded as -1. The table contains no timing or song cue mapping.
+    """
+    if not 12 <= len(data) <= _MAX_SIZE or data[:4] != b"BLBN":
+        raise ValueError("Invalid SIFAC stage gimmick file.")
+
+    table = None
+    symbol = data.find(_SYMBOL, 12)
+    while 0 <= symbol <= len(data) - 36:
+        if symbol % 4 == 0:
+            start, name_offset, size = _SYMBOL_FIELDS.unpack_from(data, symbol + 12)
+            if data[name_offset:name_offset + len(_TABLE)] == _TABLE:
+                if (table is not None or start < 12 or start + size > len(data)
+                        or size % _GIMMICK.size):
+                    raise ValueError("Invalid SIFAC stage gimmick table.")
+                table = memoryview(data)[start:start + size]
+        symbol = data.find(_SYMBOL, symbol + len(_SYMBOL))
+    if table is None:
+        raise ValueError("SIFAC stage gimmick table is missing.")
+
+    effects = []
+    for effect_id, id_a, id_b, id_c, name, kind, clip, attachment, index in _GIMMICK.iter_unpack(table):
+        if not name:
+            raise ValueError("SIFAC stage gimmick descriptor is missing its name.")
+        effects.append({
+            "id": effect_id,
+            "name": _read_name(data, name),
+            "kind": kind,
+            "clip": _read_name(data, clip),
+            "attachment": _read_name(data, attachment),
+            "index": None if index == -1 else index,
+            "unknownIds": [id_a, id_b, id_c],
+        })
+    return effects

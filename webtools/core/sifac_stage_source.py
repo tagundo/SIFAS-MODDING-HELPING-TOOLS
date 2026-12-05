@@ -1,0 +1,244 @@
+"""Read original SIFAC stage PAC files for the 3D MV workbench."""
+from functools import lru_cache
+import hashlib
+from importlib import import_module
+from io import BytesIO
+import json
+import lzma
+import os
+from pathlib import Path
+import struct
+import sys
+import zlib
+
+from PIL import Image
+
+from . import model_viewer, sifac_stage_cues, sifac_stage_geometry, sifac_stage_material_curves
+
+
+MAX_SOURCE_BYTES = 96 * 1024 * 1024
+_MAX_DECODED_BYTES = 128 * 1024 * 1024
+_MAX_ENTRIES = 4096
+_MAX_TEXTURE_PIXELS = 16_777_216
+_CONTROL_NOTES = {
+    ".gmk": "SIFAC stage cues (GMK) are not played automatically.",
+    ".lsb": "SIFAC laser configurations (LSB) are not applied.",
+    ".lgt": "SIFAC show lighting and post-processing (LGT) are not applied.",
+}
+
+
+@lru_cache(maxsize=1)
+def decoder_modules():
+    """Load the separately installed noesis-llsifac Python decoder."""
+    directory = os.environ.get("SIFAC_TOOLS_DIR")
+    path = str(Path(directory).expanduser().resolve()) if directory else None
+    added = path is not None and path not in sys.path
+    if added:
+        sys.path.insert(0, path)
+    try:
+        return tuple(import_module(name) for name in
+                     ("sifac_native", "sifac_bmarc", "sifac_btx", "sifac_png"))
+    except ImportError as error:
+        raise ValueError("SIFAC PAC import needs the noesis-llsifac decoders. "
+                         "Set SIFAC_TOOLS_DIR to the installed tools directory.") from error
+    finally:
+        if added:
+            sys.path.remove(path)
+
+
+def _compression_header(data):
+    if len(data) < 16:
+        raise ValueError("Truncated SIFAC compression header.")
+    packed, size = struct.unpack_from("<II", data, 8)
+    if not 0 < packed <= len(data) - 16 or not 0 < size <= _MAX_DECODED_BYTES:
+        raise ValueError("Invalid SIFAC archive compression size.")
+    codec = data[4:8].lower()
+    if codec == b"lzma":
+        if packed < 5 or struct.unpack_from("<I", data, 17)[0] > _MAX_DECODED_BYTES:
+            raise ValueError("Invalid SIFAC archive compression dictionary.")
+    elif codec != b"zlib":
+        raise ValueError("Unsupported SIFAC archive compression.")
+    return codec, packed, size
+
+
+def _decompress(data, native):
+    codec, packed, size = _compression_header(data)
+    if codec == b"lzma":
+        decoded = native.decompress_cmp(data)
+    else:
+        decoded = zlib.decompressobj().decompress(data[16:16 + packed], size + 1)
+    if len(decoded) != size:
+        raise ValueError("The SIFAC archive's decompressed length does not match its header.")
+    return decoded
+
+
+def _arc(data, native):
+    if data.startswith(b"cmp\0"):
+        data = _decompress(data, native)
+    if len(data) < 48 or not data.startswith(b"ARC\0"):
+        raise ValueError("This file is not a SIFAC PAC archive.")
+    count = struct.unpack_from("<I", data, 8)[0]
+    if count > _MAX_ENTRIES or 48 + 4 * count > len(data):
+        raise ValueError("Invalid SIFAC archive entry count.")
+    entries = {}
+    total = 0
+    for name, offset, size in native.parse_arc(data):
+        key = name.casefold()
+        if key in entries or not 0 <= offset <= len(data) or not 0 <= size <= len(data) - offset:
+            raise ValueError("The SIFAC archive contains invalid or duplicate entries.")
+        total += size
+        if total > _MAX_DECODED_BYTES:
+            raise ValueError("The SIFAC archive entry data exceeds the preview limit.")
+        entries[key] = data[offset:offset + size]
+    return entries
+
+
+def _texture_name(name):
+    return Path(name.replace("\\", "/")).stem.casefold()
+
+
+def _parse_bmarc(data, name, bmarc, material_curves=None, native=None):
+    if len(data) < 56 or not data.startswith(b"BMAR104\0ARC\0"):
+        raise ValueError("Invalid SIFAC model or motion archive.")
+    count = struct.unpack_from("<I", data, 16)[0]
+    if count > _MAX_ENTRIES or 56 + 4 * count > len(data):
+        raise ValueError("Invalid SIFAC model or motion entry count.")
+    decoded_size = 0
+    for (offset,) in struct.iter_unpack("<I", data[56:56 + 4 * count]):
+        offset += 8
+        size, start, compressed = struct.unpack_from("<IHB", data, offset)
+        start += offset
+        if size > len(data) - start:
+            raise ValueError("Invalid SIFAC model or motion entry length.")
+        member = data[start:start + size] if material_curves is not None else None
+        if compressed and data[start:start + 4] == b"cmp\0":
+            _, _, size = _compression_header(data[start:start + size])
+        decoded_size += size
+        if decoded_size > _MAX_DECODED_BYTES:
+            raise ValueError("The SIFAC model or motion exceeds the expanded size limit.")
+        if member and compressed and member.startswith(b"cmp\0"):
+            member = _decompress(member, native)
+        if member and member.startswith(b"ANHD"):
+            curves = sifac_stage_material_curves.parse_bma_material_curves(member)
+            if curves is not None:
+                material_curves.append(curves)
+    return bmarc.parse_bmarc(data, name)
+
+
+def _decode_texture(raw, width, height, btx, png):
+    if len(raw) < 40 or not raw.startswith(b"btx\0"):
+        raise ValueError("Invalid SIFAC stage texture header.")
+    if raw[23]:
+        return None
+    if raw[16] != 13:
+        tex = btx.decode_btx(raw)
+        return png.encode_png(tex.rgba, tex.width, tex.height)
+    # BTX stores standard BC7 blocks. A DDS DX10 header lets Pillow decode them.
+    length = ((width + 3) // 4) * ((height + 3) // 4) * 16
+    offset = struct.unpack_from("<I", raw, 24)[0]
+    if not 40 <= offset <= len(raw) - length:
+        raise ValueError("Truncated SIFAC BC7 stage texture.")
+    header = b"DDS " + struct.pack("<31I", 124, 0x81007, height, width, length, 0, 1, *([0] * 11),
+                                   32, 4, int.from_bytes(b"DX10", "little"), 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0)
+    header += struct.pack("<5I", 98, 3, 0, 1, 0)  # BC7_UNORM, 2D, one array entry
+    with Image.open(BytesIO(header + raw[offset:offset + length]), formats=["DDS"]) as image:
+        output = BytesIO()
+        image.save(output, format="PNG", compress_level=1)
+        return output.getvalue()
+
+
+def _stage_textures(packs, model, native, btx, png):
+    files = {}
+    for pack in ("texture.pac", "gimmick_tex.pac"):
+        if pack in packs:
+            files.update({_texture_name(name): raw for name, raw in _arc(packs[pack], native).items()
+                          if name.endswith(".btx")})
+    slots = {name for material in model.materials for name in (material.diffuse_tex, material.normal_tex) if name}
+    images, notes, decoded = {}, [], {}
+    total_pixels = 0
+    for name in sorted(slots):
+        key = _texture_name(name)
+        if key not in decoded:
+            tex = model.embedded_textures.get(name)
+            if tex is not None and not tex.cube:
+                decoded[key] = png.encode_png(tex.rgba, tex.width, tex.height)
+            elif key in files:
+                raw = files[key]
+                width, height = struct.unpack_from("<HH", raw, 8)
+                total_pixels += width * height
+                if not 0 < width * height <= _MAX_TEXTURE_PIXELS or total_pixels > 4 * _MAX_TEXTURE_PIXELS:
+                    raise ValueError("The SIFAC stage textures exceed the preview limit.")
+                decoded[key] = _decode_texture(raw, width, height, btx, png)
+            else:
+                decoded[key] = None
+        if decoded[key] is not None:
+            images[name] = decoded[key]
+    unresolved = slots - images.keys()
+    if unresolved:
+        notes.append("Missing or unsupported base/normal texture bindings: " + ", ".join(sorted(unresolved)[:20]))
+    if any(m.specular_tex or m.env_tex or m.light_tex for m in model.materials):
+        notes.append("Original SIFAC material shaders, reflections and light-map bindings are not applied.")
+    return images, len(files), notes
+
+
+def load_preview(path, *, expected_sha256=None):
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_SOURCE_BYTES + 1)
+    if not 0 < len(raw) <= MAX_SOURCE_BYTES:
+        raise ValueError("The SIFAC stage source exceeds the import limit.")
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError("The SIFAC stage PAC has changed since this project was saved.")
+    native, bmarc, btx, png = decoder_modules()
+    try:
+        packs = _arc(raw, native)
+        if "model.pac" not in packs:
+            raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
+        models = [_parse_bmarc(data, name, bmarc).model for name, data in _arc(packs["model.pac"], native).items()
+                  if name.endswith(".bmarc")]
+        models = [model for model in models if model is not None and model.has_geometry()]
+        if len(models) != 1:
+            raise ValueError("The SIFAC stage PAC must contain one visible stage model.")
+        model = models[0]
+        images, texture_count, pending = _stage_textures(packs, model, native, btx, png)
+        motions = _arc(packs["motion.pac"], native) if "motion.pac" in packs else {}
+        motions = {name: data for name, data in motions.items() if name.endswith(".bmarc")}
+        material_curves = []
+        clips = [clip for name, data in motions.items()
+                 for clip in _parse_bmarc(data, name, bmarc, material_curves, native).animations]
+        payload = sifac_stage_geometry.build_preview(model, images, clips, stage_basis=True)
+        controls = _arc(packs["data.pac"], native) if "data.pac" in packs else {}
+        pending.extend(_CONTROL_NOTES[suffix] for suffix in _CONTROL_NOTES
+                       if any(name.endswith(suffix) for name in controls))
+        cues = sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"]) if "gimmick_data.gmk" in controls else []
+    except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
+    except btx.bcn.UnsupportedTextureFormat as error:
+        raise ValueError(str(error)) from error
+    json_length = struct.unpack_from("<I", payload, 12)[0]
+    document = json.loads(payload[20:20 + json_length])
+    takes = [{"name": take["name"],
+              "duration": max(document["accessors"][sampler["input"]]["max"][0] for sampler in take["samplers"])}
+             for take in document.get("animations", [])]
+    if len({take["name"] for take in takes}) != len(takes):
+        raise ValueError("The SIFAC stage contains duplicate animation names.")
+    if len(takes) < len(motions):
+        pending.append(f"{len(motions) - len(takes)} SIFAC motion files have no playable preview channels.")
+    material_names = {material.name for material in model.materials}
+    material_tracks = [track for clip in material_curves for track in clip["tracks"]]
+    material_channels = [channel for track in material_tracks for channel in track["channels"]]
+    if material_channels:
+        pending.append("SIFAC material animation curves were read. Original shader channel bindings are pending.")
+    token = model_viewer.cache_preview(payload)
+    return {"glb": f"/api/viewer/model/{token}.glb", "takeOptions": takes,
+            "stageSource": {"kind": "sifac-pac", "path": str(path), "sha256": digest},
+            "sourceCoverage": {"modelDraws": len(document["meshes"]), "textures": texture_count,
+                               "previewTextures": len(document.get("images", [])),
+                               "motionFiles": len(motions), "motionClips": len(takes),
+                               "materialClips": len(material_curves), "materialTracks": len(material_tracks),
+                               "matchedMaterialTracks": sum(track["material"] in material_names for track in material_tracks),
+                               "materialChannels": len(material_channels),
+                               "materialKeys": sum(len(channel["frames"]) for channel in material_channels),
+                               "pending": pending},
+            "sourceCues": cues,
+            **({"animationDuration": takes[0]["duration"]} if takes else {})}

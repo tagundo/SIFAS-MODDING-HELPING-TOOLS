@@ -953,6 +953,7 @@
       record.physics?.dispose();
       record.constraints?.dispose();
       record.stageTake?.dispose();
+      record.stageCuePlayer?.dispose();
       if (record.mixer) record.mixer.stopAllAction();
       if (record.root.parent) record.root.parent.remove(record.root);
       release(record.root);
@@ -1207,9 +1208,41 @@
     function entryIdentity(entry) {
       const { spec } = entry;
       if (spec.attachment) return JSON.stringify([spec.glb, spec.attachment]);
-      if (entry.role === "stage" && spec.animationDuration > 0) return JSON.stringify([spec.glb, spec.animationDuration]);
+      if (entry.role === "stage" && (spec.animationDuration > 0 || spec.takeOptions?.length)) {
+        return JSON.stringify([spec.glb, "animated"]);
+      }
       if (entry.group !== actors) return spec.glb;
       return JSON.stringify([spec.id, spec.position, spec.glb, spec.transform, spec.rig, spec.motion]);
+    }
+
+    function selectStageTake(record, spec, value) {
+      if (!record.stageClips || !spec) return;
+      const cueTracks = value?.nativeTimeline ? [] : (value?.tracks || []).filter(track =>
+        track.kind === "stage" && !track.nativeClass &&
+        track.events.some(event => typeof event.values?.animationTake === "string"));
+      if (cueTracks.length) {
+        record.stageTake?.dispose();
+        record.stageTake = record.stageClip = null;
+        record.stageCuePlayer ||= global.MVStudioStageMotion?.gltfCues(T, record.root);
+        record.stageCues = [];
+        for (const track of cueTracks) {
+          if (track.muted) continue;
+          for (const event of track.events) {
+            const clip = record.stageClips.find(take => take.name === event.values?.animationTake);
+            if (Number.isFinite(clip?.duration) && clip.duration > 0) record.stageCues.push({ event, clip });
+          }
+        }
+        return;
+      }
+      record.stageCuePlayer?.dispose();
+      record.stageCuePlayer = null;
+      const name = spec.animationTake ?? spec.takeOptions?.[0]?.name;
+      const clip = name == null ? record.stageClips[0] : record.stageClips.find(value => value.name === name);
+      if (clip === record.stageClip) return;
+      // Releasing the previous action restores properties it alone animated.
+      record.stageTake?.dispose();
+      record.stageClip = clip;
+      record.stageTake = global.MVStudioStageMotion?.gltfTake(T, record.root, clip);
     }
 
     function outfitReplacement(value, entries, actorId) {
@@ -1249,12 +1282,13 @@
           record.propMember = entry.spec.attachment.member;
           record.propPerformer = entry.spec.attachment.performer;
         }
-        if (entry.role === "stage" && entry.spec.animationDuration > 0) {
-          record.stageTake = global.MVStudioStageMotion?.gltfTake(T, record.root, gltf.animations[0]);
+        if (entry.role === "stage" && (entry.spec.animationDuration > 0 || entry.spec.takeOptions?.length)) {
+          record.stageClips = gltf.animations;
+          selectStageTake(record, entry.spec);
           record.stageTake?.update(0);
         }
         gltf.scene.traverse((node) => {
-          if (entry.group !== actors && !record.stageTake && node.matrixAutoUpdate) {
+          if (entry.group !== actors && !record.stageClips?.length && node.matrixAutoUpdate) {
             node.updateMatrix();
             node.matrixAutoUpdate = false;
           }
@@ -1263,7 +1297,7 @@
           node.receiveShadow = true;
           // Three's static geometry bounds do not cover a skinned dance pose.
           // The renderer uses updated bone bounds for supported actor meshes.
-          if (node.isSkinnedMesh && (entry.group === actors || record.stageTake ||
+          if (node.isSkinnedMesh && (entry.group === actors || record.stageClips?.length ||
               node.userData.mvStageSkin === true || node.parent?.userData.mvStageSkin === true)) node.frustumCulled = false;
           if (entry.group !== effects) return;
           for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
@@ -1608,6 +1642,7 @@
           // The free camera's targets follow the members as they load.
           if (entry.group === actors) notifyFreeView();
           if (entry.group === stage) {
+            selectStageTake(record, entry.spec, project);
             grid.visible = false;
             frameAll();
             playbackFrame(currentTime);
@@ -2069,6 +2104,7 @@
       stageSparksB?.invalidate();
       stageSparksRoop?.invalidate();
       for (const record of records) {
+        selectStageTake(record, project?.stage, project);
         for (const entry of record.visibility) entry.node.visible = settings[entry.quality] !== false;
         record.penlight?.invalidate();
         record.stageFlash?.invalidate();
@@ -2206,7 +2242,10 @@
       frameClock = nextFrameClock(Number.isFinite(frameTimestamp) || pendingHistory !== null ? time : NaN);
       historyLighting = new Map();
       currentTime = Number.isFinite(time) ? time : 0;
-      for (const record of records) record.stageTake?.update(currentTime);
+      for (const record of records) {
+        record.stageTake?.update(currentTime);
+        record.stageCuePlayer?.update(currentTime, record.stageCues, project.duration);
+      }
       mixers?.update(project, currentTime, frameClock);
       // Reduce only the temporary playback buffer when the browser has
       // missed several 30 fps frames. Pausing restores the selected quality.
