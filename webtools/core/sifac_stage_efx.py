@@ -12,6 +12,7 @@ _KEY_SIZE = 0x10
 _RESOURCE_TABLE = 0x50
 _RESOURCE_SIZE = 0x230
 _MAX_BYTES = 1 << 20
+_TICKS_PER_SECOND = 60
 # Names from the original EFX parameter table (SELF VA 0xc19060).
 _CURVES = {0x10B: "rotationvelocity", 0x300: "alpha"}
 
@@ -23,6 +24,10 @@ def _require(condition, message):
 
 def _uint(raw, offset):
     return unpack_from("<I", raw, offset)[0]
+
+
+def _float32(value):
+    return unpack_from("<f", pack("<f", value))[0]
 
 
 def _finite(raw, offset):
@@ -73,6 +78,56 @@ def _range(raw, base, variance, *, percent=False, minimum=None):
     return {"base": value, "variation": variation, "percent": percent, "minimum": low, "maximum": high}
 
 
+def _texture_slot(raw):
+    slots = []
+    for slot in range(10):
+        offset = 0x598 + slot * 0x134
+        resource, flags = unpack_from("<iI", raw, offset + 4)
+        if resource >= 0 and flags & 1:
+            slots.append((offset, resource))
+    _require(len(slots) == 1, "The SIFAC cracker needs a single active texture slot.")
+    offset, resource = slots[0]
+    columns, rows, mode, rate = unpack_from("<4I", raw, offset + 0x14)
+    _require((columns, rows) == (4, 4) and mode == 2 and 0 < rate <= 60
+             and _uint(raw, offset + 0x2C) == 0, "Unsupported SIFAC cracker texture animation.")
+    return resource, {"columns": columns, "rows": rows, "framesPerSecond": rate}
+
+
+def _billboard(raw):
+    roll_flags = _uint(raw, 0x1438)
+    _require((_uint(raw, 4) & 0x03000000) == 0x01000000
+             and (_uint(raw, 0x464), _uint(raw, 0x478), _uint(raw, 0x588)) == (3, 3, 0)
+             and roll_flags in (3, 0x38003) and _uint(raw, 0x1478) == 1 and _uint(raw, 0x14C0) == 0
+             and all(_finite(raw, offset) == 0 for offset in (0x1518, 0x1530, 0x1548, 0x1560)),
+             "Unsupported SIFAC cracker billboard settings.")
+    scale = _finite(raw, 0x155C)
+    size = [_float32(_finite(raw, offset) * scale) for offset in (0x1514, 0x152C, 0x1544)]
+    _require(all(value > 0 for value in size), "Invalid SIFAC cracker billboard dimensions.")
+    return {
+        # The authored pivot override bit is clear, so these use the native centered default.
+        "alignment": "camera", "size": size, "pivot": [0.5, 0.5],
+        "initialRollDegrees": _range(raw, 0x146C, 0x1470, percent=True),
+        "rollSpeedDegreesPerSecond": _range(raw, 0x14B4, 0x14B8),
+        "randomizeRollDirection": bool(roll_flags & 0x20000),
+        # The source's GCN blend table row 0 uses separate RGB and alpha factors.
+        "blend": {"operation": "Add", "rgb": ["SrcAlpha", "OneMinusSrcAlpha"],
+                  "alpha": ["OneMinusDstAlpha", "One"]},
+        "depthTest": "LEqual", "depthWrite": False,
+    }
+
+
+def atlas_frame(atlas, elapsed_ticks):
+    """Return the original zero-based atlas frame for the emitter's 60 Hz clock."""
+    _require(isfinite(elapsed_ticks) and 0 <= elapsed_ticks <= (1 << 31),
+             "Invalid SIFAC cracker emitter time.")
+    frame = int(_float32(_float32(atlas["framesPerSecond"] * _float32(elapsed_ticks))
+                         * _float32(1 / _TICKS_PER_SECOND)))
+    columns = atlas["columns"]
+    frame %= columns * atlas["rows"]
+    row, column = divmod(frame, columns)
+    return {"index": frame, "column": column, "row": row}
+
+
 def _instance(raw):
     # The stock point emitter has one update, no delay, and no burst-count variation.
     count = _finite(raw, 0xF8)
@@ -85,13 +140,7 @@ def _instance(raw):
              and _uint(raw, 0x1298) == 1 and modifiers in (3, 7)
              and _uint(raw, 0x159C) == 1 and _uint(raw, 0x15B4) in (0, 1),
              "Unsupported SIFAC cracker instance settings.")
-    slots = []
-    for slot in range(10):
-        offset = 0x598 + slot * 0x134
-        resource, flags = unpack_from("<iI", raw, offset + 4)
-        if resource >= 0 and flags & 1:
-            slots.append(resource)
-    _require(len(slots) == 1, "The SIFAC cracker needs a single active texture slot.")
+    resource, atlas = _texture_slot(raw)
     decay = _finite(raw, 0x1234) + _finite(raw, 0x1264)
     _require(0 < decay <= 1, "The SIFAC cracker has invalid speed decay.")
     wind = None
@@ -106,10 +155,10 @@ def _instance(raw):
         "forwardSpeed": _range(raw, 0x1590, 0x1594, percent=True),
         "radialSpeed": _range(raw, 0x15A8, 0x15AC, percent=bool(_uint(raw, 0x15B4) & 1)),
         "velocityScale": [_finite(raw, offset) for offset in (0x15C0, 0x15C4, 0x15C8)],
-        "speedDecayPerTick": unpack_from("<f", pack("<f", decay))[0],
+        "speedDecayPerTick": _float32(decay),
         "gravity": {"direction": [_finite(raw, offset) for offset in (0x1280, 0x1284, 0x1288)],
                     "force": _range(raw, 0x128C, 0x1290, percent=True)},
-        "wind": wind, "textureIndex": slots[0],
+        "wind": wind, "textureIndex": resource, "atlas": atlas, "billboard": _billboard(raw),
     }
 
 
@@ -119,7 +168,7 @@ def read_registered_cracker(data):
              "Invalid SIFAC EFX size.")
     raw = memoryview(data)
     _require(_uint(raw, 0) == _VERSION and _uint(raw, 8) == len(raw)
-             and _uint(raw, 0xB8) == 0 and _uint(raw, 0xBC) == 2 and _uint(raw, 0xE4) == 60,
+             and _uint(raw, 0xB8) == 0 and _uint(raw, 0xBC) == 2 and _uint(raw, 0xE4) == _TICKS_PER_SECOND,
              "Unsupported SIFAC cracker effect header.")
     cursor, emitters = _EFFECT_HEADER, []
     for _ in range(2):
@@ -140,4 +189,4 @@ def read_registered_cracker(data):
              and textures == ["ef_00_colchip", "ef_00_kamihubuki01_alp"]
              and all(row["textureIndex"] == 1 for row in emitters),
              "The SIFAC EFX does not match the registered cracker effect.")
-    return {"ticksPerSecond": 60, "emitters": emitters, "textures": textures}
+    return {"ticksPerSecond": _TICKS_PER_SECOND, "emitters": emitters, "textures": textures}
