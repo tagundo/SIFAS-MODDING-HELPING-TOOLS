@@ -8,7 +8,8 @@ from . import sifac_stage_timeline
 
 _EVENT = Struct("<Ii")
 # SIFAC _a, _i, _i_small, _u, _e, _o, _n to SIFAS MemberLipSyncClip.AnimationIndex.
-_PHONEMES = {1: ("A", 1), 2: ("I", 2), 3: ("I2", 14), 4: ("U", 3), 5: ("E", 4), 6: ("O", 5), 7: ("N", 6)}
+# Both source I shapes represent the same vowel. The optional I2 slot can have no clip, as in ch0009.
+_PHONEMES = {1: ("A", 1), 2: ("I", 2), 3: ("I", 2), 4: ("U", 3), 5: ("E", 4), 6: ("O", 5), 7: ("N", 6)}
 _TIMING = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0., "blendIn": -1., "blendOut": -1.,
            "preExtrapolationMode": 0, "postExtrapolationMode": 0, "preExtrapolationTime": 0., "postExtrapolationTime": 0.}
 

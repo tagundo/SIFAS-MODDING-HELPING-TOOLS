@@ -14,6 +14,6 @@ class NativeSifacLipsTests(unittest.TestCase):
             (0, 30, 1), (32, 10, 6), (30, 12, 2), (42, 120, 3)))
         data = pack("<4s5I", b"BTL\0", 2, 4, 4, 0, 0) + tracks + refs + rows
         cues = lips.lyrics(data, performer_id=9, audio_lead=2400, duration=4.)
-        self.assertEqual([(cue["label"], cue["index"]) for cue in cues], [("A", 1), ("I", 2), ("I2", 14)])
+        self.assertEqual([(cue["label"], cue["index"]) for cue in cues], [("A", 1), ("I", 2), ("I", 2)])
         self.assertEqual([round(cue["start"], 6) for cue in cues], [2.4, 2.9, 3.1])
         self.assertEqual([round(cue["duration"], 6) for cue in cues], [.5, .2, .9])
