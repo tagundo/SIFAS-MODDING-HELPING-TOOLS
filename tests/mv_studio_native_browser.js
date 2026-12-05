@@ -242,7 +242,9 @@ async function run() {
         }
       };
     });
-    let pickerStages = [0, 5], deferredCatalog;
+    const packagedSong = { name: "Mahotsukai Hajimemashita! (SIFAC 0540)", region: "gl", platform: "android",
+      liveId: 93000, assetId: 9300001, pickerStageId: 1000601, nativeDifficultyId: 93000301 };
+    let pickerStages = [0, 5], deferredCatalog, installedPackage = false;
     await page.route("**/api/mv-studio/catalog?*", async (route) => {
       const query = new URL(route.request().url()).searchParams;
       assert.equal(query.get("region"), "gl");
@@ -251,11 +253,14 @@ async function run() {
       const optionalHold = native ? deferredCatalog : null;
       if (optionalHold) await optionalHold;
       const stages = native ? pickerStages : [pickerStages.at(-1)];
-      const response = { json: { region: "gl", platform: "android",
-        regions: [{ id: "gl", label: "Global" }], platforms: [{ id: "android", label: "Android" }],
-        songs: [{ id: 7, title: "Test MV", variants: stages.map((pickerStageId) => ({
+      const songs = [{ id: 7, title: "Test MV", variants: stages.map((pickerStageId) => ({
         id: 71, label: "Same stage", source: "mv", pickerStageId, nativeDifficultyId: 70003
-      })) }] } };
+      })) }];
+      if (installedPackage) songs.push({ id: packagedSong.liveId, title: packagedSong.name, preferredDeckType: 1,
+        variants: [{ id: packagedSong.assetId, label: "Special Stage", source: "mv", pickerStageId: packagedSong.pickerStageId,
+          nativeDifficultyId: packagedSong.nativeDifficultyId }] });
+      const response = { json: { region: "gl", platform: "android", songs,
+        regions: [{ id: "gl", label: "Global" }], platforms: [{ id: "android", label: "Android" }] } };
       if (optionalHold) await route.fulfill(response).catch(() => {});
       else await route.fulfill(response);
     });
@@ -286,6 +291,7 @@ async function run() {
         return route.fulfill({ status: 400, json: { error: "The stock timeline is temporarily unavailable." } });
       }
       const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false },
+        liveId: request.liveId, assetId: request.assetId,
         ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}),
         ...(request.pack ? { pack: { name: "Timeline edits" } } : {}),
         ...(request.originalBeforeMod ? { originalBeforeMod: true }
@@ -795,18 +801,19 @@ async function run() {
     console.log("PASS: automatic original open, playhead follow, native free camera, and pre-mod draft recovery");
 
     const packageRequests = [];
-    const song = { name: "Song package test", region: "gl", platform: "android", liveId: 7, assetId: 71 };
+    const { name, region, platform, liveId, assetId, pickerStageId, nativeDifficultyId } = packagedSong;
     await page.route("**/api/mv-studio/open?*", (route) => {
       const request = route.request().postDataJSON(), name = path.basename(request.path);
       if (!name.endsWith(".sifasmv")) return route.fallback();
       packageRequests.push(request);
       const json = name === "timeline-pack.sifasmv" ? { timelinePack: true }
-        : request.installSongPack ? { job_id: "song-pack-test" } : { songPack: song, reviewToken: "reviewed-pack" };
+        : request.installSongPack ? { job_id: "song-pack-test" } : { songPack: packagedSong, reviewToken: "reviewed-pack" };
       return route.fulfill({ json });
     });
     let failedInstall = true;
     await page.route("**/api/jobs/song-pack-test/events", (route) => {
-      const items = [{ type: "installed-mv", installedMv: { ...song, pickerStageId: 0 } },
+      if (!failedInstall) installedPackage = true;
+      const items = [{ type: "installed-mv", installedMv: packagedSong },
         failedInstall ? { type: "done", status: "error", summary: "The game server could not restart." }
           : { type: "done", status: "done" }];
       return route.fulfill({ contentType: "text/event-stream", body: items.map((item) => `data: ${JSON.stringify(item)}\n\n`).join("") });
@@ -818,7 +825,7 @@ async function run() {
     await page.locator("#mv-open").click();
     assert((await page.locator("#picker-device-input").getAttribute("accept")).split(",").includes(".sifasmv"));
     await page.locator("#picker-entries li").filter({ hasText: "song-pack.sifasmv" }).click();
-    await confirmation.getByText(song.name).waitFor();
+    await confirmation.getByText(name).waitFor();
     await confirmation.getByRole("button", { name: "Cancel" }).click();
     assert.deepEqual(packageRequests, [{ path: path.join(library, "modded/song-pack.sifasmv") }]);
     assert.equal(imports.length, previousImports);
@@ -833,14 +840,36 @@ async function run() {
     failedInstall = false;
     await openDraft("song-pack.sifasmv");
     await confirmInstall.click();
-    await page.waitForFunction(() => nativeCalls.some(({ command, target }) => command === "open" && target.pickerStageId === 0));
+    await page.waitForFunction((id) => nativeCalls.some(({ command, target }) => command === "open" && target.liveId === id), liveId);
+    const nativeOpen = await page.evaluate(() => nativeCalls.filter(({ command }) => command === "open").at(-1).target);
+    assert.deepEqual(nativeOpen, { region, liveId, assetId, nativeDifficultyId, pickerStageId, deckType: 1 });
     assert.deepEqual(packageRequests.at(-1), { path: path.join(library, "modded/song-pack.sifasmv"),
       installSongPack: true, reviewToken: "reviewed-pack" });
-    assert.deepEqual(imports.at(-1), { region: "gl", platform: "android", liveId: 7, assetId: 71,
-      pickerStageId: 0, download: false, timelineOnly: true });
+    assert.deepEqual(imports.at(-1), { region, platform, liveId, assetId,
+      pickerStageId, download: false, deck: { deckType: 1 }, timelineOnly: true });
 
     await page.locator("#mv-native-toggle").click();
     await page.waitForFunction(() => MVStudio.getState().renderer === "web" && !!MVStudio.getState().project.stage?.glb);
+    assert.deepEqual(imports.at(-1), { region, platform, liveId, assetId, pickerStageId,
+      deck: { deckType: 1 }, costumes: {}, download: false, previewOf: fullProject.token });
+
+    const pickerSong = page.locator("#mv-game-song"), pickerDeck = page.locator("#mv-game-deck");
+    await page.locator("#mv-import-game").click();
+    await pickerSong.selectOption(String(liveId));
+    assert.equal(await pickerDeck.inputValue(), "1", "Registered MV defaults to Original");
+    await pickerSong.selectOption("7");
+    assert.equal(await pickerDeck.inputValue(), "2", "Stock MV still defaults to Customize");
+    await pickerSong.selectOption(String(liveId));
+    assert.equal(await pickerDeck.inputValue(), "1");
+    await pickerDeck.selectOption("2");
+    await page.locator("#mv-game-load").click();
+    await page.waitForFunction(() => MVStudio.getState().project.source.deck.deckType === 2);
+    assert.deepEqual(imports.at(-1), { region, platform, liveId, assetId, pickerStageId, download: false, deck: { deckType: 2 } });
+    await page.locator("#mv-import-game").click();
+    await pickerSong.selectOption(String(liveId));
+    assert.equal(await pickerDeck.inputValue(), "2", "An explicit Customize selection is retained for the registered MV");
+    await page.locator("#mv-game-close").click();
+
     const beforeLegacy = packageRequests.length;
     const pack = "b".repeat(64);
     await page.route("**/api/mv-studio/pack-open?*", (route) => {
