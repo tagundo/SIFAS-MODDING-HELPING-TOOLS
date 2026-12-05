@@ -294,7 +294,10 @@ def stage_files(extracted, destination, decoder):
     motion = _arc(root_member("live/0540/c09_0540.pac"), decoder)
     add("mot_09_nico_0540_MTH.bmarc", motion["mot_09_nico_0540_mth.bmarc"],
         "ed2bc8b25ab36fafbeffd1d2913fe888dc50be81f98bb356c081f0bb5cc7ca12")
-    nico = _arc(root_member("chr/c09/c09.pac"), decoder)
+    nico_path = "chr/c09/c09.pac"
+    nico_raw = root_member(nico_path)
+    add("Nico/c09.pac", nico_raw, _BASE_FILES[nico_path])
+    nico = _arc(nico_raw, decoder)
     add("mod_09_nico.bmarc", _arc(nico["model.pac"], decoder)["mod_09_nico.bmarc"],
         "74bf15e856b9785eff1d4e702120e6a4627b312e15d343d5dd3e8315fa9be378")
     prop = _arc(_arc(nico["accessory.pac"], decoder)["acc_003.pac"], decoder)
