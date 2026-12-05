@@ -377,7 +377,27 @@ async function localAndGame(page, url) {
     await page.locator('#mv-open').click();
     assert((await page.locator('#picker-device-input').getAttribute('accept')).split(',').includes('.pac'));
     await page.locator('#picker-entries li').filter({ hasText: path.basename(path.dirname(savedPath)) }).click();
-    await chooseFile(page, path.dirname(savedPath), path.basename(savedPath));
+    let releaseOpen, reportOpen, reportContinued, received = false;
+    const opening = new Promise(resolve => { reportOpen = resolve; });
+    const openingGate = new Promise(resolve => { releaseOpen = resolve; });
+    const continued = new Promise(resolve => { reportContinued = resolve; });
+    const heldOpen = async route => {
+      received = true;
+      reportOpen();
+      await openingGate;
+      try { await route.continue(); }
+      finally { reportContinued(); }
+    };
+    await page.route('**/api/mv-studio/open?*', heldOpen);
+    try {
+      await chooseFile(page, path.dirname(savedPath), path.basename(savedPath));
+      await opening;
+      assert(await page.locator('#mv-play').isDisabled());
+    } finally {
+      releaseOpen();
+      if (received) await continued;
+      await page.unroute('**/api/mv-studio/open?*', heldOpen);
+    }
     await page.waitForFunction(token => MVStudio.getState().project?.token !== token, previous);
     await page.locator('#mv-camera-mode').waitFor();
   };

@@ -338,7 +338,7 @@
       return;
     }
     const empty = !project || !project.duration;
-    control.disabled = empty || previewLoading || !!gameImport;
+    control.disabled = empty || previewLoading || !!gameImport || !!pending && !running;
     byId("mv-rewind").disabled = empty || !!gameImport;
     seekInput.disabled = empty || !!gameImport;
     seekInput.max = project ? project.duration : 0;
@@ -383,7 +383,7 @@
     if (!running) timelineFollow?.resume();
     if (nativePlayback?.active) return nativePlayback.command(running ? "pause" : "play");
     if (running) return pause();
-    if (!project || !project.duration || !visible || previewLoading || gameImport) return;
+    if (!project || !project.duration || !visible || previewLoading || gameImport || pending) return;
     flushScrub();
     if (time >= project.duration) seek(0);
     playing = true;
@@ -2485,7 +2485,7 @@
     const controller = new AbortController();
     pending = controller;
     renderStockView();
-    nativePlayback?.setLocked(true);
+    updatePlayButton();
     byId("mv-save-result").hidden = true;
     byId("mv-import-game").disabled = byId("mv-open").disabled = byId("mv-save").disabled = byId("mv-export-timeline").disabled = true;
     updateHistoryButtons();
