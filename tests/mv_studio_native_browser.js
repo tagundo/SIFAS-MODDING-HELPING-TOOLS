@@ -133,6 +133,8 @@ async function run() {
   fs.writeFileSync(path.join(library, "modded/original.json"), "{}");
   fs.writeFileSync(path.join(library, "modded/external-stage.json"), "{}");
   fs.writeFileSync(path.join(library, "modded/local.json"), "{}");
+  fs.writeFileSync(path.join(library, "modded/song-pack.sifasmv"), "");
+  fs.writeFileSync(path.join(library, "modded/timeline-pack.sifasmv"), "");
   const socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
   const port = socket.address().port, url = `http://127.0.0.1:${port}`;
@@ -285,6 +287,7 @@ async function run() {
       }
       const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false },
         ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}),
+        ...(request.pack ? { pack: { name: "Timeline edits" } } : {}),
         ...(request.originalBeforeMod ? { originalBeforeMod: true }
           : installedImport ? { timelineKey: "modified-timeline", timelineOverride: { revision: 1 } } : {}) };
       const project = { ...fullProject, source,
@@ -790,6 +793,69 @@ async function run() {
     assert.equal(imports.at(-1).download, true, "Returning to the saved draft must restore its picker download choice");
     assert.deepEqual(writes, []);
     console.log("PASS: automatic original open, playhead follow, native free camera, and pre-mod draft recovery");
+
+    const packageRequests = [];
+    const song = { name: "Song package test", region: "gl", platform: "android", liveId: 7, assetId: 71 };
+    await page.route("**/api/mv-studio/open?*", (route) => {
+      const request = route.request().postDataJSON(), name = path.basename(request.path);
+      if (!name.endsWith(".sifasmv")) return route.fallback();
+      packageRequests.push(request);
+      const json = name === "timeline-pack.sifasmv" ? { timelinePack: true }
+        : request.installSongPack ? { job_id: "song-pack-test" } : { songPack: song, reviewToken: "reviewed-pack" };
+      return route.fulfill({ json });
+    });
+    let failedInstall = true;
+    await page.route("**/api/jobs/song-pack-test/events", (route) => {
+      const items = [{ type: "installed-mv", installedMv: { ...song, pickerStageId: 0 } },
+        failedInstall ? { type: "done", status: "error", summary: "The game server could not restart." }
+          : { type: "done", status: "done" }];
+      return route.fulfill({ contentType: "text/event-stream", body: items.map((item) => `data: ${JSON.stringify(item)}\n\n`).join("") });
+    });
+    const previousProject = await page.evaluate(() => MVStudio.getState().project);
+    const previousImports = imports.length;
+    const confirmation = page.getByRole("dialog", { name: "Install MV?" });
+    const confirmInstall = confirmation.getByRole("button", { name: "Install MV" });
+    await page.locator("#mv-open").click();
+    assert((await page.locator("#picker-device-input").getAttribute("accept")).split(",").includes(".sifasmv"));
+    await page.locator("#picker-entries li").filter({ hasText: "song-pack.sifasmv" }).click();
+    await confirmation.getByText(song.name).waitFor();
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    assert.deepEqual(packageRequests, [{ path: path.join(library, "modded/song-pack.sifasmv") }]);
+    assert.equal(imports.length, previousImports);
+    assert.deepEqual(await page.evaluate(() => MVStudio.getState().project), previousProject);
+
+    await openDraft("song-pack.sifasmv");
+    await confirmInstall.click();
+    await page.getByText("The game server could not restart.").waitFor();
+    assert.equal(imports.length, previousImports, "A receipt before unsuccessful completion must not start playback");
+    assert.deepEqual(await page.evaluate(() => MVStudio.getState().project), previousProject);
+
+    failedInstall = false;
+    await openDraft("song-pack.sifasmv");
+    await confirmInstall.click();
+    await page.waitForFunction(() => nativeCalls.some(({ command, target }) => command === "open" && target.pickerStageId === 0));
+    assert.deepEqual(packageRequests.at(-1), { path: path.join(library, "modded/song-pack.sifasmv"),
+      installSongPack: true, reviewToken: "reviewed-pack" });
+    assert.deepEqual(imports.at(-1), { region: "gl", platform: "android", liveId: 7, assetId: 71,
+      pickerStageId: 0, download: false, timelineOnly: true });
+
+    await page.locator("#mv-native-toggle").click();
+    await page.waitForFunction(() => MVStudio.getState().renderer === "web" && !!MVStudio.getState().project.stage?.glb);
+    const beforeLegacy = packageRequests.length;
+    const pack = "b".repeat(64);
+    await page.route("**/api/mv-studio/pack-open?*", (route) => {
+      assert.deepEqual(route.request().postDataJSON(), { path: path.join(library, "modded/timeline-pack.sifasmv"),
+        region: "gl", platform: "android" });
+      return route.fulfill({ json: { region: "gl", platform: "android", liveId: 7, assetId: 71, pack } });
+    });
+    await openDraft("timeline-pack.sifasmv");
+    await page.waitForFunction(() => MVStudio.getState().project.source.pack?.name === "Timeline edits");
+    assert.deepEqual(packageRequests.slice(beforeLegacy), [{ path: path.join(library, "modded/timeline-pack.sifasmv") }]);
+    assert.deepEqual(imports.at(-1), { region: "gl", platform: "android", liveId: 7, assetId: 71, pack, download: false });
+    assert(await confirmation.isHidden());
+    assert.deepEqual(errors, []);
+    console.log("PASS: .sifasmv file picker, explicit song installation, exact original playback, and legacy timeline opening");
+
     for (const host of ["macos", "web", "legacy", "preferred", "composited"]) await testAppleRenderer(browser, url, fullProject, host);
     console.log("PASS: Apple bundles, capability-gated native playback, and supported inline viewport composition");
   } finally {
