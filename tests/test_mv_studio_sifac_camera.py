@@ -2,11 +2,14 @@
 
 import importlib.util
 import math
+from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from webtools.core import mv_studio, mv_studio_sifac_camera
+from webtools.core import mv_studio, mv_studio_sifac_camera, sifac_stage_source
 
 
 def synthesize(*, end=8, fps=60, translation=(), rotation=(), fov=()):
@@ -117,6 +120,16 @@ class SifacCameraTrackTests(unittest.TestCase):
         self.assertEqual(first["values"]["keyframes"][0]["position"][0], 2)
         self.assertEqual(second["values"]["keyframes"][0]["position"][0], 8)
         self.assertEqual(second["values"]["keyframes"][-1]["position"][0], 9.5)
+
+    def test_camera_import_records_source_origin_for_dance_import(self):
+        data, parser = sample_source()
+        modules = None, SimpleNamespace(parse_bscam=parser), None, None
+        with TemporaryDirectory() as directory, patch.object(sifac_stage_source, "decoder_modules", return_value=modules):
+            path = Path(directory) / "authored.bscam"
+            path.write_bytes(data)
+            result = mv_studio._asset(path, "camera", camera_timing={"start": 0, "sourceStartFrame": 2})
+        self.assertEqual(result["asset"]["sourceTiming"], {"start": 0, "sourceStartFrame": 2})
+        self.assertEqual(result["cameraTrack"]["events"][0]["values"]["keyframes"][0]["position"][0], 2)
 
     def test_invalid_inputs_fail_before_returning_a_track(self):
         data, parser = sample_source()

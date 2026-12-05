@@ -455,6 +455,7 @@ def _asset(path, kind, *, stage_bindings=(), camera_timing=None):
             meters_per_unit=1.0, source_fov="vertical-degrees", source_start_frame=timing.get("sourceStartFrame", 0),
             playback_duration=timing.get("duration"))
         row["sourceFormat"] = "sifac-bscam"
+        row["sourceTiming"] = {"sourceStartFrame": timing.get("sourceStartFrame", 0), "start": timing.get("start", 0)}
     elif kind in _PREVIEW_KIND:
         url, rig, duration = _preview_file(path, kind, stage_bindings=stage_bindings)
         row["previewUrl"] = url

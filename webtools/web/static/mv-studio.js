@@ -609,7 +609,10 @@
     box.append(change);
     renderPerformerProps(box, actor);
     if (project.source?.kind === "mod" && !project.nativeTimeline && actor.rig?.bones?.length) {
-      const start = numberInput(actor.sifacMotionSource?.firstFrame ?? cameraSourceFrame,
+      const camera = (project.assets || []).slice().reverse()
+        .find(asset => asset.sourceFormat === "sifac-bscam" && asset.sourceTiming?.start === 0);
+      const firstFrame = actor.sifacMotionSource?.firstFrame ?? camera?.sourceTiming.sourceStartFrame ?? cameraSourceFrame;
+      const start = numberInput(firstFrame,
         { id: "mv-sifac-motion-source-frame", min: 0, step: 1 }, () => {});
       const motion = button(t("Import SIFAC dance"), () => importSifacDance(actor, start.valueAsNumber),
         { id: "mv-import-sifac-dance" });
