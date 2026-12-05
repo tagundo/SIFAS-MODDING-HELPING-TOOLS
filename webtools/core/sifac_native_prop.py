@@ -15,6 +15,7 @@ _DIRECT = {0, 5, 8, 10}
 _GROUPED = {1, 2, 3, 4, 9, 12, 0x101}
 _U32 = Struct("<I")
 _U64 = Struct("<Q")
+_F32 = Struct("<f")
 _BMD_TABLES = Struct("<4s4xHh12xI12x4h3I")
 _BMD_MATERIAL = Struct("<4xI28xHB57x")
 _BMD_SHADER = Struct("<4xI40x")
@@ -46,8 +47,31 @@ def _table(starts, ends, offset, count, stride):
         raise ValueError("A SIFAC accessory dynamics table crosses its source block.")
 
 
-def dynamics_metadata(raw):
-    """Return source chain topology, without trying to simulate spring dynamics."""
+def _spring_profile(raw, levels):
+    # The source merges specific fields through unit, chain and point records.
+    # Negative velocity/rest coefficients and ±90° limit sentinels inherit.
+    def nested(offset, inherit):
+        value = _value(_F32, raw, levels[0] + offset)
+        for address in levels[1:]:
+            override = _value(_F32, raw, address + offset)
+            if not math.isfinite(override):
+                raise ValueError("A source accessory spring override is not finite.")
+            if inherit(override):
+                value = override
+        if not math.isfinite(value):
+            raise ValueError("A source accessory spring coefficient is not finite.")
+        return value
+
+    return {
+        "velocityRetention": nested(0x04, lambda value: value >= 0),
+        "restPull": nested(0x0C, lambda value: value >= 0),
+        "minDegrees": [nested(offset, lambda value: value > -90) for offset in (0x40, 0x44, 0x48)],
+        "maxDegrees": [nested(offset, lambda value: value < 90) for offset in (0x4C, 0x50, 0x54)],
+    }
+
+
+def dynamics_metadata(raw, *, spring_profile=False):
+    """Return source chain topology and optionally verified spring controls."""
     if not isinstance(raw, bytes) or len(raw) > _MAX_DYNAMICS_BYTES:
         raise ValueError("The SIFAC accessory dynamics source exceeds the metadata limit.")
     symbols, starts, ends = sifac_stage_lighting._read_directory(raw)
@@ -71,22 +95,29 @@ def dynamics_metadata(raw):
         unit = _value(_U32, raw, at)
         kind, flags = unit & 0xFFFFFF, unit >> 24
         name = _name(raw, starts, ends, _value(_U64, raw, at + 8))
-        descriptors, chains = [], []
+        descriptors, chains, profiles = [], [], []
         if size >= 0x120 and kind in (_DIRECT | _GROUPED):
             data, count = _value(_U64, raw, at + 16), _count(raw, at + 24)
             if count and kind in _GROUPED:
                 _table(starts, ends, data, count, 0x110)
-                descriptors = [(_value(_U64, raw, data + i * 0x110), _count(raw, data + i * 0x110 + 8))
-                               for i in range(count)]
+                descriptors = [(_value(_U64, raw, descriptor), _count(raw, descriptor + 8), descriptor + 0x0C)
+                               for descriptor in range(data, data + count * 0x110, 0x110)]
             elif count:
-                descriptors = [(data, count)]
-        for points, count in descriptors:
+                descriptors = [(data, count, None)]
+        for points, count, parameters in descriptors:
             point_count += count
             if point_count > _MAX_DYNAMICS_ITEMS:
                 raise ValueError("The SIFAC accessory dynamics exceed the metadata limit.")
             _table(starts, ends, points, count, 0x108)
-            chains.append([_name(raw, starts, ends, _value(_U64, raw, points + i * 0x108)) for i in range(count)])
-        groups.append({"name": name, "type": kind, "flags": flags, "chains": chains})
+            offsets = range(points, points + count * 0x108, 0x108)
+            chains.append([_name(raw, starts, ends, _value(_U64, raw, point)) for point in offsets])
+            if spring_profile and kind in (0, 1):
+                inherited = (at + 0x1C,) if parameters is None else (at + 0x1C, parameters)
+                profiles.append([_spring_profile(raw, (*inherited, point + 8)) for point in offsets])
+        group = {"name": name, "type": kind, "flags": flags, "chains": chains}
+        if spring_profile and kind in (0, 1):
+            group["springProfile"] = profiles
+        groups.append(group)
     return groups
 
 
