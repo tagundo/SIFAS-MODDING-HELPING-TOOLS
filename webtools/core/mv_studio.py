@@ -281,11 +281,12 @@ def _path(value, *, max_size=PACKAGE_BYTES):
 
 def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, stage_bindings=(),
              native_stage_effect=False, attach="", prop_skeleton=(), warnings=None, reused=None, store=None,
-             installed_stage_motion=None):
+             installed_stage_motion=None, prop_skin=False):
     """Return (media URL, rig) of a model preview; ``warnings`` receives its conversion warnings.
 
     ``attach`` is the performer's m_suit_attach key and ``prop_skeleton`` the
-    member's merged prop skeleton (mv_studio_props.skeleton). A stage preview
+    member's merged prop skeleton (mv_studio_props.skeleton). ``prop_skin``
+    preserves an installed hand prop's original skin weights and bind matrices. A stage preview
     is reused from the in-memory cache only when it converted without
     warnings, and from ``store`` (mv_studio_import_cache) only when its
     warnings are structural; the receipt then repeats them. ``reused`` (a
@@ -305,6 +306,8 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
             (json.dumps(list(prop_skeleton), sort_keys=True),) if prop_skeleton else ())
         if installed_stage_motion is not None:
             key += (installed_stage_motion["hash"],)
+        if prop_skin:
+            key += ("member-prop-skin",)
         if store is not None and not performer:
             try:
                 receipt = store.key("preview", str(key[0]), [list(item) for item in key[1]],
@@ -337,9 +340,9 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
                 reused.append(True)
             return _MEDIA_URL + saved["name"], saved["rig"]
     watch = transient_failures.Watch()
-    prepared = model_viewer.prepare(list(map(str, models)), rigged=performer,
+    prepared = model_viewer.prepare(list(map(str, models)), rigged=performer or prop_skin,
         face_context={"enabled": performer and not companions, "allow_download": False,
-                      "_mv_stage": not performer, "_mv_authored_motion": performer and bool(motions),
+                      "_mv_stage": not performer, "_mv_authored_motion": prop_skin or (performer and bool(motions)),
                       "_mv_stage_motion_bindings": stage_bindings, "_mv_performer": performer,
                       "_mv_native_stage_effect": native_stage_effect,
                       **({"_mv_installed_stage_motion": installed_stage_motion} if installed_stage_motion is not None else {}),
@@ -351,8 +354,8 @@ def _preview(path, *, performer=False, motions=(), companions=(), reuse=False, s
         raise ValueError("The 3D preview expired. Reopen the asset.")
     if warnings is not None:
         warnings.extend(item for item in prepared.get("warnings") or () if isinstance(item, dict))
-    url, rig = _media(payload, "glb"), prepared.get("rig", {}) if performer else {}
-    if rig.get("bones"):
+    url, rig = _media(payload, "glb"), prepared.get("rig", {}) if performer or prop_skin else {}
+    if performer and rig.get("bones"):
         from . import viewer_physics
 
         try:
@@ -1046,7 +1049,12 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                             slots = {entry["position"] for entry in performers if entry.get("model")}
                             attached = mv_studio_props.registered_hand_attachment(prop_file, slots, deadline)
                         reused = []
-                        prop_row["previewUrl"], _ = _preview(prop_file, reuse=True, reused=reused, store=receipts)
+                        skinned = bool(attached and attached.get("skinPaths"))
+                        preview_url, prop_rig = _preview(prop_file, reuse=True, reused=reused, store=receipts, prop_skin=skinned)
+                        if skinned:
+                            attached["skinBindings"] = mv_studio_props.registered_skin_bindings(attached, prop_rig)
+                            del attached["skinPaths"]
+                        prop_row["previewUrl"] = preview_url
                         if attached is not None:
                             prop_row.update(attachment=attached, label="Performer prop")
                         prop_state = "cached" if reused else "done"

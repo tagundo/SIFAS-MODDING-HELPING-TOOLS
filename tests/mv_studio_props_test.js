@@ -122,4 +122,48 @@ rigid.bind({ ...performer, rig: { bones: [{ path: "Other/" + gripPath, gltfNode:
 rigid.evaluate(1);
 assert.equal(marker.parent, null, "rigid attachments never select a suffix-only path after outfit replacement");
 assert.equal(marker.visible, false);
-console.log("MV props: native fan activation and deformation, plus authored rigid hand tracking across seeks and detach.");
+
+const skinRoot = new T.Group(), originalRibbon = new T.Bone(), animatedRibbon = new T.Bone();
+const ribbonPath = gripPath + "/Prop/Grip/Ribbon";
+originalRibbon.userData.elichika_node = 10;
+originalRibbon.position.x = 1;
+animatedRibbon.userData.elichika_node = 11;
+animatedRibbon.position.x = 1;
+animatedRibbon.name = "AnimatedRibbon";
+skinRoot.add(originalRibbon);
+grip.add(animatedRibbon);
+performer.rig.bones.push({ path: ribbonPath, node: 11 });
+const ribbon = new T.BufferGeometry();
+ribbon.setAttribute("position", new T.Float32BufferAttribute([2, 0, 0], 3));
+ribbon.setAttribute("skinIndex", new T.Uint16BufferAttribute([0, 0, 0, 0], 4));
+ribbon.setAttribute("skinWeight", new T.Float32BufferAttribute([1, 0, 0, 0], 4));
+const mesh = new T.SkinnedMesh(ribbon);
+const inverseBind = new T.Matrix4().makeTranslation(-1, 0, 0);
+mesh.bind(new T.Skeleton([originalRibbon], [inverseBind]), new T.Matrix4());
+skinRoot.add(mesh);
+assert.equal(MVStudioProps.create(skinRoot, { kind: "rigid", bone: gripPath, performer: "rehearsal", skinBindings: {} }), null);
+const skinned = MVStudioProps.create(skinRoot, { kind: "rigid", bone: gripPath, performer: "rehearsal",
+  skinBindings: { 10: ribbonPath } });
+skinned.bind(performer);
+assert.equal(mesh.skeleton.bones[0], animatedRibbon);
+assert.equal(mesh.skeleton.boneInverses[0], inverseBind);
+assert.equal(mesh.frustumCulled, false);
+const ribbonMixer = new T.AnimationMixer(rehearsal);
+ribbonMixer.clipAction(new T.AnimationClip("Authored ribbon", 2, [
+  new T.QuaternionKeyframeTrack("AnimatedRibbon.quaternion", [0, 2], [0, 0, 0, 1, ...turn.toArray()])
+])).play();
+for (const time of [0, 1.5, .5, 1.75]) {
+  mixer.setTime(time);
+  ribbonMixer.setTime(time);
+  skinned.evaluate(time);
+  rehearsal.updateMatrixWorld(true);
+  const world = mesh.localToWorld(mesh.boneTransform(0, new T.Vector3(2, 0, 0)));
+  const expected = new T.Vector3(1, 0, 0).applyQuaternion(animatedRibbon.quaternion)
+    .add(animatedRibbon.position).applyQuaternion(grip.quaternion).add(grip.position);
+  assert.ok(world.distanceTo(expected) < 1e-6, "authored grip and ribbon motion enter the skin once each");
+}
+skinned.bind({ ...performer, rig: { bones: [{ path: gripPath, gltfNode: 2 }] } });
+skinned.evaluate(1);
+assert.equal(skinRoot.visible, false);
+assert.equal(mesh.skeleton.bones[0], originalRibbon, "changing performers releases the previous skeleton");
+console.log("MV props: native fan, rigid hand attachment, and authored skin binding through forward and backward seeks.");

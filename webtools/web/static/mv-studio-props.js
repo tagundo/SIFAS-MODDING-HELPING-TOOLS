@@ -41,6 +41,22 @@
     return exact && ambiguous ? null : found;
   }
 
+  function linkedSkins(root, skinBindings) {
+    const skins = new Map();
+    let invalid = false;
+    root.traverse((mesh) => {
+      if (!mesh.isSkinnedMesh) return;
+      const skeleton = mesh.skeleton;
+      if (mesh.bindMode !== "attached" || !skeleton?.bones.length) { invalid = true; return; }
+      mesh.frustumCulled = false;
+      if (skins.has(skeleton)) return;
+      const paths = skeleton.bones.map((bone) => skinBindings[bone.userData.elichika_node]);
+      if (paths.some((path) => typeof path !== "string" || !path)) { invalid = true; return; }
+      skins.set(skeleton, { skeleton, paths, original: skeleton.bones });
+    });
+    return invalid || !skins.size ? null : [...skins.values()];
+  }
+
   function deformation(root, limit) {
     const geometries = new Set(), updates = [];
     root.traverse((node) => {
@@ -83,6 +99,8 @@
     if (typeof spec?.bone !== "string" || !spec.bone) return null;
     const rigid = spec.kind === "rigid";
     if (rigid && (typeof spec.performer !== "string" || !spec.performer)) return null;
+    const skins = rigid && spec.skinBindings ? linkedSkins(root, spec.skinBindings) : [];
+    if (!skins) return null;
     let deform = null;
     if (!rigid) {
       if (spec.kind !== "fan" || !Number.isFinite(spec.limit) || !Number.isFinite(spec.defaultAngle) ||
@@ -94,6 +112,7 @@
     root.visible = false;
     function detach(actor = owner) {
       if (!owner || actor !== owner) return;
+      for (const { skeleton, original } of skins) skeleton.bones = original;
       if (root.parent) root.parent.remove(root);
       owner = null;
       root.visible = false;
@@ -104,6 +123,12 @@
         detach();
         const node = actor && findNode(actor, spec.bone, rigid);
         if (!node) return;
+        const joints = skins.map(({ paths }) => paths.map((path) => findNode(actor, path, true)));
+        if (joints.some((bones) => bones.some((bone) => !bone))) return;
+        // The attached skin's inverse mesh matrix cancels the hand parenting
+        // during skinning. Reuse the authored inverse binds against the actor's
+        // actual animated bones, so the hand and prop grip each apply once.
+        skins.forEach(({ skeleton }, index) => { skeleton.bones = joints[index]; });
         owner = actor;
         node.add(root);
       },

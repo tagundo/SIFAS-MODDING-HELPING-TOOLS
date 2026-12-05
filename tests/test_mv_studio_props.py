@@ -134,17 +134,19 @@ class RegisteredHandAttachmentTests(unittest.TestCase):
         import numpy as np
 
         names = ("ske_so2028", "Member1", "Model", "Reference", "LeftHand", "ElichikaHandProp")
-        target, socket, prop_draw, stage_draw = object(), object(), object(), object()
+        target, socket, prop_draw, stage_draw, joint = (object() for _ in range(5))
+        renderer = SimpleNamespace(type=SimpleNamespace(name="MeshRenderer"))
         scene = SimpleNamespace(
             transforms={1: target},
-            tree=lambda transform: {"m_GameObject": target},
-            renderers=[(None, {"m_Enabled": True}, prop_draw), (None, {"m_Enabled": False}, stage_draw)],
+            tree=lambda transform: {"m_GameObject": transform},
+            renderers=[(renderer, {"m_Enabled": True}, prop_draw), (renderer, {"m_Enabled": False}, stage_draw)],
             active=lambda game: True,
             world=lambda transform: np.eye(4),
         )
-        paths = {target: names, prop_draw: (*names, "AccessoryDraw0"), stage_draw: ("Stage",)}
+        paths = {target: names, prop_draw: (*names, "AccessoryDraw0"), stage_draw: ("Stage",),
+                 joint: (*names, "Grip", "Ribbon")}
         with (patch.object(model_viewer, "_environment"), patch.object(model_viewer, "_Scene", return_value=scene),
-              patch.object(model_viewer, "_ref", return_value=target),
+              patch.object(model_viewer, "_ref", side_effect=lambda _, pointer: pointer),
               patch.object(mv_studio_props, "_transform_name", return_value="ElichikaHandProp"),
               patch.object(mv_studio_props, "_find_transform", return_value=socket) as find,
               patch("webtools.core.mv_studio_stage_coloring._path", side_effect=lambda scene, game: paths[game])):
@@ -158,6 +160,19 @@ class RegisteredHandAttachmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exact Web preview hand socket"):
                 identify("verified.bundle", {1}, deadline)
             scene.renderers[1][1]["m_Enabled"] = False
+            renderer.type.name = "SkinnedMeshRenderer"
+            scene.renderers[0][1]["m_Bones"] = [joint]
+            attachment = identify("verified.bundle", {1}, deadline)
+            member_path = "Reference/LeftHand/ElichikaHandProp/Grip/Ribbon"
+            self.assertEqual(attachment["skinPaths"], [member_path])
+            rig = {"available": True, "bones": [{"path": "Member1/Model/" + member_path, "node": 17}]}
+            self.assertEqual(mv_studio_props.registered_skin_bindings(attachment, rig), {"17": member_path})
+            with self.assertRaisesRegex(ValueError, "exact Web preview hand socket"):
+                mv_studio_props.registered_skin_bindings(attachment, {**rig, "bones": []})
+            paths[joint] = ("Stage", "Ribbon")
+            with self.assertRaisesRegex(ValueError, "exact Web preview hand socket"):
+                identify("verified.bundle", {1}, deadline)
+            paths[joint] = (*names, "Grip", "Ribbon")
             scene.world = lambda transform: np.diag([2., 1., 1., 1.])
             with self.assertRaisesRegex(ValueError, "exact Web preview hand socket"):
                 identify("verified.bundle", {1}, deadline)

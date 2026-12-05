@@ -20,6 +20,7 @@ _SKELETON_PREFIX = "ske_"
 _SKELETON_MEMBER = re.compile(r"Member([1-9][0-9]*)\Z")
 _SKELETON_NODES = 256
 _REGISTERED_HAND_PROP = "ElichikaHandProp"
+_HAND_ATTACHMENT_ERROR = "The installed hand prop cannot be mapped to its exact Web preview hand socket."
 
 
 def _children(scene, transform):
@@ -143,11 +144,11 @@ def _find_transform(scene, names):
 
 
 def registered_hand_attachment(path, member_slots, deadline):
-    """Bind the static preview of an installed native hand prop to its actual socket.
+    """Bind an installed native hand prop to its actual socket.
 
-    The generic GLB's world-space bake includes the prop's rest skin and grip.
     The generated prefab uses identity placeholder transforms up to its hand.
-    That makes the resulting vertices local to the target hand in Web Studio.
+    The mesh keeps its authored grip below that socket. Skin bones must belong
+    to the same subtree so the merged member rig can animate them by path.
     """
     import numpy as np
 
@@ -168,12 +169,44 @@ def registered_hand_attachment(path, member_slots, deadline):
         return None
     slot, full = targets[0]
     socket = _find_transform(scene, full[:-1])
-    draws = [_path(scene, game) for _, tree, game in scene.renderers
+    draws = [(renderer, tree, _path(scene, game)) for renderer, tree, game in scene.renderers
              if tree.get("m_Enabled", True) and scene.active(game)]
-    if (socket is None or not draws or any(draw[:len(full)] != full for draw in draws)
+    if (socket is None or not draws or any(draw[:len(full)] != full for _, _, draw in draws)
             or not np.allclose(scene.world(socket), np.eye(4), atol=1e-7, rtol=0)):
-        raise ValueError("The installed hand prop cannot be mapped to its exact Web preview hand socket.")
-    return {"kind": "rigid", "performer": f"member-{slot}", "bone": "/".join(full[3:-1])}
+        raise ValueError(_HAND_ATTACHMENT_ERROR)
+    bones = set()
+    for renderer, tree, _ in draws:
+        if renderer.type.name != "SkinnedMeshRenderer":
+            continue
+        references = tree.get("m_Bones", ())
+        if not references or len(references) > _SKELETON_NODES:
+            raise ValueError(_HAND_ATTACHMENT_ERROR)
+        for pointer in references:
+            transform = viewer._ref(renderer, pointer)
+            game = viewer._ref(transform, scene.tree(transform).get("m_GameObject")) if transform is not None else None
+            path = _path(scene, game) if game is not None else ()
+            if path[:len(full)] != full:
+                raise ValueError(_HAND_ATTACHMENT_ERROR)
+            bones.add("/".join(path[3:]))
+    return {"kind": "rigid", "performer": f"member-{slot}", "bone": "/".join(full[3:-1]),
+            **({"skinPaths": sorted(bones)} if bones else {})}
+
+
+def registered_skin_bindings(attachment, rig):
+    """Resolve exported skin node indices to member Animator paths."""
+    expected = {f"Member{attachment['performer'].removeprefix('member-')}/Model/{path}": path
+                for path in attachment["skinPaths"]}
+    found = {}
+    for bone in rig.get("bones", ()):
+        path = bone.get("path")
+        if path not in expected:
+            continue
+        if path in found:
+            raise ValueError(_HAND_ATTACHMENT_ERROR)
+        found[path] = bone["node"]
+    if not rig.get("available") or found.keys() != expected.keys():
+        raise ValueError(_HAND_ATTACHMENT_ERROR)
+    return {str(node): expected[path] for path, node in found.items()}
 
 
 def _fan(scene, target):
