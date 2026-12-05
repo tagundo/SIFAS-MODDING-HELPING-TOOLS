@@ -34,6 +34,8 @@
   const finite = Number.isFinite;
   const basename = (path) => text(path).split(/[\\/]/).pop();
   let settings, scene, project, selected, pending, gameImport, catalogRequest, catalogIndex = [], songs = [];
+  const gameDeckChoices = new Map();
+  let gameDeckKey = "";
   let nativePlayback, nativeCamera;
   let visible = false, playing = false, time = 0, frame = 0, pixelsPerSecond = 1;
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
@@ -2689,7 +2691,7 @@
             report(t("Installing MV…"));
             const receipt = await request("open", { path, installSongPack: true, reviewToken: value.reviewToken }, signal);
             const { region, platform, liveId, assetId, pickerStageId } = await waitForSongPack(receipt.job_id, signal);
-            importChoice = { region, platform, liveId, assetId, download: false,
+            importChoice = { region, platform, liveId, assetId, download: false, deck: { deckType: 1 },
               ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}) };
           }
         } else if (value.timelinePack) {
@@ -2934,6 +2936,9 @@
     const variants = byId("mv-game-variant");
     replaceOptions(variants, (song?.variants || []).map((variant) => ({ id: variant.id, label: gameVariantLabel(variant),
       available: variant.available })), variants.value);
+    gameDeckKey = song?.preferredDeckType === 1
+      ? [byId("mv-game-region").value, byId("mv-game-platform").value, song.id].join(":") : "";
+    byId("mv-game-deck").value = gameDeckChoices.get(gameDeckKey) ?? (gameDeckKey ? "1" : "2");
     byId("mv-game-download").checked = false;
     byId("mv-game-load").disabled = !song || !variants.value || variants.selectedOptions[0]?.disabled || !!catalogRequest;
   }
@@ -3162,9 +3167,9 @@
     const payload = { region: byId("mv-game-region").value, platform: byId("mv-game-platform").value,
       liveId: choice.id, assetId: version.id ?? version.value, download: byId("mv-game-download").checked };
     if (version.source === "mv" && Number.isInteger(version.pickerStageId)) payload.pickerStageId = version.pickerStageId;
-    // The client's first deck tab is Customize; only another choice is sent.
+    // Send the explicit deck for songs that supply their own initial selection.
     const deckType = Number(byId("mv-game-deck").value) || 2, player = Number(byId("mv-game-player").value) || 0;
-    if (deckType !== 2 || player) payload.deck = { deckType, ...(player ? { userId: player } : {}) };
+    if (choice.preferredDeckType === 1 || deckType !== 2 || player) payload.deck = { deckType, ...(player ? { userId: player } : {}) };
     byId("mv-game-picker").close();
     runGameImport(payload);
   }
@@ -3768,6 +3773,7 @@
     byId("mv-game-region").addEventListener("change", loadCatalog);
     byId("mv-game-platform").addEventListener("change", loadCatalog);
     byId("mv-game-song").addEventListener("change", syncVariants);
+    byId("mv-game-deck").addEventListener("change", (event) => { gameDeckChoices.set(gameDeckKey, event.target.value); });
     byId("mv-game-variant").addEventListener("change", () => { byId("mv-game-download").checked = false; });
     byId("mv-game-player").addEventListener("change", (event) => { event.target.dataset.chosen = "1"; });
     byId("mv-game-search").addEventListener("input", filterCatalog);
