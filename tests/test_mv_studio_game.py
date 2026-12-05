@@ -151,8 +151,9 @@ class MVGameCatalogTests(unittest.TestCase):
                            "VALUES (?, 'Misleading title', ?, ?, ?, ?)", (live, live, group, unit, "k." + deck_name))
                 db.execute("INSERT INTO m_live_mv VALUES (?,7,1,31)", (live,))
                 db.execute("INSERT INTO m_live_difficulty VALUES (?,31,?)", (live, live * 100 + 3))
-                db.executemany("INSERT INTO m_live_member_mapping VALUES (?,?,?,0,NULL)",
-                               [(live, index, member) for index, member in enumerate(members, 1)])
+                db.executemany("INSERT INTO m_live_member_mapping VALUES (?,?,?,0,?)",
+                               [(live, index, member, 400092002 if live == 70000 else None)
+                                for index, member in enumerate(members, 1)])
         with closing(sqlite3.connect(directory / "dictionary_en_k.db")) as db, db:
             db.executemany("INSERT INTO m_dictionary VALUES (?,?)", [
                 ("muse", "μ&apos;s"), ("aqours", "Aqours"), ("niji", "Nijigasaki High School Idol Club"), ("bibi", "BiBi")])
@@ -168,6 +169,8 @@ class MVGameCatalogTests(unittest.TestCase):
             self.assertNotIn("unit", songs[11021])
             self.assertEqual(songs[12035]["group"], {"id": "group:3", "label": "Nijigasaki High School Idol Club"})
             self.assertNotIn("group", songs[70000])
+            self.assertNotIn("preferredDeckType", songs[10005])
+            self.assertEqual(songs[70000]["preferredDeckType"], 1)
 
     def test_stage_model_follows_the_3d_asset_not_the_mv_picker_stage(self):
         # Like 11072 position 3: m_live_mv lists picker stage bg0001 (1000101), but the

@@ -124,13 +124,18 @@ def _song_classifications(db, live_ids, extractor, dictionary):
     for live_id, mapping_id, group_id, unit_id, deck_name in _rows(db, """
             SELECT live_id,live_member_mapping_id,member_group,member_unit,original_deck_name FROM m_live
             """):
-        # MV Studio registrations copy a template's cast and artist tags even when the song audio is replaced.
-        if live_id not in live_ids or live_id in registered:
+        if live_id not in live_ids:
             continue
         if mapping_id not in casts:
-            positions = mv_studio_suits.members_by_position(mv_studio_suits.mapping(db, mapping_id), mv_studio_suits.DECK_ORIGINAL)
-            casts[mapping_id] = {member["member"] for member in positions.values()}
-        members = casts[mapping_id]
+            casts[mapping_id] = mv_studio_suits.members_by_position(
+                mv_studio_suits.mapping(db, mapping_id), mv_studio_suits.DECK_ORIGINAL)
+        cast = casts[mapping_id].values()
+        if live_id in registered:
+            # An explicit costume for every performer is part of the registered choreography.
+            if cast and all(type(row["suit"]) is int and row["suit"] > 0 for row in cast):
+                result[live_id] = {"performance": "unknown", "preferredDeckType": mv_studio_suits.DECK_ORIGINAL}
+            continue
+        members = {row["member"] for row in cast}
         singer = member_names.get(deck_name)
         performance = "unknown"
         # Stock solo songs name their original performer. A conflicting deck name and cast leaves the type unknown.
