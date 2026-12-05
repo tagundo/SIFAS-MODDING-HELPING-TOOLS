@@ -97,22 +97,27 @@ def _billboard(raw):
     roll_flags = _uint(raw, 0x1438)
     _require((_uint(raw, 4) & 0x03000000) == 0x01000000
              and (_uint(raw, 0x464), _uint(raw, 0x478), _uint(raw, 0x588)) == (3, 3, 0)
+             and _uint(raw, 0x15DC) == 0
+             and (_uint(raw, 0x528), _uint(raw, 0x52C), _uint(raw, 0x530)) == (0, 0x8000, 0)
+             and _finite(raw, 0x4EC) == 1 and _finite(raw, 0x4F0) == 0
              and roll_flags in (3, 0x38003) and _uint(raw, 0x1478) == 1 and _uint(raw, 0x14C0) == 0
              and all(_finite(raw, offset) == 0 for offset in (0x1518, 0x1530, 0x1548, 0x1560)),
              "Unsupported SIFAC cracker billboard settings.")
     scale = _finite(raw, 0x155C)
     size = [_float32(_finite(raw, offset) * scale) for offset in (0x1514, 0x152C, 0x1544)]
+    tint = [_finite(raw, offset) for offset in (0x4D4, 0x4D8, 0x4DC, 0x4EC)]
     _require(all(value > 0 for value in size), "Invalid SIFAC cracker billboard dimensions.")
+    _require(all(0 <= value <= 1 for value in tint), "Invalid SIFAC cracker billboard color.")
     return {
         # The authored pivot override bit is clear, so these use the native centered default.
-        "alignment": "camera", "size": size, "pivot": [0.5, 0.5],
+        "alignment": "camera", "size": size, "pivot": [0.5, 0.5], "tint": tint,
         "initialRollDegrees": _range(raw, 0x146C, 0x1470, percent=True),
         "rollSpeedDegreesPerSecond": _range(raw, 0x14B4, 0x14B8),
         "randomizeRollDirection": bool(roll_flags & 0x20000),
         # The source's GCN blend table row 0 uses separate RGB and alpha factors.
         "blend": {"operation": "Add", "rgb": ["SrcAlpha", "OneMinusSrcAlpha"],
                   "alpha": ["OneMinusDstAlpha", "One"]},
-        "depthTest": "LEqual", "depthWrite": False,
+        "depthTest": "LEqual", "depthWrite": False, "cull": "Off",
     }
 
 
@@ -136,6 +141,7 @@ def _instance(raw):
              and _finite(raw, 0xB0) == 1 and _finite(raw, 0xC8) == _finite(raw, 0xE0) == 0
              and 0 < count <= 256 and count == int(count) and _finite(raw, 0xFC) == _finite(raw, 0x100) == 0
              and _uint(raw, 0x104) == 2 and _uint(raw, 0x17C) == 0
+             and [_finite(raw, offset) for offset in (0x16C, 0x170, 0x174)] == [0., 0., 1.]
              and _uint(raw, 0x454) == 2 and _uint(raw, 0x460) == 0
              and _uint(raw, 0x1298) == 1 and modifiers in (3, 7)
              and _uint(raw, 0x159C) == 1 and _uint(raw, 0x15B4) in (0, 1),
@@ -156,6 +162,7 @@ def _instance(raw):
         "radialSpeed": _range(raw, 0x15A8, 0x15AC, percent=bool(_uint(raw, 0x15B4) & 1)),
         "velocityScale": [_finite(raw, offset) for offset in (0x15C0, 0x15C4, 0x15C8)],
         "speedDecayPerTick": _float32(decay),
+        "speedLimits": [_finite(raw, offset) for offset in (0x15CC, 0x15D0)],
         "gravity": {"direction": [_finite(raw, offset) for offset in (0x1280, 0x1284, 0x1288)],
                     "force": _range(raw, 0x128C, 0x1290, percent=True)},
         "wind": wind, "textureIndex": resource, "atlas": atlas, "billboard": _billboard(raw),
