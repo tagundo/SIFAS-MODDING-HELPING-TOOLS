@@ -1,13 +1,14 @@
 """Synthetic depth and shape checks for the registered shaft renderer input."""
 
 from math import radians
+from struct import pack, unpack
 import unittest
 
 from webtools.core import sifac_stage_volume_beam as beam
 
 
 _CUE = {"rendererMode": 1, "alternateTargetSelector": 0, "fallbackDistance": 6.,
-        "angleDegrees": 60., "projectionValue": 2.}
+        "angleDegrees": 60., "projectionValue": 2., "additionalWord": 0}
 
 
 class StageVolumeBeamTests(unittest.TestCase):
@@ -39,3 +40,14 @@ class StageVolumeBeamTests(unittest.TestCase):
         self.assertIsNone(beam.registered_shaft({**_CUE, "angleDegrees": 180}))
         with self.assertRaisesRegex(ValueError, "spotlight dimensions"):
             beam.registered_shaft({**_CUE, "projectionValue": float("nan")})
+
+    def test_only_positive_authored_core_size_enables_the_white_core_pass(self):
+        inputs = {"origin": (1., 1., -4.), "view_position": (1., 2., -4.),
+                  "vertex_color": (1., .5, 1., .8), "light_rgb": (.5, 1., .5),
+                  "light_intensity": 2., "alpha_multiplier": .5}
+        self.assertIsNone(beam.sample_core(beam.registered_shaft(_CUE)["core"], **inputs))
+        size_word, = unpack("<I", pack("<f", 2.))
+        core = beam.registered_shaft({**_CUE, "additionalWord": size_word})["core"]
+        self.assertEqual(core["textureRgba"], [1., 1., 1., 1.])
+        self.assertEqual(beam.sample_core(core, **inputs), [.25, .25, .25, .4])
+        self.assertEqual(beam.sample_core(core, **{**inputs, "view_position": (1., 4., -4.)}), [0., 0., 0., .4])
