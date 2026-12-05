@@ -2498,14 +2498,16 @@
     }
     if (!project) { renderPreviewStatus(); updatePlayButton(); return; }
     if (project.webPreviewPending === true) {
-      const { region, platform, liveId, assetId, pickerStageId, deck, suits, originalBeforeMod } = project.source;
+      const { region, platform, liveId, assetId, pickerStageId, deck, suits, registered, originalBeforeMod } = project.source;
       const costumes = Object.fromEntries((suits || []).filter((suit) => suit.suitSource === "pinned")
         .map((suit) => [suit.position, { suit: suit.costumeId, viewStatus: suit.viewStatus }]));
+      // Registered songs can reference stock suits and other media outside the installed package.
+      const download = registered === true || (samePayload(lastGamePayload) && lastGamePayload.download === true);
       runGameImport({ region, platform, liveId, assetId, costumes,
         ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}),
         ...(originalBeforeMod ? { originalBeforeMod: true } : {}),
         ...(deck ? { deck: { deckType: deck.deckType, ...(deck.userId ? { userId: deck.userId } : {}) } } : {}),
-        download: samePayload(lastGamePayload) && lastGamePayload.download === true, previewOf: project.token }, false, project);
+        download, previewOf: project.token }, false, project);
       return;
     }
     try { await showWebPreview(project); } catch (error) { showError(error); }

@@ -292,6 +292,7 @@ async function run() {
       }
       const source = { ...fullProject.source, deck: { deckType: request.deck?.deckType ?? 2, userId: null, saved: false },
         liveId: request.liveId, assetId: request.assetId,
+        ...(request.liveId === packagedSong.liveId ? { registered: true } : {}),
         ...(Number.isInteger(request.pickerStageId) ? { pickerStageId: request.pickerStageId } : {}),
         ...(request.pack ? { pack: { name: "Timeline edits" } } : {}),
         ...(request.originalBeforeMod ? { originalBeforeMod: true }
@@ -709,6 +710,7 @@ async function run() {
     assert.equal(imports[1].previewOf, fullProject.token);
     assert.equal(imports[1].pickerStageId, 5);
     assert.equal(imports[1].timelineOnly, undefined);
+    assert.equal(imports[1].download, false, "Ordinary Web hydration preserves the original download choice");
     const restored = await page.evaluate(() => MVStudio.getState());
     assert.deepEqual(restored.project.tracks, edited.project.tracks);
     assert.deepEqual(restored.project.editor, edited.project.editor);
@@ -851,7 +853,7 @@ async function run() {
     await page.locator("#mv-native-toggle").click();
     await page.waitForFunction(() => MVStudio.getState().renderer === "web" && !!MVStudio.getState().project.stage?.glb);
     assert.deepEqual(imports.at(-1), { region, platform, liveId, assetId, pickerStageId,
-      deck: { deckType: 1 }, costumes: {}, download: false, previewOf: fullProject.token });
+      deck: { deckType: 1 }, costumes: {}, download: true, previewOf: fullProject.token });
 
     const pickerSong = page.locator("#mv-game-song"), pickerDeck = page.locator("#mv-game-deck");
     await page.locator("#mv-import-game").click();
