@@ -1,9 +1,11 @@
 """Authored source records for stage emission and scoped score cue operations."""
 
 from struct import pack, pack_into, unpack
+from types import SimpleNamespace
 import unittest
 
 from webtools.core import sifac_stage_emission as emission
+from webtools.core.sifac_stage_source import _stage_textures
 
 
 def _bml():
@@ -34,6 +36,32 @@ def _mad():
     pack_into("<I", data, prop + 32, names + 33)
     pack_into("<4f", data, prop + 32 + 16, 42., 42., 42., 42.)
     return bytes(data + b"lamp\0vertex\0pixel\0gEmissionColor\0gEnvironmentColor\0")
+
+
+def _specular_sources():
+    bml = bytearray(_bml())
+    pack_into("<I", bml, 32, 40)
+    pack_into("<Q", bml, 40, 92)
+    bml[68:68] = pack("<4B4xf", 128, 64, 255, 17, 42.5)
+
+    mad = bytearray(_mad())
+    names = mad[316:]
+    extra_names = b"vSpecularParamFs\0fixture_surface.tga\0tSpecularMap\0"
+    del mad[316:]
+    mad += bytes(32 + 48) + names + extra_names
+    pack_into("<HHH", mad, 40, 1, 2, 3)
+    pack_into("<I", mad, 48, 348)
+    pack_into("<I", mad, 64, 396)
+    pack_into("<I", mad, 160, 396 + 5)
+    pack_into("<I", mad, 208, 396 + 12)
+    pack_into("<h", mad, 156 + 48 + 18, 0)
+    pack_into("<BB", mad, 156 + 48 + 21, 3, 1)
+    pack_into("<I", mad, 252, 396 + 18)
+    pack_into("<I", mad, 284, 396 + 33)
+    pack_into("<I", mad, 316, 396 + len(names))
+    pack_into("<4f", mad, 332, 2.5, .25, 8., 19.5)
+    pack_into("<4I", mad, 348, 123, 396 + len(names) + 17, 456, 396 + len(names) + 37)
+    return bytes(bml), bytes(mad)
 
 
 def _palette():
@@ -70,6 +98,28 @@ class StageEmissionTests(unittest.TestCase):
         self.assertEqual(emission.parse_image_color_palette(binary), colors)
         with self.assertRaisesRegex(ValueError, "image color palette"):
             emission.parse_image_color_palette(binary[:-5])
+
+    def test_shader_specular_params_and_texture_resolve_by_material_and_shader(self):
+        material = emission.read_model_materials(*_specular_sources())["lamp"]
+        self.assertEqual(material["bmlSpecular"], {
+            "rgb": list(unpack("<3f", pack("<3f", 128 / 255, 64 / 255, 1.))),
+            "exponent": 42.5,
+        })
+        self.assertEqual(material["madSpecularByShader"], [
+            {"shader": "pixel", "rgb": [2.5, .25, 8.], "exponent": 19.5},
+        ])
+        self.assertEqual(material["specularMapByShader"], [{"shader": "pixel", "texture": "fixture_surface.tga"}])
+
+    def test_native_specular_texture_alias_uses_shared_bounded_reader(self):
+        texture = SimpleNamespace(rgba=b"\x80\x40\x20\xff", width=1, height=1, cube=False)
+        model = SimpleNamespace(materials=[], embedded_textures={"fixture_surface": texture})
+        png = SimpleNamespace(encode_png=lambda *values: values)
+        images, _, notes = _stage_textures({}, model, None, png)
+        self.assertEqual(images, {})
+        images, _, notes = _stage_textures({}, model, None, png,
+                                          specular_slots=("Fixture_Surface.TGA", "missing"))
+        self.assertEqual(images["Fixture_Surface.TGA"], (texture.rgba, 1, 1))
+        self.assertEqual(notes, ["Missing or unsupported specular texture bindings: missing"])
 
     def test_score_events_keep_code_10_and_scope_packed_palette_to_bound_materials(self):
         direct = {"code": 10, "frames": [0., 30., 36.], "values": [[.125, 0., 4.], [3., -.5, 2.], [0., 1., 0.]],

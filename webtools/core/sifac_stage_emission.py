@@ -11,6 +11,8 @@ _FLOAT = Struct("<f")
 _RGBA = Struct("<4f")
 _IMAGE_COLOR_PALETTE = "s_imageColorEmission"
 _SHADER_COLORS = {"gEmissionColor": "gEmissionByShader", "gEnvironmentColor": "gEnvironmentByShader"}
+_SPECULAR_PARAM = "vSpecularParamFs"
+_SPECULAR_MAP = "tSpecularMap"
 _MAX_MATERIALS = 4096
 _MAX_NAME_BYTES = 256
 _MAX_MODEL_BYTES = 128 * 1024 * 1024
@@ -53,6 +55,14 @@ def _read_bml_materials(data):
                                "vEmissionRgba": [_float32(channel / 255) for channel in emission],
                                "vModifierRgba8": modifier,
                                "vModifierRgba": [_float32(channel / 255) for channel in modifier]}
+            if size >= 0x28:
+                # The BML-backed vSpecularParam is separate from the MAD
+                # pixel uniform vSpecularParamFs. The fourth byte is skipped.
+                rgb = [_float32(channel / 255) for channel in data[start + 0x1c:start + 0x1f]]
+                exponent, = _FLOAT.unpack_from(data, start + 0x24)
+                if not isfinite(exponent):
+                    raise ValueError("Invalid SIFAC BML material specular exponent.")
+                materials[name]["bmlSpecular"] = {"rgb": rgb, "exponent": exponent}
             if size >= 0x38:
                 uv = unpack_from("<4f", data, start + 0x28)
                 if not all(map(isfinite, uv)):
@@ -62,15 +72,15 @@ def _read_bml_materials(data):
     return materials
 
 
-def _read_mad_colors(data):
+def _read_mad_materials(data):
     if not 60 <= len(data) <= _MAX_MAD_BYTES or data[:8] != b"mad\x00200\0":
         raise ValueError("Invalid SIFAC stage MAD material source.")
     material_count, = unpack_from("<H", data, 10)
     material_offset, = unpack_from("<I", data, 24)
-    shader_count, property_count = unpack_from("<HH", data, 42)
-    shader_offset, property_offset = unpack_from("<II", data, 52)
+    texture_count, shader_count, property_count = unpack_from("<HHH", data, 40)
+    texture_offset, shader_offset, property_offset = unpack_from("<III", data, 48)
     for count, offset, width in ((material_count, material_offset, 0x60), (shader_count, shader_offset, 0x30),
-                                 (property_count, property_offset, 0x20)):
+                                 (property_count, property_offset, 0x20), (texture_count, texture_offset, 0x30)):
         if count and (offset < 60 or offset + count * width > len(data)):
             raise ValueError("Invalid SIFAC stage MAD table bounds.")
     if material_count > _MAX_MATERIALS:
@@ -80,21 +90,37 @@ def _read_mad_colors(data):
     for index in range(shader_count):
         row = shader_offset + index * 0x30
         shader_name = _name(data, unpack_from("<I", data, row + 4)[0])
-        first, = unpack_from("<h", data, row + 16)
-        count = data[row + 21]
+        first, first_texture = unpack_from("<hh", data, row + 16)
+        count, textures = unpack_from("<BB", data, row + 21)
         if count and (first < 0 or first + count > property_count):
             raise ValueError("Invalid SIFAC stage MAD shader property range.")
-        colors = {}
+        if textures and (first_texture < 0 or first_texture + textures > texture_count):
+            raise ValueError("Invalid SIFAC stage MAD shader texture range.")
+        slots = {}
         for prop in range(first, first + count):
             record = property_offset + prop * 0x20
             name = _name(data, unpack_from("<I", data, record)[0])
-            if name not in _SHADER_COLORS:
+            if name != _SPECULAR_PARAM and name not in _SHADER_COLORS:
                 continue
             rgba = _RGBA.unpack_from(data, record + 16)
-            if name in colors or not all(map(isfinite, rgba)):
-                raise ValueError("Invalid SIFAC stage MAD shader color uniform.")
-            colors[name] = {"shader": shader_name, "rgba": list(rgba)}
-        shaders.append(colors)
+            if not all(map(isfinite, rgba)):
+                raise ValueError("Invalid SIFAC stage MAD shader material uniform.")
+            if name == _SPECULAR_PARAM:
+                key, value = "madSpecularByShader", {"rgb": list(rgba[:3]), "exponent": rgba[3]}
+            else:
+                key, value = _SHADER_COLORS[name], {"rgba": list(rgba)}
+            if key in slots:
+                raise ValueError("Duplicate SIFAC stage MAD shader color uniform.")
+            slots[key] = {"shader": shader_name, **value}
+        for texture in range(first_texture, first_texture + textures):
+            record = texture_offset + texture * 0x30
+            filename_hash, filename, _, slot_name = unpack_from("<4I", data, record)
+            if not filename_hash or _name(data, slot_name) != _SPECULAR_MAP:
+                continue
+            if "specularMapByShader" in slots:
+                raise ValueError("Duplicate SIFAC stage MAD shader specular map.")
+            slots["specularMapByShader"] = {"shader": shader_name, "texture": _name(data, filename)}
+        shaders.append(slots)
 
     materials = {}
     for index in range(material_count):
@@ -103,19 +129,19 @@ def _read_mad_colors(data):
         first, count = unpack_from("<HB", data, row + 0x24)
         if (count and first + count > shader_count) or name in materials:
             raise ValueError("Invalid SIFAC stage MAD material shader range.")
-        colors = {}
+        slots = {}
         for shader in shaders[first:first + count]:
-            for uniform, entry in shader.items():
-                colors.setdefault(_SHADER_COLORS[uniform], []).append(entry)
-        materials[name] = colors
+            for key, entry in shader.items():
+                slots.setdefault(key, []).append(entry)
+        materials[name] = slots
     return materials
 
 
 def read_model_materials(bml_bytes: bytes, mad_bytes: bytes | None = None) -> dict:
-    """Map exact BML material names to authored vertex and shader color inputs."""
+    """Map exact BML material names to authored material inputs and shader slots."""
     materials = _read_bml_materials(bml_bytes)
     if mad_bytes is not None:
-        for name, uniforms in _read_mad_colors(mad_bytes).items():
+        for name, uniforms in _read_mad_materials(mad_bytes).items():
             if name in materials:
                 materials[name].update(uniforms)
     return materials

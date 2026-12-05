@@ -166,15 +166,20 @@ def _texture_files(packs, native):
     return files
 
 
-def _stage_textures(files, model, btx, png):
+def _stage_textures(files, model, btx, png, *, specular_slots=()):
     slots = {name for material in model.materials for name in (material.diffuse_tex, material.normal_tex) if name}
+    specular_slots = set(specular_slots)
     images, notes, decoded = {}, [], {}
+    embedded = {_texture_name(name): image for name, image in model.embedded_textures.items()}
     total_pixels = 0
-    for name in sorted(slots):
+    for name in sorted(slots | specular_slots):
         key = _texture_name(name)
         if key not in decoded:
-            tex = model.embedded_textures.get(name)
+            tex = model.embedded_textures.get(name) or embedded.get(key)
             if tex is not None and not tex.cube:
+                total_pixels += tex.width * tex.height
+                if not 0 < tex.width * tex.height <= _MAX_TEXTURE_PIXELS or total_pixels > 4 * _MAX_TEXTURE_PIXELS:
+                    raise ValueError("The SIFAC stage textures exceed the preview limit.")
                 decoded[key] = png.encode_png(tex.rgba, tex.width, tex.height)
             elif key in files:
                 raw = files[key]
@@ -190,6 +195,9 @@ def _stage_textures(files, model, btx, png):
     unresolved = slots - images.keys()
     if unresolved:
         notes.append("Missing or unsupported base/normal texture bindings: " + ", ".join(sorted(unresolved)[:20]))
+    missing_specular = specular_slots - images.keys()
+    if missing_specular:
+        notes.append("Missing or unsupported specular texture bindings: " + ", ".join(sorted(missing_specular)[:20]))
     if any(m.specular_tex or m.env_tex or m.light_tex for m in model.materials):
         notes.append("Original SIFAC material shaders, reflections and light-map bindings are not applied.")
     return images, len(files), notes
@@ -262,8 +270,12 @@ def _stage_model(packs, native, bmarc, *, material_colors=None):
     model, colors = models[0]
     if material_colors is not None:
         for material in model.materials:
-            if material.env_tex and material.name in colors:
+            if material.name not in colors:
+                continue
+            if material.env_tex:
                 colors[material.name]["environmentTexture"] = material.env_tex
+            if material.specular_tex:
+                colors[material.name]["specularTexture"] = _texture_name(material.specular_tex)
         material_colors.update(colors)
     return model
 
@@ -298,7 +310,11 @@ def load_native(path, *, expected_sha256=None):
         material_colors = {}
         model = _stage_model(packs, native, bmarc, material_colors=material_colors)
         files = _texture_files(packs, native)
-        images, _, notes = _stage_textures(files, model, btx, png)
+        specular_slots = {material.specular_tex for material in model.materials if material.specular_tex}
+        specular_slots.update(binding["texture"] for material in material_colors.values()
+                              for binding in material.get("specularMapByShader", []))
+        images, _, notes = _stage_textures(files, model, btx, png, specular_slots=specular_slots)
+        specular = {_texture_name(name): images[name] for name in sorted(specular_slots) if name in images}
         cubes = {}
         for name in sorted({_texture_name(material.env_tex) for material in model.materials if material.env_tex}):
             if name in files:
@@ -315,7 +331,7 @@ def load_native(path, *, expected_sha256=None):
         raise ValueError(str(error)) from error
     return {**stage, "sha256": digest, "motionTakes": motions, "materialTakes": material_takes,
             "sourceCues": cues, "sourceLighting": lighting, "sourceMaterialEmission": material_colors,
-            "cubeTextures": cubes, "notes": notes}
+            "cubeTextures": cubes, "specularTextures": specular, "notes": notes}
 
 
 def load_preview(path, *, expected_sha256=None):
