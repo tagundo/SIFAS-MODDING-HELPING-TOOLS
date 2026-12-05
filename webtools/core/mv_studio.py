@@ -39,7 +39,7 @@ _UNITY_SUFFIXES = {".unity", ".unity3d", ".assets", ".bundle", ".bytes"}
 _PREVIEW_KIND = {"stage", "effect", "props", "background", "performer", "outfit"}
 # LiveCoreMemberManager.MemberMax and LiveConstants.MaxMember: an MV has up to 12 performers.
 _MEMBER_MAX = 12
-_ROLES = _PREVIEW_KIND | {"audio", "timeline", "camera", "lighting", "display", "dance", "mouth", "eyes", "gaze", "cheek", "shader", "crowd", "split", "other"}
+_ROLES = _PREVIEW_KIND | {"audio", "timeline", "stageTimeline", "camera", "lighting", "display", "dance", "mouth", "eyes", "gaze", "cheek", "shader", "crowd", "split", "other"}
 _IMPORT = threading.BoundedSemaphore(1)
 _IMPORT_WAIT_SECONDS = 5
 _ACTOR_PREVIEWS = OrderedDict()
@@ -419,7 +419,28 @@ def _song_audio(path, offset=0):
     return info
 
 
-def _asset(path, kind, *, stage_bindings=(), camera_timing=None):
+def _stage_program(raw, row, options):
+    from . import sifac_stage_program, sifac_stage_source
+
+    if not isinstance(options, dict) or options.keys() != {"scorePath", "stagePath", "stageSha256", "takeNames", "duration"}:
+        raise ValueError("Choose the original SIFAC stage and song score.")
+    digest, takes, duration = (options[key] for key in ("stageSha256", "takeNames", "duration"))
+    if (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+            or not isinstance(takes, list) or len(takes) > 256
+            or any(not isinstance(name, str) or not 0 < len(name) <= 160 for name in takes)
+            or type(duration) not in (int, float) or not math.isfinite(duration)):
+        raise ValueError("Choose valid SIFAC stage timing and source takes.")
+    lead, tempos = sifac_stage_program.score_clock(_path(options["scorePath"]))
+    cues = sifac_stage_source.read_cues(_path(options["stagePath"]), expected_sha256=digest)
+    tracks = sifac_stage_program.compile_cues(raw, cues, audio_lead=lead, tempos=tempos, duration=duration,
+                                               source_id="sifac-program:" + row["id"], take_names=takes)
+    events = [event for track in tracks for event in track["events"] if event["duration"] > 0]
+    row["stageProgram"] = {"audioLeadMillis": lead, "cueActivations": len(events),
+                           "animationActivations": sum("animationTake" in event["values"] for event in events)}
+    return tracks
+
+
+def _asset(path, kind, *, stage_bindings=(), camera_timing=None, stage_timing=None, stage_program=None):
     if path.stat().st_size > MEDIA_BYTES:
         raise ValueError("The file exceeds the individual MV asset size limit.")
     label = path.name
@@ -435,6 +456,27 @@ def _asset(path, kind, *, stage_bindings=(), camera_timing=None):
         stage["stageSource"]["assetId"] = row["id"]
         result["stage"] = {**stage, "label": label}
         row["previewUrl"] = stage["glb"]
+    elif kind == "stageTimeline" and path.suffix.lower() == ".btlb":
+        from . import sifac_stage_timeline
+
+        timing = {} if stage_timing is None else stage_timing
+        if not isinstance(timing, dict) or timing.keys() - {"firstFrame", "fps"}:
+            raise ValueError("Choose valid timing for the SIFAC stage timeline.")
+        first_frame, fps = (0, 60) if stage_program is not None else (timing.get("firstFrame", 0), timing.get("fps", 60))
+        with path.open("rb") as stream:
+            raw = stream.read(sifac_stage_timeline.MAX_FILE_BYTES + 1)
+        result["stageTracks"] = sifac_stage_timeline.build_tracks(raw, track_id="sifac-stage:" + row["id"],
+                                                                 first_frame=first_frame, fps=fps)
+        if stage_program is not None:
+            cues = _stage_program(raw, row, stage_program)
+            lead = row["stageProgram"]["audioLeadMillis"] / 1000
+            for track in result["stageTracks"]:
+                for event in track["events"]:
+                    if event["values"]["sourceFrame"] > 0:
+                        event["start"] += lead
+            result["stageTracks"].extend(cues)
+        row.update(sourceFormat="sifac-btlb", sourceTiming={"firstFrame": first_frame, "fps": fps},
+                   sha256=hashlib.sha256(raw).hexdigest())
     elif kind == "props" and path.suffix.lower() == ".bmarc":
         from . import sifac_prop_source
 
@@ -473,13 +515,13 @@ def _asset(path, kind, *, stage_bindings=(), camera_timing=None):
     return result
 
 
-def import_asset(path, kind, *, motion_source=None, camera_timing=None):
+def import_asset(path, kind, *, motion_source=None, camera_timing=None, stage_timing=None, stage_program=None):
     if kind == "effects":
         kind = "effect"
     if not isinstance(kind, str) or kind not in _ROLES:
         raise ValueError("Choose the kind of MV asset to replace.")
     if motion_source is None:
-        return _asset(_path(path), kind, camera_timing=camera_timing)
+        return _asset(_path(path), kind, camera_timing=camera_timing, stage_timing=stage_timing, stage_program=stage_program)
     from . import mv_studio_outfit_motion
 
     if kind != "outfit" or not isinstance(motion_source, dict):

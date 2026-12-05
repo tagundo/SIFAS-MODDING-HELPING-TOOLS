@@ -12,9 +12,19 @@ const library = fs.mkdtempSync(path.join(os.tmpdir(), 'mv-studio-library-'));
 const modded = path.join(library, 'modded');
 const evidence = process.env.EVIDENCE_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'mv-studio-browser-'));
 const modelName = 'stage-fixture.glb';
+const stageTimelineName = 'authored-stage.btlb';
 fs.mkdirSync(modded, { recursive: true });
 fs.mkdirSync(evidence, { recursive: true });
 fs.writeFileSync(path.join(modded, modelName), fixture({ stageTakes: true }).glb);
+const btlb = Buffer.alloc(92);
+btlb.write('BTL\0');
+// Header, one track, and two event references. The first command holds four raw payload bytes.
+[1, 2, 2, 0, 0, 6, 42, 2, 0, 1, 0, 1, 20].forEach((value, index) => btlb.writeUInt32LE(value, 4 + index * 4));
+btlb.writeUInt32LE(90, 56); btlb.writeUInt32LE(45, 60);
+btlb.writeUInt16LE(50, 64); btlb.writeUInt16LE(4, 66); btlb.writeUInt32LE(892, 68);
+btlb.writeUInt32LE(0x00070002, 72);
+btlb.writeUInt32LE(240, 76); btlb.writeUInt16LE(317, 84);
+fs.writeFileSync(path.join(modded, stageTimelineName), btlb);
 const wav = Buffer.alloc(44 + 160000);
 wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
 wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
@@ -271,6 +281,10 @@ async function registrationControls(page) {
 
 async function localAndGame(page, url) {
   const firstTake = 'Synthetic test motion', alternateTake = 'Synthetic alternate stage take';
+  const stageSourceCue = { id: 7, name: 'Synthetic rotating cue', clip: firstTake,
+    attachment: 'StageRoot/BreastSize', index: 0 };
+  const missingSourceCue = { id: 7, name: 'Synthetic unmatched cue', kind: 3,
+    clip: firstTake.toLowerCase(), attachment: 'UnresolvedSocket', index: null };
   await page.goto(url + '/#mv');
   await page.waitForFunction(() => MVStudio.getState().visible);
   // Keeps the scene the editor creates (on the first load), so the scrub checks can watch its seeks.
@@ -291,7 +305,7 @@ async function localAndGame(page, url) {
     const response = await route.fetch();
     const project = await response.json();
     project.stage.takeOptions = [{ name: firstTake, duration: 1 }, { name: alternateTake, duration: 2 }];
-    project.stage.sourceCues = [{ name: firstTake }];
+    project.stage.sourceCues = [missingSourceCue, { ...stageSourceCue, kind: 2, unknownIds: [-1, 0, 1] }];
     return route.fulfill({ response, json: project });
   };
   await page.route('**/api/mv-studio/open?*', openWithTakes);
@@ -409,6 +423,17 @@ async function localAndGame(page, url) {
   const stageEvents = () => page.evaluate(() => MVStudio.getState().project.tracks
     .filter(track => track.kind === 'stage').flatMap(track => track.events));
   assert.deepEqual(await stageEvents(), [], 'source cue names do not create a schedule');
+  const sourceCue = page.locator('#mv-stage-source-cue');
+  const sourceCueInfo = page.locator('#mv-stage-source-cue-info');
+  const addSourceCue = page.locator('#mv-add-stage-source-cue');
+  assert.deepEqual(await sourceCue.locator('option').allTextContents(), [missingSourceCue.name, stageSourceCue.name]);
+  assert.equal(await sourceCue.inputValue(), '1', 'the first exact playable match is selected');
+  await sourceCue.selectOption('0');
+  assert(await addSourceCue.isDisabled());
+  assert.match(await sourceCueInfo.textContent(), /UnresolvedSocket.*재생할 수 없습니다/);
+  await sourceCue.selectOption('1');
+  assert(await addSourceCue.isEnabled());
+  assert.match(await sourceCueInfo.textContent(), /Synthetic test motion.*StageRoot\/BreastSize.*원본 인덱스 0/);
   const addStageTake = page.locator('#mv-add-stage-take');
   await addStageTake.click();
   let stageClips = await stageEvents();
@@ -421,12 +446,23 @@ async function localAndGame(page, url) {
   await alternatePose(.5);
   await stageTake.selectOption(firstTake);
   assert.equal(await page.locator('#mv-seek').getAttribute('max'), '2.5');
-  await addStageTake.click();
+  await addSourceCue.click();
   stageClips = await stageEvents();
   assert.deepEqual(stageClips.map(({ start, duration, values }) => ({ start, duration, values })), [
     { start: .5, duration: 2, values: { animationTake: alternateTake } },
     { start: .75, duration: 1, values: { animationTake: firstTake } },
   ]);
+  assert.equal(stageClips[1].label, stageSourceCue.name);
+  assert.deepEqual(stageClips[1].stageSourceCue, stageSourceCue);
+  const selectedCueInfo = page.locator('[data-mv-note="stage-source-cue"]');
+  assert.match(await selectedCueInfo.textContent(), /StageRoot\/BreastSize.*원본 인덱스 0/);
+  const cueStart = page.locator('#mv-event-fields [data-mv-field="start"]');
+  await cueStart.fill('1');
+  await cueStart.press('Tab');
+  assert.equal((await stageEvents())[1].start, 1);
+  assert.deepEqual((await stageEvents())[1].stageSourceCue, stageSourceCue);
+  await page.locator('#mv-undo').click();
+  assert.deepEqual(await stageEvents(), stageClips);
   const blendedPose = () => page.waitForFunction(() => {
     const node = window.mvStageTakeProbe;
     return Math.abs(node.position.x - 1.5) < 1e-5 && Math.abs(node.quaternion.z - .258819) < 1e-5;
@@ -452,6 +488,60 @@ async function localAndGame(page, url) {
   assert.deepEqual(await stageEvents(), stageClips);
   await scrubTo(1.25);
   await blendedPose();
+
+  await assetKind.selectOption('stageTimeline');
+  const sourceFrame = page.locator('#mv-stage-timeline-source-frame');
+  assert.equal(await sourceFrame.inputValue(), '0');
+  await sourceFrame.fill('60');
+  await sourceFrame.press('Tab');
+  await page.locator('#mv-add-asset').click();
+  assert.equal(await extensions.getAttribute('accept'), '.btlb');
+  await chooseFile(page, modded, stageTimelineName);
+  await page.waitForFunction(() => MVStudio.getState().project.tracks.some(track => track.sourceFormat === 'sifac-btlb'));
+  await sourceCue.waitFor();
+  const stageTimeline = () => page.evaluate(() => MVStudio.getState().project.tracks.find(track => track.sourceFormat === 'sifac-btlb'));
+  const stageTimelineAsset = () => page.evaluate(() => MVStudio.getState().project.assets.find(asset => asset.kind === 'stageTimeline'));
+  assert.deepEqual((await stageTimelineAsset()).sourceTiming, { firstFrame: 60, fps: 60 });
+  const rawTrack = await stageTimeline();
+  assert.deepEqual(rawTrack.sourceTrack, { index: 0, kind: 6, id: 42 });
+  assert.deepEqual(rawTrack.events.map(({ start, duration, values }) => ({ start, duration, values })), [
+    { start: .5, duration: .75, values: { sourceFrame: 90, sourceDuration: 45, opcode: 50, flags: 892, payload: '02000700' } },
+    { start: 3, duration: 0, values: { sourceFrame: 240, sourceDuration: 0, opcode: 317, flags: 0, payload: '' } },
+  ]);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '3');
+  await scrubTo(1.25);
+  await blendedPose();
+  await scrubTo(3);
+  await alternatePose(0);
+  const bindCue = page.locator('#mv-bind-stage-source-cue');
+  assert(await bindCue.isDisabled());
+  const selectTimelineCue = index => page.locator(`.mv-clip[data-event="${rawTrack.events[index].id}"]`).click();
+  await selectTimelineCue(0);
+  await bindCue.click();
+  assert.equal((await stageTimeline()).events[0].duration, .75);
+  await page.locator('#mv-revert-clip').click();
+  assert.deepEqual(await stageTimeline(), rawTrack);
+  await selectTimelineCue(1);
+  assert(await bindCue.isEnabled());
+  await bindCue.click();
+  const boundTrack = await stageTimeline(), boundCue = boundTrack.events[1];
+  assert.deepEqual(boundTrack.events[0], rawTrack.events[0]);
+  assert.deepEqual(boundCue.values, { ...rawTrack.events[1].values, animationTake: firstTake });
+  assert.deepEqual(boundCue.stageSourceCue, stageSourceCue);
+  assert.equal(boundCue.start, 3);
+  assert.equal(boundCue.duration, 1);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '4');
+  await page.locator('#mv-undo').click();
+  assert.deepEqual(await stageTimeline(), rawTrack);
+  assert.equal(await page.locator('#mv-seek').getAttribute('max'), '3');
+  await page.locator('#mv-redo').click();
+  await reopenSaved();
+  assert.deepEqual(await stageTimeline(), boundTrack);
+  await scrubTo(3.5);
+  await page.waitForFunction(() => Math.abs(window.mvStageTakeProbe.quaternion.z - .258819) < 1e-5);
+  await selectTimelineCue(1);
+  await page.locator('#mv-revert-clip').click();
+  assert.deepEqual(await stageTimeline(), rawTrack);
 
   assert(await page.locator('#mv-scene canvas').isVisible());
   assert(await page.locator('#mv-camera-mode').isVisible());

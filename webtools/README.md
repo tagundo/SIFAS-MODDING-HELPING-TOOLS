@@ -47,6 +47,8 @@ For a standalone project, import a `.bscam` using the SIFAC camera asset type. T
 
 To use the source choreography with a rigged SIFAS performer, choose **Import SIFAC dance** and select the motion `.bmarc` and the original SIFAC actor's rest model. A rest model can be a `.bmarc` or a character `.pac` with one model in its `model.pac`. Set the same source start frame for the camera and the dance when their source timing matches.
 
+For a PS4 stage, import the untrimmed source soundtrack and choose **SIFAC stage timeline** in MV Assets. With **Use original score timing** selected, open the stage `.btlb` and then the matching channel 1 song score `.scd` or `score.pac`. The editor uses the score's audio lead and tempo to schedule the ordinary stage cue track. Supported material motion and laser geometry play on that clock. Additional commands remain visible in the source timeline with their original data. The source cue selector also lets you place supported motions manually.
+
 ## Run it
 
 From the repo root:

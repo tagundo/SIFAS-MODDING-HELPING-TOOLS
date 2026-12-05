@@ -21,12 +21,15 @@ def _bma():
     _chunk(data, b"ANSK", bytes(16))
     header = _chunk(data, b"ANMT", bytes(16))
     name = _chunk(data, b"DATA", b"Fixture Material\0")
-    frames = _chunk(data, b"DATA", pack("<fIIfII", 0, 0, 0, 8.5, 72, 3))
+    frames = _chunk(data, b"DATA", pack("<fIIfII", 0, 12, 2, 8.5, 0, 0))
+    scalar_frames = _chunk(data, b"DATA", pack("<fIIfII", 0, 0, 0, 8.5, 4, 0))
+    unknown_frames = _chunk(data, b"DATA", pack("<fIIfII", 0, 0, 0, 8.5, 3, 0))
     vectors = _chunk(data, b"DATA", pack("<6f", 0.25, 0.5, 0.75, 1, 0.5, 0.25))
     scalars = _chunk(data, b"DATA", pack("<2f", 0, 1))
     unknown = _chunk(data, b"DATA", bytes.fromhex("abcdef9876aa"))
-    channels = _chunk(data, b"DATA", b"".join(pack("<QQII", frames, values, 2, code)
-                                              for values, code in ((vectors, 10), (scalars, 5), (unknown, 81))))
+    channels = _chunk(data, b"DATA", b"".join(pack("<QQII", keys, values, 2, code) for keys, values, code in
+                                              ((frames, vectors, 10), (scalar_frames, scalars, 5),
+                                               (unknown_frames, unknown, 81))))
     tracks = _chunk(data, b"DATA", pack("<QQIHH", name, channels, 0x10203040, 3, 0))
     pack_into("<QHH", data, header, tracks, 1, 3)
     _chunk(data, b"\0" * 4, b"")
@@ -42,11 +45,11 @@ class SifacStageMaterialTests(unittest.TestCase):
         track, = output["tracks"]
         self.assertEqual((track["material"], track["materialHash"]), ("Fixture Material", 0x10203040))
         self.assertEqual(track["channels"], [
-            {"code": 10, "frames": [0, 8.5], "values": [[0.25, 0.5, 0.75], [1, 0.5, 0.25]],
-             "frameExtras": [[0, 0], [72, 3]]},
-            {"code": 5, "frames": [0, 8.5], "values": [[0], [1]], "frameExtras": [[0, 0], [72, 3]]},
+            {"code": 10, "frames": [0, 8.5], "values": [[1, 0.5, 0.25], [0.25, 0.5, 0.75]],
+             "frameExtras": [[12, 2], [0, 0]]},
+            {"code": 5, "frames": [0, 8.5], "values": [[0], [1]], "frameExtras": [[0, 0], [4, 0]]},
             {"code": 81, "frames": [0, 8.5], "rawValues": ["abcdef", "9876aa"],
-             "frameExtras": [[0, 0], [72, 3]]},
+             "frameExtras": [[0, 0], [3, 0]]},
         ])
         self.assertEqual(json.loads(json.dumps(output, allow_nan=False)), output)
 

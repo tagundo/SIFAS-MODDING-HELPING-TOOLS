@@ -13,7 +13,7 @@ import zlib
 
 from PIL import Image
 
-from . import model_viewer, sifac_stage_cues, sifac_stage_geometry, sifac_stage_material_curves
+from . import model_viewer, sifac_stage_cues, sifac_stage_geometry, sifac_stage_lighting, sifac_stage_material_curves
 
 
 MAX_SOURCE_BYTES = 96 * 1024 * 1024
@@ -21,10 +21,11 @@ _MAX_DECODED_BYTES = 128 * 1024 * 1024
 _MAX_ENTRIES = 4096
 _MAX_TEXTURE_PIXELS = 16_777_216
 _CONTROL_NOTES = {
-    ".gmk": "SIFAC stage cues (GMK) are not played automatically.",
-    ".lsb": "SIFAC laser configurations (LSB) are not applied.",
+    ".gmk": "The source score enables material and laser cues. SIFAC spotlight and particle bindings are pending.",
+    ".lsb": "The preview reads the original laser geometry and timing. The original laser shader is pending.",
     ".lgt": "SIFAC show lighting and post-processing (LGT) are not applied.",
 }
+_MATERIAL_CHANNELS = {4, 5, 6, 9}
 
 
 @lru_cache(maxsize=1)
@@ -181,7 +182,19 @@ def _stage_textures(packs, model, native, btx, png):
     return images, len(files), notes
 
 
-def load_preview(path, *, expected_sha256=None):
+def _stage_motions(motions, native, bmarc):
+    clips, material_takes = [], []
+    for name, data in motions.items():
+        material = []
+        animations = _parse_bmarc(data, name, bmarc, material, native).animations
+        clips.extend(animations)
+        if len(material) == 1 and len(animations) <= 1:
+            take_name = animations[0].name if animations else Path(name).stem
+            material_takes.append({**material[0], "name": take_name})
+    return clips, material_takes
+
+
+def _read_pac(path, expected_sha256):
     with path.open("rb") as stream:
         raw = stream.read(MAX_SOURCE_BYTES + 1)
     if not 0 < len(raw) <= MAX_SOURCE_BYTES:
@@ -189,6 +202,23 @@ def load_preview(path, *, expected_sha256=None):
     digest = hashlib.sha256(raw).hexdigest()
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("The SIFAC stage PAC has changed since this project was saved.")
+    return raw, digest
+
+
+def read_cues(path, *, expected_sha256):
+    if path.suffix.casefold() != ".pac":
+        raise ValueError("Choose the original SIFAC stage PAC.")
+    raw, _ = _read_pac(path, expected_sha256)
+    native, *_ = decoder_modules()
+    try:
+        controls = _arc(_arc(raw, native)["data.pac"], native)
+        return sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"])
+    except (KeyError, IndexError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC stage PAC is missing its original cue table.") from error
+
+
+def load_preview(path, *, expected_sha256=None):
+    raw, digest = _read_pac(path, expected_sha256)
     native, bmarc, btx, png = decoder_modules()
     try:
         packs = _arc(raw, native)
@@ -203,42 +233,62 @@ def load_preview(path, *, expected_sha256=None):
         images, texture_count, pending = _stage_textures(packs, model, native, btx, png)
         motions = _arc(packs["motion.pac"], native) if "motion.pac" in packs else {}
         motions = {name: data for name, data in motions.items() if name.endswith(".bmarc")}
-        material_curves = []
-        clips = [clip for name, data in motions.items()
-                 for clip in _parse_bmarc(data, name, bmarc, material_curves, native).animations]
+        clips, material_takes = _stage_motions(motions, native, bmarc)
         payload = sifac_stage_geometry.build_preview(model, images, clips, stage_basis=True)
         controls = _arc(packs["data.pac"], native) if "data.pac" in packs else {}
         pending.extend(_CONTROL_NOTES[suffix] for suffix in _CONTROL_NOTES
                        if any(name.endswith(suffix) for name in controls))
         cues = sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"]) if "gimmick_data.gmk" in controls else []
+        lighting = {}
+        for name, key, parser in (("light_data.lgt", "light", sifac_stage_lighting.parse_stage_light_data),
+                                  ("laser_data.lsb", "laser", sifac_stage_lighting.parse_stage_laser_data)):
+            if name in controls:
+                try:
+                    lighting[key] = parser(controls[name])
+                except ValueError as error:
+                    pending.append(str(error))
     except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
         raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
     except btx.bcn.UnsupportedTextureFormat as error:
         raise ValueError(str(error)) from error
     json_length = struct.unpack_from("<I", payload, 12)[0]
     document = json.loads(payload[20:20 + json_length])
-    takes = [{"name": take["name"],
-              "duration": max(document["accessors"][sampler["input"]]["max"][0] for sampler in take["samplers"])}
-             for take in document.get("animations", [])]
-    if len({take["name"] for take in takes}) != len(takes):
+    animations = document.get("animations", [])
+    durations = {take["name"]: max(document["accessors"][sampler["input"]]["max"][0] for sampler in take["samplers"])
+                 for take in animations}
+    if len(durations) != len(animations):
         raise ValueError("The SIFAC stage contains duplicate animation names.")
+    material_names = {material.name for material in model.materials}
+    material_tracks = [track for clip in material_takes for track in clip["tracks"]]
+    material_channels = [channel for track in material_tracks for channel in track["channels"]]
+    playable_channels = 0
+    for take in material_takes:
+        bound = [channel for track in take["tracks"] if track["material"] in material_names for channel in track["channels"]
+                 if channel["code"] in _MATERIAL_CHANNELS and channel["frames"]
+                 and all(not (word & 255) or (word & 255) == 2 for _, word in channel.get("frameExtras", [])[:-1])]
+        if bound:
+            playable_channels += len(bound)
+            durations[take["name"]] = max(durations.get(take["name"], 0), take["endFrame"] / take["fps"])
+    takes = [{"name": name, "duration": duration} for name, duration in durations.items() if duration > 0]
     if len(takes) < len(motions):
         pending.append(f"{len(motions) - len(takes)} SIFAC motion files have no playable preview channels.")
-    material_names = {material.name for material in model.materials}
-    material_tracks = [track for clip in material_curves for track in clip["tracks"]]
-    material_channels = [channel for track in material_tracks for channel in track["channels"]]
-    if material_channels:
-        pending.append("SIFAC material animation curves were read. Original shader channel bindings are pending.")
+    if playable_channels < len(material_channels):
+        pending.append("Some SIFAC material animation channels have no verified preview binding.")
     token = model_viewer.cache_preview(payload)
     return {"glb": f"/api/viewer/model/{token}.glb", "takeOptions": takes,
             "stageSource": {"kind": "sifac-pac", "path": str(path), "sha256": digest},
             "sourceCoverage": {"modelDraws": len(document["meshes"]), "textures": texture_count,
                                "previewTextures": len(document.get("images", [])),
                                "motionFiles": len(motions), "motionClips": len(takes),
-                               "materialClips": len(material_curves), "materialTracks": len(material_tracks),
+                               "materialClips": len(material_takes), "materialTracks": len(material_tracks),
                                "matchedMaterialTracks": sum(track["material"] in material_names for track in material_tracks),
                                "materialChannels": len(material_channels),
+                               "previewMaterialChannels": playable_channels,
                                "materialKeys": sum(len(channel["frames"]) for channel in material_channels),
+                               "lightPresets": len(lighting.get("light", {}).get("records", ())),
+                               "laserPresets": len(lighting.get("laser", {}).get("records", ())),
                                "pending": pending},
             "sourceCues": cues,
+            "sourceLighting": lighting,
+            "sourceMaterialTakes": material_takes,
             **({"animationDuration": takes[0]["duration"]} if takes else {})}

@@ -17,6 +17,7 @@ def _gimmicks():
     pack_into("<QI", data, 64 + 0x18, 304, 2)
     pack_into("<Q", data, 64 + 0x28, 319)
     pack_into("<Qi", data, 64 + 0x38, 332, 6)
+    pack_into("<I", data, 64 + 0x68, 3)
 
     pack_into("<Iiii", data, 176, 7, 4, 3, -1)
     pack_into("<QI", data, 176 + 0x18, 347, 200)
@@ -28,9 +29,9 @@ class StageCueTests(unittest.TestCase):
     def test_reads_names_and_keeps_unknown_values_and_duplicate_ids(self):
         self.assertEqual(parse_gimmick_data(bytes(_gimmicks())), [
             {"id": 7, "name": "fixture_effect", "kind": 2, "clip": "fixture_move",
-             "attachment": "fixture_anchor", "index": 6, "unknownIds": [-1, 0, 13]},
+             "attachment": "fixture_anchor", "index": 6, "loopMode": 3, "unknownIds": [-1, 0, 13]},
             {"id": 7, "name": "unknown_kind", "kind": 200, "clip": None, "attachment": None,
-             "index": None, "unknownIds": [4, 3, -1]},
+             "index": None, "loopMode": 0, "unknownIds": [4, 3, -1]},
         ])
 
     def test_rejects_a_partial_table(self):

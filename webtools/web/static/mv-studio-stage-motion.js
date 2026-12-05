@@ -311,7 +311,8 @@
   }
 
   function gltfCues(T, root) {
-    const mixer = new T.AnimationMixer(root), actions = new Map();
+    let mixer = null;
+    const actions = new Map();
     return {
       update(time, cues, end) {
         const active = new Map();
@@ -321,34 +322,254 @@
             active.set(event, clip);
           }
         }
-        for (const [event, entry] of actions) {
-          if (active.get(event) === entry.source) continue;
-          entry.action.stop();
-          mixer.uncacheClip(entry.clip);
-          actions.delete(event);
-        }
-        for (const [event, clip] of active) {
-          let entry = actions.get(event);
-          if (!entry) {
+        if (active.size !== actions.size || [...active].some(([event, clip]) => actions.get(event)?.source !== clip)) {
+          // r128 can remove a binding still shared by another action when uncaching one clip.
+          mixer?.stopAllAction();
+          mixer = active.size ? new T.AnimationMixer(root) : null;
+          actions.clear();
+          for (const [event, clip] of active) {
             // A take can be used in two overlapping clips with different local times.
             const instance = new T.AnimationClip(clip.name, clip.duration, clip.tracks, clip.blendMode);
             const action = mixer.clipAction(instance).play();
             action.paused = true;
-            entry = { action, clip: instance, source: clip };
-            actions.set(event, entry);
+            actions.set(event, { action, source: clip });
           }
-          const local = (time - event.start) * number(event.values.timeScale, 1) + number(event.values.clipIn, 0);
-          entry.action.time = clamp(local, 0, clip.duration);
         }
-        mixer.update(0);
+        for (const [event, entry] of actions) {
+          const clip = entry.source;
+          const local = (time - event.start) * number(event.values.timeScale, 1) + number(event.values.clipIn, 0);
+          entry.action.time = event.values.repeat === true ? modulo(local, clip.duration) : clamp(local, 0, clip.duration);
+        }
+        mixer?.update(0);
       },
       dispose() {
-        mixer.stopAllAction();
-        mixer.uncacheRoot(root);
+        mixer?.stopAllAction();
+        mixer = null;
         actions.clear();
       },
     };
   }
 
-  global.MVStudioStageMotion = { apply, clipTime, evaluate, gltfCues, gltfTake, nativeActive, sampleTime, validCurve, weightedEvent };
+  function sifacUvOffset(T, material) {
+    if (material.sifacUvOffset) return;
+    material.sifacUvOffset = new T.Vector2();
+    const previous = material.onBeforeCompile;
+    const key = material.customProgramCacheKey();
+    material.customProgramCacheKey = () => `${key}:sifac-stage-uv`;
+    material.onBeforeCompile = function (shader, renderer) {
+      previous.call(this, shader, renderer);
+      shader.uniforms.sifacUvOffset = { value: this.sifacUvOffset };
+      shader.vertexShader = "uniform vec2 sifacUvOffset;\n" + shader.vertexShader.replace("#include <uv_vertex>",
+        "#include <uv_vertex>\n#ifdef USE_UV\n vUv += mod(sifacUvOffset + 64.0, 128.0) - 64.0;\n#endif");
+    };
+    material.needsUpdate = true;
+  }
+
+  function sifacMaterialTrack(T, mesh, channel, fps) {
+    const { code, frames, values, frameExtras } = channel;
+    const modes = frames?.map((_, index) => (frameExtras?.[index]?.[1] || 0) & 255);
+    const color = code === 9;
+    if (![4, 5, 6, 9].includes(code) || !frames?.length || frames.length !== values?.length ||
+        !frames.every((frame, index) => Number.isFinite(frame) && frame >= 0 && (!index || frame > frames[index - 1])) ||
+        !modes.every((mode, index) => mode === 0 || mode === 2 || index === frames.length - 1) ||
+        !values.every(row => Array.isArray(row) && row.length === (color ? 3 : 1) && row.every(Number.isFinite))) return null;
+
+    const material = mesh.material;
+    let property;
+    if (code === 4 || code === 5) {
+      if (!material.map) return null;
+      sifacUvOffset(T, material);
+      property = code === 4 ? "sifacUvOffset[x]" : "sifacUvOffset[y]";
+    } else if (code === 6) {
+      // Three r128 reads a direct material scalar from the mesh when it snapshots a binding.
+      material.sifacAlpha ||= { get byte() { return material.opacity; }, set byte(value) { material.opacity = value; } };
+      property = "sifacAlpha[byte]";
+      if (!material.transparent && values.some(row => (Math.trunc(row[0]) & 255) < 255)) {
+        material.transparent = true;
+        material.needsUpdate = true;
+      }
+    } else property = "color";
+
+    const byteColor = code === 6 || color;
+    const Track = color ? T.ColorKeyframeTrack : T.NumberKeyframeTrack;
+    const track = new Track(`${mesh.uuid}.material.${property}`, frames.map(frame => frame / fps), values.flat());
+    if (byteColor || modes.includes(2)) {
+      track.createInterpolant = function (buffer) {
+        const interpolant = new T.LinearInterpolant(this.times, this.values, this.getValueSize(), buffer);
+        const linear = interpolant.interpolate_;
+        interpolant.interpolate_ = function (right, t0, time, t1) {
+          return modes[right - 1] === 2 ? this.copySampleValue_(right - 1) : linear.call(this, right, t0, time, t1);
+        };
+        if (byteColor) {
+          const evaluate = interpolant.evaluate;
+          interpolant.evaluate = function (time) {
+            const sample = evaluate.call(this, time);
+            for (let index = 0; index < this.valueSize; index++) sample[index] = (Math.trunc(sample[index]) & 255) / 255;
+            return sample;
+          };
+        }
+        return interpolant;
+      };
+    }
+    return track;
+  }
+
+  function sifacMaterialClips(T, root, clips, takes) {
+    if (!takes?.length) return clips;
+    const meshes = new Map(), seen = new Set();
+    root.traverse(mesh => {
+      const material = mesh.material;
+      if (!mesh.isMesh || !material?.name || !material.color || seen.has(material)) return;
+      seen.add(material);
+      if (!meshes.has(material.name)) meshes.set(material.name, []);
+      meshes.get(material.name).push(mesh);
+    });
+    const byName = new Map(clips.map(clip => [clip.name, clip]));
+    for (const take of takes) {
+      if (!take.name || !(take.fps > 0) || !Number.isFinite(take.endFrame) || !(take.endFrame > 0)) continue;
+      const clip = byName.get(take.name);
+      const tracks = [...(clip?.tracks || [])];
+      const count = tracks.length;
+      for (const material of take.tracks || []) {
+        for (const mesh of meshes.get(material.material) || []) {
+          for (const channel of material.channels || []) {
+            const track = sifacMaterialTrack(T, mesh, channel, take.fps);
+            if (track) tracks.push(track);
+          }
+        }
+      }
+      if (tracks.length !== count) {
+        byName.set(take.name, new T.AnimationClip(take.name, Math.max(clip?.duration || 0, take.endFrame / take.fps), tracks));
+      }
+    }
+    return [...byName.values()];
+  }
+
+  const beamVertex = `
+    attribute vec3 ray;
+    attribute float offset;
+    attribute float opacity;
+    varying float beamAlpha;
+    void main() {
+      vec3 point = (modelViewMatrix * vec4(position, 1.0)).xyz;
+      vec3 direction = normalize(mat3(modelViewMatrix) * ray);
+      vec3 perpendicular = cross(direction, -point);
+      if (dot(perpendicular, perpendicular) < 0.000001) {
+        vec3 reference = abs(direction.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+        perpendicular = cross(direction, reference);
+      }
+      point += normalize(perpendicular) * offset;
+      beamAlpha = opacity;
+      gl_Position = projectionMatrix * vec4(point, 1.0);
+    }`;
+  const beamFragment = `
+    uniform vec3 beamColor;
+    varying float beamAlpha;
+    void main() {
+      gl_FragColor = vec4(beamColor, beamAlpha);
+      #include <encodings_fragment>
+    }`;
+
+  function beamMesh(T, config) {
+    const geometry = new T.BufferGeometry(), size = config.rayCount * 6;
+    geometry.setAttribute("position", new T.BufferAttribute(new Float32Array(size * 3), 3).setUsage(T.DynamicDrawUsage));
+    geometry.setAttribute("ray", new T.BufferAttribute(new Float32Array(size * 3), 3).setUsage(T.DynamicDrawUsage));
+    const offsets = [], opacity = [];
+    for (let index = 0; index < config.rayCount; index++) {
+      const [near, far] = [config.nearWidth, config.farWidth];
+      const [a, b] = [config.color[3] / 255, config.farAlpha / 255];
+      offsets.push(-near, near, far, -near, far, -far);
+      opacity.push(a, a, b, a, b, b);
+    }
+    geometry.setAttribute("offset", new T.Float32BufferAttribute(offsets, 1));
+    geometry.setAttribute("opacity", new T.Float32BufferAttribute(opacity, 1));
+    const material = new T.ShaderMaterial({ vertexShader: beamVertex, fragmentShader: beamFragment,
+      uniforms: { beamColor: { value: new T.Color(...config.color.slice(0, 3).map(value => value / 255)).convertSRGBToLinear() } },
+      transparent: true, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide });
+    const mesh = new T.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+
+  function sifacLasers(T, root, effects, records) {
+    const basis = root.children.find(node => node.name === "Stage");
+    if (!basis || !records?.length) return null;
+    const fixtures = new Map(), configs = new Map(records.filter(row => row.beam).map(row => [row.index, row.beam]));
+    const local = new T.Matrix4(), inverse = new T.Matrix4(), orientation = new T.Quaternion();
+    const forward = new T.Vector3(), z = new T.Vector3(0, 0, 1), up = new T.Vector3(0, 1, 0);
+    const origin = new T.Vector3(), endpoint = new T.Vector3(), direction = new T.Vector3();
+    const radians = Math.PI / 180;
+
+    function updateFixture({ anchor, config, mesh }, elapsed) {
+      const tick = Math.max(0, Math.floor(elapsed * 60 + 1e-8));
+      const interval = config.visibleInterval;
+      if (interval && tick % (2 * interval) >= interval) return;
+      anchor.updateWorldMatrix(true, false);
+      inverse.copy(basis.matrixWorld).invert();
+      local.multiplyMatrices(inverse, anchor.matrixWorld);
+      forward.setFromMatrixColumn(local, 2);
+      const length = config.length * forward.length();
+      if (!(length > 0)) return;
+      forward.normalize();
+      if (forward.z >= .999989986) orientation.identity();
+      else if (forward.z <= -1 + 1e-12) orientation.setFromAxisAngle(up, Math.PI);
+      else orientation.setFromUnitVectors(z, forward);
+      origin.setFromMatrixPosition(local);
+      const tilt = config.tilt * radians, sinTilt = Math.sin(tilt), cosTilt = Math.cos(tilt);
+      const positions = mesh.geometry.getAttribute("position"), rays = mesh.geometry.getAttribute("ray");
+      for (let index = 0; index < config.rayCount; index++) {
+        const angle = (135 + tick * config.rotation + index * config.spread / config.rayCount) * radians;
+        direction.set(sinTilt * Math.cos(angle), sinTilt * Math.sin(angle), cosTilt).applyQuaternion(orientation);
+        endpoint.copy(direction).multiplyScalar(length).add(origin).applyMatrix4(basis.matrixWorld);
+        direction.transformDirection(basis.matrixWorld);
+        for (let vertex = 0; vertex < 6; vertex++) {
+          positions.setXYZ(index * 6 + vertex, endpoint.x, endpoint.y, endpoint.z);
+          rays.setXYZ(index * 6 + vertex, direction.x, direction.y, direction.z);
+        }
+      }
+      origin.applyMatrix4(basis.matrixWorld);
+      for (let index = 0; index < config.rayCount; index++) {
+        for (const vertex of [0, 1, 3]) positions.setXYZ(index * 6 + vertex, origin.x, origin.y, origin.z);
+      }
+      positions.needsUpdate = rays.needsUpdate = true;
+      mesh.visible = true;
+    }
+
+    return {
+      update(time, project) {
+        for (const fixture of fixtures.values()) if (fixture) fixture.mesh.visible = false;
+        for (const track of project.tracks || []) {
+          if (track.sourceFormat !== "sifac-stage-program" || track.muted) continue;
+          const event = track.events.find(row => Number.isInteger(row.values?.laserIndex) &&
+            row.start <= time && time < row.start + row.duration);
+          if (!event) continue;
+          const key = `${event.values.laserIndex}:${event.stageSourceCue?.attachment}`;
+          if (!fixtures.has(key)) {
+            const anchor = basis.getObjectByName(event.stageSourceCue?.attachment);
+            const config = configs.get(event.values.laserIndex);
+            if (!anchor || !config) fixtures.set(key, null);
+            else {
+              const mesh = beamMesh(T, config);
+              mesh.visible = false;
+              effects.add(mesh);
+              fixtures.set(key, { anchor, config, mesh });
+            }
+          }
+          const fixture = fixtures.get(key);
+          if (fixture) updateFixture(fixture, time - event.start + number(event.values.clipIn, 0));
+        }
+      },
+      dispose() {
+        for (const fixture of fixtures.values()) if (fixture) {
+          effects.remove(fixture.mesh);
+          fixture.mesh.geometry.dispose();
+          fixture.mesh.material.dispose();
+        }
+        fixtures.clear();
+      },
+    };
+  }
+
+  global.MVStudioStageMotion = { apply, clipTime, evaluate, gltfCues, gltfTake, nativeActive, sampleTime,
+    sifacLasers, sifacMaterialClips, validCurve, weightedEvent };
 })(typeof window !== "undefined" ? window : globalThis);

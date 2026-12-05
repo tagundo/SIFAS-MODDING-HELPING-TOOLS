@@ -395,9 +395,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(mv_studio.open_project(data["path"]))
             if action == "asset":
                 data = self._viewer_feature_request({"path", "kind"}, token=False,
-                                                    optional_fields={"motionSource", "cameraTiming"})
+                                                    optional_fields={"motionSource", "cameraTiming", "stageTiming", "stageProgram"})
                 result = mv_studio.import_asset(data["path"], data["kind"], motion_source=data.get("motionSource"),
-                                                camera_timing=data.get("cameraTiming"))
+                                                camera_timing=data.get("cameraTiming"), stage_timing=data.get("stageTiming"),
+                                                stage_program=data.get("stageProgram"))
                 self._label_mv_costume(result, data["path"])
                 return self._send_json(result)
             if action == "sifac-motion":

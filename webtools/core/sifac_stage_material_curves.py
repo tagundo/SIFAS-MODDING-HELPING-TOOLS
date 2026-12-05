@@ -88,8 +88,10 @@ def _read_channel(data, chunks, frame_offset, value_offset, count, code):
         channel["frameExtras"] = [[word_a, word_b] for _, word_a, word_b in frames]
 
     if value_type:
-        values = _payload(data, chunks, value_offset, count * value_type.size)
-        value_rows = [list(row) for row in value_type.iter_unpack(values)]
+        values = _payload(data, chunks, value_offset)
+        if any(offset % 4 or offset + value_type.size > len(values) for _, offset, _ in frames):
+            raise ValueError("Invalid SIFAC BMA material value data reference.")
+        value_rows = [list(value_type.unpack_from(values, offset)) for _, offset, _ in frames]
         if any(not isfinite(value) for row in value_rows for value in row):
             raise ValueError("Non-finite SIFAC BMA material value.")
         channel["values"] = value_rows

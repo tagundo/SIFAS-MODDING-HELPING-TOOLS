@@ -181,4 +181,78 @@ for (const [rotationOrder, expected, label] of [[0, unityXYZ, "XYZ"], [undefined
 }
 assert(Math.abs(unityXYZ.dot(unityZXY)) < 1 - 1e-3, "the fixture distinguishes the two orders");
 
+const { gltfTake, sifacMaterialClips } = globalThis.MVStudioStageMotion;
+const sourceStage = new T.Group(), texture = new T.Texture();
+const animated = new T.Mesh(new T.BufferGeometry(), new T.MeshStandardMaterial({ map: texture }));
+const unbound = new T.Mesh(new T.BufferGeometry(), new T.MeshStandardMaterial({ map: texture }));
+animated.material.name = "Animated source";
+unbound.material.name = "Unbound source";
+sourceStage.add(animated, unbound);
+const [sourceClip] = sifacMaterialClips(T, sourceStage, [], [{ name: "Source material motion", fps: 60, endFrame: 120,
+  tracks: [{ material: "Animated source", channels: [
+    { code: 4, frames: [0, 60, 120], values: [[0], [.5], [1]], frameExtras: [[0, 0], [4, 2], [8, 0]] },
+    { code: 5, frames: [0, 120], values: [[0], [1]] },
+    { code: 6, frames: [0, 120], values: [[255], [0]] },
+    { code: 9, frames: [0], values: [[255, 0, 0]] },
+  ] }] }]);
+assert.equal(sourceClip.duration, 2);
+const sourcePlayer = gltfTake(T, sourceStage, sourceClip);
+sourcePlayer.update(.5);
+assert.deepEqual(animated.material.sifacUvOffset.toArray(), [.25, .25]);
+assert.equal(animated.material.opacity, 191 / 255);
+assert.equal(animated.material.transparent, true);
+assert.deepEqual(animated.material.color.toArray(), [1, 0, 0]);
+sourcePlayer.update(1.5);
+assert.deepEqual(animated.material.sifacUvOffset.toArray(), [.5, .75]);
+sourcePlayer.update(2);
+assert.deepEqual(animated.material.sifacUvOffset.toArray(), [1, 1]);
+const shader = { uniforms: {}, vertexShader: "#include <uv_vertex>" };
+animated.material.onBeforeCompile(shader);
+assert.equal(shader.uniforms.sifacUvOffset.value, animated.material.sifacUvOffset);
+assert(shader.vertexShader.includes("vUv +="));
+assert.deepEqual(unbound.material.map.offset.toArray(), [0, 0]);
+assert.equal(unbound.material.sifacUvOffset, undefined);
+sourcePlayer.dispose();
+assert.deepEqual(animated.material.sifacUvOffset.toArray(), [0, 0]);
+assert.equal(animated.material.opacity, 1);
+assert.deepEqual(animated.material.color.toArray(), [1, 1, 1]);
+
+const { gltfCues } = globalThis.MVStudioStageMotion;
+const overlapping = gltfCues(T, sourceStage);
+const scheduled = [{ event: { start: 0, duration: 2, values: {} }, clip: sourceClip },
+  { event: { start: 1, duration: 2, values: { repeat: true } }, clip: sourceClip }];
+overlapping.update(1.5, scheduled, 4);
+overlapping.update(2.5, scheduled, 4);
+assert.deepEqual(animated.material.sifacUvOffset.toArray(), [.5, .75]);
+overlapping.update(.5, scheduled, 4);
+assert.deepEqual(animated.material.sifacUvOffset.toArray(), [.25, .25]);
+overlapping.dispose();
+assert.equal(animated.material.opacity, 1);
+
+const { sifacLasers } = globalThis.MVStudioStageMotion;
+const stage = new T.Group(), wrapper = new T.Group(), anchor = new T.Group(), rays = new T.Group();
+wrapper.name = "Stage";
+wrapper.quaternion.set(0, 1, 0, 0);
+anchor.name = "Authored anchor";
+stage.add(wrapper);
+wrapper.add(anchor);
+const beam = { rayCount: 1, tilt: 0, rotation: 2, spread: 0, nearWidth: .1, farWidth: .2,
+  length: 4, visibleInterval: 5, color: [255, 255, 255, 128], farAlpha: 96 };
+const lasers = sifacLasers(T, stage, rays, [{ index: 3, beam }]);
+const cueProject = { tracks: [{ sourceFormat: "sifac-stage-program", events: [{ start: 1, duration: 2,
+  values: { laserIndex: 3 }, stageSourceCue: { attachment: anchor.name } }] }] };
+lasers.update(1, cueProject);
+const [laser] = rays.children;
+assert(laser.visible);
+const positions = laser.geometry.getAttribute("position");
+assert.deepEqual([positions.getZ(0), positions.getZ(2)], [0, -4]);
+lasers.update(1.1, cueProject);
+assert(!laser.visible);
+lasers.update(1.2, cueProject);
+assert(laser.visible);
+lasers.update(3, cueProject);
+assert(!laser.visible);
+lasers.dispose();
+assert.equal(rays.children.length, 0);
+
 console.log("Native stage motion: packed curves, handedness, visibility, zero-length assets and extrapolation.");

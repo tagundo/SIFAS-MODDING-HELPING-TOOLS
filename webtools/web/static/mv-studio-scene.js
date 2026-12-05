@@ -955,6 +955,7 @@
       record.constraints?.dispose();
       record.stageTake?.dispose();
       record.stageCuePlayer?.dispose();
+      record.sifacLasers?.dispose();
       record.sifacDance?.dispose();
       if (record.mixer) record.mixer.stopAllAction();
       if (record.root.parent) record.root.parent.remove(record.root);
@@ -1289,9 +1290,14 @@
           record.propPerformer = entry.spec.attachment.performer;
         }
         if (entry.role === "stage" && (entry.spec.animationDuration > 0 || entry.spec.takeOptions?.length)) {
-          record.stageClips = gltf.animations;
+          record.stageClips = global.MVStudioStageMotion?.sifacMaterialClips(T, record.root, gltf.animations,
+            entry.spec.sourceMaterialTakes) || gltf.animations;
           selectStageTake(record, entry.spec);
           record.stageTake?.update(0);
+        }
+        if (entry.role === "stage") {
+          record.sifacLasers = global.MVStudioStageMotion?.sifacLasers(T, record.root, effects,
+            entry.spec.sourceLighting?.laser?.records);
         }
         gltf.scene.traverse((node) => {
           if (entry.group !== actors && !record.stageClips?.length && node.matrixAutoUpdate) {
@@ -2254,6 +2260,7 @@
       for (const record of records) {
         record.stageTake?.update(currentTime);
         record.stageCuePlayer?.update(currentTime, record.stageCues, project.duration);
+        record.sifacLasers?.update(currentTime, project);
       }
       mixers?.update(project, currentTime, frameClock);
       // Reduce only the temporary playback buffer when the browser has

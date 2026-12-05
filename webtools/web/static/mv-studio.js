@@ -4,11 +4,12 @@
 
   const route = "/api/mv-studio/";
   const STAGE_TAKES_TRACK = "stage:takes";
+  const SIFAC_STAGE_RATE = 60;
   // MV-only song registration is the "register" plugin panel (mv-studio-register.js).
   const panelKeys = ["quality", "assets", "performers", "soundtrack", "tracks", "events", "warnings"];
   const panelNames = ["MV quality settings", "MV assets", "Performers", "Soundtrack", "Tracks", "Selected event", "Import notes"];
   const assetKinds = [
-    ["stage", "Stage"], ["background", "Background"], ["outfit", "Performer outfit"],
+    ["stage", "Stage"], ["stageTimeline", "SIFAC stage timeline"], ["background", "Background"], ["outfit", "Performer outfit"],
     ["props", "Props"], ["effect", "Effects"], ["audio", "Soundtrack"], ["camera", "SIFAC camera"],
     ["other", "Other asset"],
   ];
@@ -19,6 +20,7 @@
   };
   const eventLabels = { fov: "Field of view (FOV)", position: "Position", rotation: "Rotation",
     keyframes: "Keyframes", intensity: "Light intensity", m_Intensity: "Light intensity", paramName: "Parameter name",
+    sourceFrame: "Source frame", sourceDuration: "Source duration (frames)", opcode: "Opcode", flags: "Flags", payload: "Source payload",
     timeScale: "Playback speed", clipIn: "Clip offset (s)", preExtrapolationMode: "Before clip", postExtrapolationMode: "After clip" };
   const eventRanges = {
     fov: [.01, 179.99], clipIn: [0, 3600], timeScale: [.000001, 100], easeIn: [0, 3600], easeOut: [0, 3600],
@@ -36,7 +38,7 @@
   let visible = false, playing = false, time = 0, frame = 0, pixelsPerSecond = 1;
   let previewLoading = false, playheadNode, playheadTransform = "", seekInput, timeOutput, lastReadout = -Infinity;
   let hidden = [], assetKind = "stage", performerId = "", resizeObserver, timelineResizer, timelineFollow;
-  let cameraSourceFrame = 0, cameraFitSoundtrack = true;
+  let cameraSourceFrame = 0, cameraFitSoundtrack = true, stageTimelineSourceFrame = 0, stageUseScore = true;
   let lastGamePayload = null;
   let beforeModReturn = null;
   let inspectorResizer;
@@ -499,8 +501,10 @@
         box.append(addTake);
       }
     }
+    if (stage?.glb && !project.nativeTimeline) renderStageSourceCues(box, stage, takes);
     const choice = make("select", null, { id: "mv-asset-kind" });
-    const available = assetKinds.filter(([id]) => id !== "camera" || project.source?.kind === "mod" && !project.nativeTimeline);
+    const standalone = project.source?.kind === "mod" && !project.nativeTimeline;
+    const available = assetKinds.filter(([id]) => standalone || id !== "camera" && id !== "stageTimeline");
     if (!available.some(([id]) => id === assetKind)) assetKind = "stage";
     replaceOptions(choice, available.map(([id, label]) => ({ id, label })), assetKind);
     choice.addEventListener("change", () => { assetKind = choice.value; renderAssets(); });
@@ -517,7 +521,94 @@
         box.append(field("End at soundtrack", fit));
       }
     }
+    if (assetKind === "stageTimeline") {
+      const synchronized = eligibleStageProgram();
+      if (synchronized) {
+        box.append(field("Use original score timing", checkInput(stageUseScore, { id: "mv-stage-use-score" }, value => {
+          stageUseScore = value;
+          renderAssets();
+        })));
+      }
+      if (!synchronized || !stageUseScore) {
+        box.append(field("Source start frame", numberInput(stageTimelineSourceFrame,
+          { id: "mv-stage-timeline-source-frame", min: 0, max: 3600 * SIFAC_STAGE_RATE, step: 1 },
+          value => { stageTimelineSourceFrame = Math.round(value); })));
+      }
+    }
     box.append(add);
+  }
+
+  function stageSourceCueDetails(cue) {
+    return [
+      cue?.clip && format("Motion {name}", { name: cue.clip }),
+      cue?.attachment && format("Attachment {name}", { name: cue.attachment }),
+      Number.isInteger(cue?.index) && format("Source index {index}", { index: cue.index }),
+    ].filter(Boolean).join(" · ");
+  }
+
+  function renderStageSourceCues(box, stage, takes) {
+    if (!Array.isArray(stage.sourceCues)) return;
+    const cues = stage.sourceCues.filter(cue => typeof cue?.name === "string" && cue.name);
+    if (!cues.length) return;
+    const byName = new Map();
+    for (const take of takes) byName.set(take.name, byName.has(take.name) ? null : take);
+    const motion = cue => byName.get(cue?.clip);
+    const select = make("select", null, { id: "mv-stage-source-cue", "aria-describedby": "mv-stage-source-cue-info" });
+    for (const [row, cue] of cues.entries()) select.append(new Option(cue.name, String(row)));
+    select.selectedIndex = Math.max(0, cues.findIndex(motion));
+    select.disabled = !!pending || !!gameImport;
+    const info = make("p", null, { id: "mv-stage-source-cue-info", class: "mv-field-note" });
+    const withCue = action => () => {
+      const cue = cues[select.selectedIndex], take = motion(cue);
+      if (project?.stage !== stage || !take) return;
+      action(take, { name: cue.name, clip: cue.clip, id: cue.id, attachment: cue.attachment, index: cue.index });
+    };
+    const add = button(t("Add event at playhead"), withCue(addStageTake),
+      { id: "mv-add-stage-source-cue", "aria-label": t("Add stage source cue at playhead") });
+    function update() {
+      const cue = cues[select.selectedIndex], take = motion(cue);
+      info.textContent = [stageSourceCueDetails(cue), !take && t("Motion unavailable in preview.")].filter(Boolean).join(" · ");
+      add.disabled = select.disabled || !take;
+      syncStageSourceCueBinding();
+    }
+    select.addEventListener("change", update);
+    box.append(field("Stage source cue", select), info, add);
+    if (project.tracks.some(isSifacStageTimeline)) {
+      box.append(button(t("Bind cue to selected event"), withCue(bindStageSourceCue), { id: "mv-bind-stage-source-cue" }));
+    }
+    update();
+  }
+
+  function isSifacStageTimeline(track) {
+    return track?.kind === "stage" && track.sourceFormat === "sifac-btlb";
+  }
+
+  function canBindStageSourceCue(active) {
+    return isSifacStageTimeline(active?.track) && active.track.editable !== false && active.event.editable !== false;
+  }
+
+  function syncStageSourceCueBinding() {
+    const bind = byId("mv-bind-stage-source-cue");
+    if (bind) bind.disabled = byId("mv-add-stage-source-cue").disabled || !canBindStageSourceCue(activeEvent());
+  }
+
+  function bindStageSourceCue(take, sourceCue) {
+    const active = activeEvent();
+    if (ctx.locked() || !canBindStageSourceCue(active)) return;
+    const { track, event } = active;
+    const target = eventTarget(track, event), duration = event.duration || take.duration;
+    const end = event.start + duration;
+    if (end > 3600) {
+      report(t("Move the event earlier to fit this motion."), true);
+      return;
+    }
+    const changes = [
+      { target, path: ["values", "animationTake"], after: take.name },
+      { target, path: ["stageSourceCue"], after: sourceCue },
+    ];
+    if (event.duration === 0) changes.push({ target, path: ["duration"], after: duration });
+    if (end > project.duration) changes.push({ target: { kind: "project" }, path: ["duration"], after: end });
+    edit({ label: "Bind cue to selected event", detail: sourceCue.name, changes });
   }
 
   function isStageTakeTrack(track) {
@@ -555,7 +646,7 @@
     }
   }
 
-  function addStageTake(take) {
+  function addStageTake(take, sourceCue = null) {
     if (ctx.locked() || project.nativeTimeline) return;
     const end = time + take.duration;
     if (end > 3600) {
@@ -563,18 +654,20 @@
       return;
     }
     const target = { kind: "project" }, changes = [];
-    let track = project.tracks.find(item => item.id === STAGE_TAKES_TRACK || isStageTakeTrack(item));
+    let track = project.tracks.find(item => item.id === STAGE_TAKES_TRACK || !isSifacStageTimeline(item) && isStageTakeTrack(item));
     if (track && (track.kind !== "stage" || track.nativeClass || !canChangeEvents(track))) return;
     if (!track) {
       track = { id: STAGE_TAKES_TRACK, kind: "stage", label: t("Stage animation"), events: [] };
       changes.push({ target, path: ["tracks"], op: "insert", index: project.tracks.length, value: track });
     }
     const id = nextEventId(track);
-    const event = { id, label: take.name, start: time, duration: take.duration, values: { animationTake: take.name } };
+    const label = sourceCue?.name || take.name;
+    const event = { id, label, start: time, duration: take.duration, values: { animationTake: take.name } };
+    if (sourceCue) event.stageSourceCue = sourceCue;
     changes.push({ target: { kind: "track", track: track.id }, path: ["events"], op: "insert",
       index: track.events.length, value: event });
     if (end > project.duration) changes.push({ target, path: ["duration"], after: end });
-    if (edit({ label: "Add event at playhead", detail: take.name, changes })) {
+    if (edit({ label: "Add event at playhead", detail: label, changes })) {
       const added = findEvent(track.id, id);
       if (added) chooseEvent(added.track, added.event, false);
     }
@@ -619,9 +712,6 @@
       start.disabled = motion.disabled = !!pending;
       box.append(field("Source start frame", start), motion);
       if (actor.sifacMotionAnimation?.name) box.append(make("p", actor.sifacMotionAnimation.name, { class: "mv-field-note" }));
-      if (actor.sifacMotionCoverage?.scaleJointsWithShear?.length) {
-        box.append(make("p", t("Some source joint scales would shear the target rig."), { class: "mv-field-note" }));
-      }
     }
   }
 
@@ -916,7 +1006,7 @@
   // A timing field the game does not use for this clip type (its ClipCaps) is read only.
   function writableValue(track, event, key) {
     const editable = track.editable !== false && event.editable !== false;
-    if (!editable || (Array.isArray(event.editableValues) && !event.editableValues.includes(key))) return false;
+    if (!editable || isSifacStageTimeline(track) || (Array.isArray(event.editableValues) && !event.editableValues.includes(key))) return false;
     return !derivedKey(track, key) && Interact.timingField(Interact.clipCaps(track, event), key);
   }
 
@@ -992,12 +1082,18 @@
     const focus = focusedField(box);
     box.replaceChildren();
     const active = activeEvent();
+    syncStageSourceCueBinding();
     if (!active) { box.append(make("p", t("Select an event in the timeline."))); return; }
     const { track, event } = active;
     const editable = track.editable !== false && event.editable !== false;
     const header = make("div", null, { class: "mv-event-header", id: "mv-event-header" });
     renderEventHeader(header, track, event);
     box.append(header);
+    const sourceCue = track.kind === "stage" && !track.nativeClass ? event.stageSourceCue : null;
+    if (sourceCue) {
+      const details = [sourceCue.name, stageSourceCueDetails(sourceCue)].filter(Boolean).join(" · ");
+      box.append(make("p", details, { class: "mv-field-note", "data-mv-note": "stage-source-cue" }));
+    }
     if (track.muted) box.append(make("p", t("This track is muted. The preview skips it."), { class: "mv-field-note", "data-mv-note": "muted" }));
     const option = Tabs.qualityBadge(track);
     if (option) box.append(make("p", qualityText(track, option), { class: "mv-field-note", "data-mv-note": "quality" }));
@@ -1031,6 +1127,11 @@
     const caps = Interact.clipCaps(track, event);
     let noted = false, blendNoted = false, capsNoted = false;
     for (const key of Object.keys(values).slice(0, 48)) {
+      if (sourceCue && key === "animationTake") continue;
+      if (isSifacStageTimeline(track) && key === "payload" && typeof values.payload === "string" && values.payload.length > 120) {
+        box.append(field("Source payload", make("output", values.payload.slice(0, 120) + "…")));
+        continue;
+      }
       const writable = writableValue(track, event, key);
       const access = valueAccess(track, event, key);
       const info = { track, event, key, path: key, value: values[key], writable,
@@ -1204,6 +1305,7 @@
     const target = eventTarget(track, event), values = copy(original.values || {});
     const changes = [{ target, path: ["start"], after: original.start }, { target, path: ["duration"], after: original.duration },
       { target, path: ["label"], after: original.label }, { target, path: ["values"], after: values }];
+    if (isSifacStageTimeline(track)) changes.push({ target, path: ["stageSourceCue"], after: original.stageSourceCue });
     // A gated track's times and blends are recomputed on the reverted state: the original's
     // own stored values are stale once a neighbour has been retimed since it was captured.
     const reverted = { ...event, start: original.start, duration: original.duration, values: copy(values) };
@@ -2537,8 +2639,14 @@
     return clips.length ? { glb: actor.glb, clips } : null;
   }
 
+  function eligibleStageProgram() {
+    return project?.stage?.stageSource?.kind === "sifac-pac" && finite(project.soundtrack?.duration) && audioOffset() === 0;
+  }
+
   function importAsset(kind, replaceActor = null) {
     if (!project || pending) return;
+    const synchronizedStage = kind === "stageTimeline" && stageUseScore && eligibleStageProgram();
+    const stageTiming = kind === "stageTimeline" ? { firstFrame: synchronizedStage ? 0 : stageTimelineSourceFrame, fps: SIFAC_STAGE_RATE } : null;
     // LiveCoreMemberManager.MemberMax: an MV has up to 12 performers.
     if (kind === "outfit" && replaceActor == null && (project.performers || []).length >= 12) {
       report(t("This MV already has twelve performers. Choose an existing performer to replace their outfit."), true);
@@ -2555,13 +2663,18 @@
         cameraTiming.duration = remaining;
       }
     }
-    settings.pickFile((path) => {
+    const importPath = (path, scorePath) => {
       if (activeProject !== project || !visible) return;
       operation("Importing MV asset…", async (signal) => {
         const currentActor = activeProject.performers.find((actor) => actor.id === replaceActor);
         const motionSource = outfitMotionSource(currentActor);
+        const stageProgram = scorePath && {
+          scorePath, stagePath: activeProject.stage.stageSource.path, stageSha256: activeProject.stage.stageSource.sha256,
+          takeNames: activeProject.stage.takeOptions.map(take => take.name), duration: activeProject.soundtrack.duration,
+        };
         const response = await request("asset", { path, kind, ...(motionSource ? { motionSource } : {}),
-          ...(cameraTiming ? { cameraTiming } : {}) }, signal);
+          ...(cameraTiming ? { cameraTiming } : {}), ...(stageTiming ? { stageTiming } : {}),
+          ...(stageProgram ? { stageProgram } : {}) }, signal);
         if (!response.asset || typeof response.asset.id !== "string") throw new Error("The MV asset could not be imported.");
         const next = copy(project);
         next.assets = (next.assets || []).filter((asset) => asset.id !== response.asset.id);
@@ -2570,6 +2683,9 @@
           const oldSource = next.stage?.stageSource;
           if (oldSource?.kind === "sifac-pac" && oldSource.assetId !== response.asset.id) {
             next.assets = next.assets.filter(asset => asset.kind !== "stage" || asset.id !== oldSource.assetId);
+            if (oldSource.sha256 !== response.stage.stageSource?.sha256) {
+              next.tracks = next.tracks.filter(track => track.sourceFormat !== "sifac-stage-program");
+            }
           }
           next.stage = response.stage;
           if (next.source?.kind === "mod" && !next.nativeTimeline && Number.isFinite(next.stage.animationDuration)) {
@@ -2590,6 +2706,21 @@
           next.tracks.push(response.cameraTrack);
           for (const event of response.cameraTrack.events) next.duration = Math.max(next.duration, event.start + event.duration);
         }
+        if (response.stageTracks) {
+          if (stageProgram) next.tracks = next.tracks.filter(track => track.sourceFormat !== "sifac-stage-program");
+          const totalTracks = next.tracks.length + response.stageTracks.length;
+          const totalEvents = [...next.tracks, ...response.stageTracks].reduce((count, track) => count + track.events.length, 0);
+          if (totalTracks > 512 || totalEvents > 12000) throw new Error(t("The MV project has too many stage timeline events or tracks."));
+          const ids = new Set(next.tracks.map(track => track.id));
+          for (const track of response.stageTracks) {
+            if (ids.has(track.id)) throw new Error(t("This stage timeline is already in the project."));
+            ids.add(track.id);
+            next.tracks.push(track);
+            if (!stageProgram && next.source?.kind === "mod" && !next.nativeTimeline) {
+              for (const event of track.events) next.duration = Math.max(next.duration, event.start + event.duration);
+            }
+          }
+        }
         if (response.soundtrack) {
           next.soundtrack = response.soundtrack;
           if (next.source?.kind === "mod" && !next.nativeTimeline && finite(next.soundtrack.duration)) {
@@ -2599,8 +2730,14 @@
         await commit(next, true, kind === "outfit" && response.performer ? replaceActor : null);
         if (!byId("mv-status").classList.contains("mv-error")) report(t(response.motionWarning || ""));
       });
+    };
+    settings.pickFile(path => {
+      if (activeProject !== project || !visible) return;
+      if (synchronizedStage) settings.pickFile(score => importPath(path, score), t("Choose original song score"), ["scd", "pac"]);
+      else importPath(path);
     }, t(kind === "audio" ? "Import soundtrack" : "Import MV asset"), kind === "audio"
-      ? ["m4a", "mp3", "ogg", "wav", "flac", "awb"] : kind === "camera" ? ["bscam"] : ["unity", "bundle", "asset", "bytes", "zip", "glb",
+      ? ["m4a", "mp3", "ogg", "wav", "flac", "awb"] : kind === "camera" ? ["bscam"] : kind === "stageTimeline" ? ["btlb"]
+      : ["unity", "bundle", "asset", "bytes", "zip", "glb",
         ...(kind === "stage" ? ["pac"] : []), ...(kind === "props" ? ["bmarc"] : [])]);
   }
 
