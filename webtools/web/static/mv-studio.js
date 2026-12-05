@@ -2617,22 +2617,98 @@
     }
   }
 
+  function confirmSongPack(pack, signal) {
+    if (signal.aborted || !visible) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const dialog = make("dialog", null, { id: "mv-song-pack-confirm", class: "viewer-game-assets-dialog mv-dialog",
+        "aria-labelledby": "mv-song-pack-title", "aria-describedby": "mv-song-pack-description" });
+      const actions = make("div", null, { class: "viewer-game-assets-actions" });
+      const cancel = button(t("Cancel"), () => dialog.close());
+      actions.append(cancel, button(t("Install MV"), () => dialog.close("install"), { class: "viewer-primary" }));
+      dialog.append(make("h2", t("Install MV?"), { id: "mv-song-pack-title" }), make("p", pack.name),
+        make("p", t("This adds the song to your local game catalog."), { id: "mv-song-pack-description" }), actions);
+      const abort = () => dialog.close();
+      dialog.addEventListener("close", () => {
+        signal.removeEventListener("abort", abort);
+        dialog.remove();
+        resolve(dialog.returnValue === "install" && !signal.aborted && visible);
+      }, { once: true });
+      signal.addEventListener("abort", abort, { once: true });
+      document.body.append(dialog);
+      dialog.showModal();
+      cancel.focus();
+    });
+  }
+
+  function waitForSongPack(id, signal) {
+    const failed = "The MV could not be installed.";
+    if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) throw new Error(failed);
+    if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
+    return new Promise((resolve, reject) => {
+      const events = new global.EventSource("/api/jobs/" + encodeURIComponent(id) + "/events");
+      let installed, retryTimeout;
+      const finish = (error) => {
+        global.clearTimeout(retryTimeout);
+        events.close();
+        signal.removeEventListener("abort", abort);
+        if (error) reject(error);
+        else resolve(installed);
+      };
+      const abort = () => finish(new DOMException("Cancelled", "AbortError"));
+      const interrupted = () => finish(new Error("MV installation progress was interrupted. Check the game's MV list."));
+      signal.addEventListener("abort", abort, { once: true });
+      events.onmessage = (raw) => {
+        global.clearTimeout(retryTimeout);
+        retryTimeout = null;
+        let item;
+        try { item = JSON.parse(raw.data); } catch (_) { return; }
+        if (item.type === "installed-mv") installed = item.installedMv;
+        else if (item.type === "done") {
+          if (item.status !== "done") finish(new Error(item.summary || failed));
+          else finish(installed ? undefined : new Error(failed));
+        }
+      };
+      events.onerror = () => {
+        if (events.readyState === global.EventSource.CLOSED) interrupted();
+        else if (!retryTimeout) retryTimeout = global.setTimeout(interrupted, 30000);
+      };
+    });
+  }
+
   function open() {
     if (pending) return;
     settings.pickFile(async (path) => {
       if (!visible) return;
-      let draft;
+      let draft, importChoice;
       const opened = await operation("Opening MV…", async (signal) => {
-        const value = checkedProject(await request("open", { path }, signal));
+        const value = await request("open", { path }, signal);
         if (signal.aborted) return;
-        await commit(value);
-        draft = value;
+        if (value.songPack) {
+          if (await confirmSongPack(value.songPack, signal)) {
+            if (!global.EventSource) throw new Error("MV installation progress is unavailable.");
+            report(t("Installing MV…"));
+            const receipt = await request("open", { path, installSongPack: true, reviewToken: value.reviewToken }, signal);
+            const { region, platform, liveId, assetId, pickerStageId } = await waitForSongPack(receipt.job_id, signal);
+            importChoice = { region, platform, liveId, assetId, download: false,
+              ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}) };
+          }
+        } else if (value.timelinePack) {
+          const source = project?.source;
+          const { region, platform, liveId, assetId, pack } = await request("pack-open", { path,
+            region: source?.region || "gl", platform: source?.platform || nativePlayback?.status?.platform || "android" }, signal);
+          importChoice = { region, platform, liveId, assetId, pack, download: false };
+        } else {
+          draft = checkedProject(value);
+          await commit(draft);
+        }
         report("");
       });
-      if (!opened || !draft || draft !== project) return;
+      if (!opened || !visible) return;
+      if (importChoice) { await runGameImport(importChoice); return; }
+      if (!draft || draft !== project) return;
       if (draft.webPreviewPending === true && !nativePlayback?.active) changeRenderer(false);
       else nativePlayback?.openImported(draft);
-    }, t("Open mod or project"), ["zip", "unity", "bundle", "asset", "bytes", "json", "glb", "pac"]);
+    }, t("Open mod or project"), ["zip", "sifasmv", "unity", "bundle", "asset", "bytes", "json", "glb", "pac"]);
   }
 
   function outfitMotionSource(actor) {
@@ -3485,6 +3561,7 @@
     if (!visible) {
       if (!nativePlayback?.active) pauseWebPreview();
       if (byId("mv-game-picker").open) byId("mv-game-picker").close();
+      byId("mv-song-pack-confirm")?.close();
     }
     if (visible) {
       inspectorResizer.sync();
