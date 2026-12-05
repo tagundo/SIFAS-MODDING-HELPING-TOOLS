@@ -608,6 +608,41 @@
     change.disabled = !!pending;
     box.append(change);
     renderPerformerProps(box, actor);
+    if (project.source?.kind === "mod" && !project.nativeTimeline && actor.rig?.bones?.length) {
+      const start = numberInput(actor.sifacMotionSource?.firstFrame ?? cameraSourceFrame,
+        { id: "mv-sifac-motion-source-frame", min: 0, step: 1 }, () => {});
+      const motion = button(t("Import SIFAC dance"), () => importSifacDance(actor, start.valueAsNumber),
+        { id: "mv-import-sifac-dance" });
+      start.disabled = motion.disabled = !!pending;
+      box.append(field("Source start frame", start), motion);
+      if (actor.sifacMotionAnimation?.name) box.append(make("p", actor.sifacMotionAnimation.name, { class: "mv-field-note" }));
+      if (actor.sifacMotionCoverage?.scaleJointsWithShear?.length) {
+        box.append(make("p", t("Some source joint scales would shear the target rig."), { class: "mv-field-note" }));
+      }
+    }
+  }
+
+  function importSifacDance(actor, sourceStartFrame) {
+    if (pending || !Number.isInteger(sourceStartFrame) || sourceStartFrame < 0) return;
+    const active = project;
+    settings.pickFile((motionPath) => {
+      if (active !== project || !visible) return;
+      settings.pickFile((restPath) => {
+        if (active !== project || !visible) return;
+        operation("Importing SIFAC dance…", async (signal) => {
+          const duration = active.soundtrack?.duration - audioOffset();
+          const result = await request("sifac-motion", { motionPath, restPath, sourceStartFrame,
+            targetGlb: actor.sifacMotionSource?.baseGlb ?? actor.glb, ...(duration > 0 ? { duration } : {}) }, signal);
+          const next = copy(active);
+          const target = next.performers.find(performer => performer.id === actor.id);
+          Object.assign(target, { glb: result.glb, sifacMotionSource: result.motionSource,
+            sifacMotionAnimation: result.animation, sifacMotionCoverage: result.sourceCoverage,
+            animationDuration: result.animation.duration });
+          next.duration = Math.max(next.duration, result.animation.duration);
+          if (!signal.aborted) await commit(next, true);
+        });
+      }, t("Choose the original SIFAC actor rest model"), ["bmarc", "pac"]);
+    }, t("Import SIFAC dance"), ["bmarc"]);
   }
 
   function renderPerformerProps(box, actor) {

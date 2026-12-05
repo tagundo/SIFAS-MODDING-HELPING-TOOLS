@@ -587,6 +587,7 @@
       const performer = performers.get(record.id);
       if (performer) actorPose(record, performer);
       if (record.motion) record.motion.evaluatePose(time, { split: false });
+      else if (record.sifacDance) record.sifacDance.update(time);
       else if (record.mixer) record.mixer.setTime(time);
       record.nodeScaling?.applyHeight(memberScaleTracks.get(record.position), time);
     }
@@ -954,6 +955,7 @@
       record.constraints?.dispose();
       record.stageTake?.dispose();
       record.stageCuePlayer?.dispose();
+      record.sifacDance?.dispose();
       if (record.mixer) record.mixer.stopAllAction();
       if (record.root.parent) record.root.parent.remove(record.root);
       release(record.root);
@@ -1053,6 +1055,10 @@
       const move = performer.transform || {};
       if (vector(move.position, 3)) record.root.position.fromArray(move.position);
       if (vector(move.rotation, 4)) record.root.quaternion.fromArray(move.rotation).normalize();
+      else if (performer.sifacMotionSource) {
+        const sifacStage = project?.stage?.stageSource?.kind === "sifac-pac";
+        record.root.quaternion.set(0, sifacStage ? 1 : 0, 0, sifacStage ? 0 : 1);
+      }
       if (vector(move.scale, 3)) record.root.scale.fromArray(move.scale);
     }
 
@@ -1430,6 +1436,9 @@
             const cheekMaterial = entry.spec.rig?.memberHead?.cheekMaterial;
             if (typeof cheekMaterial === "string" && cheekMaterial) record.cheekMaterial = cheekMaterial;
             updateMotion(record);
+          } else if (entry.spec.sifacMotionAnimation) {
+            const clip = gltf.animations[entry.spec.sifacMotionAnimation.index];
+            record.sifacDance = global.MVStudioStageMotion?.gltfTake(T, gltf.scene, clip);
           } else if (gltf.animations.length) {
             global.ViewerMotionTimeline?.prepareAnimations?.(gltf.animations);
             record.mixer = new T.AnimationMixer(gltf.scene);
@@ -2325,7 +2334,8 @@
           record.motion.evaluatePose(currentTime, { split: activeSplitGazeCameras !== null });
           record.motion.applyVisibility(currentTime);
           if (record.cheekMaterial) record.materials?.setCheek?.(record.cheekMaterial, record.motion.cheek?.(currentTime, frameClock));
-        } else if (record.mixer) record.mixer.setTime(currentTime);
+        } else if (record.sifacDance) record.sifacDance.update(currentTime);
+        else if (record.mixer) record.mixer.setTime(currentTime);
         record.nodeScaling?.applyHeight(memberScaleTracks.get(record.position), currentTime);
       }
       // Unity's ConstraintManagerUpdate (PreLateUpdate) runs after the Animator

@@ -400,6 +400,13 @@ class Handler(BaseHTTPRequestHandler):
                                                 camera_timing=data.get("cameraTiming"))
                 self._label_mv_costume(result, data["path"])
                 return self._send_json(result)
+            if action == "sifac-motion":
+                data = self._viewer_feature_request({"restPath", "motionPath", "targetGlb", "sourceStartFrame"},
+                                                    token=False, optional_fields={"duration"})
+                result = mv_studio.import_sifac_motion(data["restPath"], data["motionPath"], data["targetGlb"],
+                                                      source_start_frame=data["sourceStartFrame"],
+                                                      duration=data.get("duration"))
+                return self._send_json(result)
             if action == "camera-track":
                 from webtools.core import mv_studio_camera_import
                 limit = mv_studio_camera_import.MAX_FILE_BYTES

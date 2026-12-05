@@ -45,6 +45,8 @@ Set `SIFAC_TOOLS_DIR` to the `tools` folder of the Noesis decoder checkout. Star
 
 For a standalone project, import a `.bscam` using the SIFAC camera asset type. The start frame can be set explicitly, and the camera can stop at the soundtrack's end while retaining its source frame rate. The performer panel also accepts an original hand-prop `.bmarc` with its adjacent `.btx` textures, attached to the selected bone.
 
+To use the source choreography with a rigged SIFAS performer, choose **Import SIFAC dance** and select the motion `.bmarc` and the original SIFAC actor's rest model. A rest model can be a `.bmarc` or a character `.pac` with one model in its `model.pac`. Set the same source start frame for the camera and the dance when their source timing matches.
+
 ## Run it
 
 From the repo root:

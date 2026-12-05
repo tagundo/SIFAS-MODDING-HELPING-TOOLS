@@ -148,7 +148,7 @@ def _stage_take_duration(document):
     return duration or None
 
 
-def _glb_actor_rig(document):
+def _glb_actor_rig(document, *, original_names=False):
     """Expose socket paths for skinned GLBs and explicitly marked rigid rigs."""
     nodes = document.get("nodes")
     if not isinstance(nodes, list) or not 0 < len(nodes) <= 4096 or any(not isinstance(node, dict) for node in nodes):
@@ -169,7 +169,8 @@ def _glb_actor_rig(document):
         marker = extras.get("elichika_node") if isinstance(extras, dict) else None
         if type(marker) is int and 0 <= marker < 2**31:
             tags[index] = marker
-        name = node.get("name")
+        original = extras.get("originalName") if original_names and isinstance(extras, dict) else None
+        name = original or node.get("name")
         names.append(name if isinstance(name, str) and 0 < len(name) <= 120 and "/" not in name else f"Node {index + 1}")
     joints = set(tags)
     skins = document.get("skins")
@@ -505,6 +506,25 @@ def import_asset(path, kind, *, motion_source=None, camera_timing=None):
     performer["rig"] = {**performer["rig"], "clips": own_clips + rebound}
     if partial:
         result["motionWarning"] = mv_studio_outfit_motion.PARTIAL
+    return result
+
+
+def import_sifac_motion(rest_path, motion_path, base_glb, *, source_start_frame, duration=None, source=None):
+    from . import sifac_actor_preview
+
+    target, _ = media(_media_reference(base_glb, extension="glb"))
+    raw = target.read_bytes()
+    rig = _glb_actor_rig(_check_media(raw, "glb"), original_names=True)
+    if not rig.get("bones"):
+        raise ValueError("Choose a performer with a bound skeleton.")
+    source = source or {}
+    result = sifac_actor_preview.load_preview(
+        _path(rest_path), _path(motion_path), target_raw=raw, target_bones=rig["bones"],
+        first_frame=source_start_frame, max_duration=duration,
+        expected_rest_sha256=source.get("restSha256"), expected_motion_sha256=source.get("motionSha256"),
+        rest_member=source.get("restMember"), motion_member=source.get("motionMember"), clip_name=source.get("clipName"),
+        source_to_target=source.get("sourceToTarget"), aliases=source.get("aliases"))
+    result["motionSource"]["baseGlb"] = base_glb
     return result
 
 
@@ -1243,6 +1263,31 @@ def _prop_sources(project):
         yield asset, source
 
 
+def _sifac_motion_sources(project):
+    for performer in project["performers"]:
+        source = performer.get("sifacMotionSource")
+        if source is None:
+            continue
+        if (not isinstance(source, dict) or source.get("kind") != "sifac-actor-bma"
+                or any(not isinstance(source.get(key), str) or not re.fullmatch(r"[a-f0-9]{64}", source[key])
+                       for key in ("restSha256", "motionSha256"))):
+            raise ValueError("The saved SIFAC dance source is invalid.")
+        _media_reference(source.get("baseGlb"), extension="glb")
+        yield performer, source
+
+
+def _restore_sifac_motion_sources(project):
+    for performer, source in _sifac_motion_sources(project):
+        if performer.get("glb") != source["baseGlb"]:
+            raise ValueError("The saved SIFAC dance is missing its base performer.")
+        loaded = import_sifac_motion(source.get("restPath"), source.get("motionPath"), source["baseGlb"],
+                                    source_start_frame=source.get("firstFrame"), duration=source.get("maxDuration"),
+                                    source=source)
+        performer.update(glb=loaded["glb"], sifacMotionSource=loaded["motionSource"],
+                         sifacMotionAnimation=loaded["animation"], sifacMotionCoverage=loaded["sourceCoverage"],
+                         animationDuration=loaded["animation"]["duration"])
+
+
 def _restore_pac_stage(project):
     selected = _pac_source(project)
     if selected is None:
@@ -1298,7 +1343,7 @@ def _receipt(path):
 def save(project, name=None):
     data = _document(project)
     pac = _pac_source(project) is not None
-    if pac or any(_prop_sources(project)):
+    if pac or any(_prop_sources(project)) or any(_sifac_motion_sources(project)):
         project = deepcopy(project)
         if pac:
             stage, _, asset = _pac_source(project)
@@ -1309,6 +1354,9 @@ def save(project, name=None):
         for asset, _ in _prop_sources(project):
             _check_source_preview(asset.get("previewUrl"))
             del asset["previewUrl"]
+        for performer, source in _sifac_motion_sources(project):
+            _check_source_preview(performer.get("glb"))
+            performer["glb"] = source["baseGlb"]
         data = _document(project)
     files = [("media/" + token, media(token)[0]) for token in _references(project)]
     source = _native(project)
@@ -1557,6 +1605,7 @@ def _open_saved(archive, entries):
         _media(raw, extension)
     _restore_pac_stage(project)
     _restore_prop_sources(project)
+    _restore_sifac_motion_sources(project)
     timeline = entries.get("source-timeline.unity")
     if timeline is not None and not 0 < timeline.file_size <= MEDIA_BYTES:
         raise ValueError("The saved project contains an invalid original timeline.")
@@ -1911,6 +1960,7 @@ def open_project(path):
             media(name)
         _restore_pac_stage(value)
         _restore_prop_sources(value)
+        _restore_sifac_motion_sources(value)
         return _register(value, _native(value))
     project = _blank(selected.stem)
     if not zipfile.is_zipfile(selected):
