@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from . import sifac_stage_geometry as geometry
+from . import sifac_stage_spotlight_motion
 
 
 _TO_UNITY = np.diag([1., 1., -1., 1.])
@@ -229,11 +230,11 @@ def _constant_channels(take, joints):
 
 
 def build_motion_curves(stage, cue_tracks, duration):
-    """Compile held native transform curves for constant source takes.
+    """Compile source stage transforms on the soundtrack clock.
 
     Native GMK clips start at unit weight. Overlapping translation and scale
     samples are averaged, and mode 3 restores the BML rest pose on removal
-    for takes with an ANMT block. Curves use seconds on the soundtrack clock.
+    for takes with an ANMT block. Spotlight loops retain their authored rotations.
     """
     if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 900:
         raise ValueError("Choose a native stage playback duration up to 900 seconds.")
@@ -296,6 +297,12 @@ def build_motion_curves(stage, cue_tracks, duration):
             if property_name == "rotation" or any(abs(pose[axis] - rest[axis]) > _TRANSFORM_PRECISION for _, pose in poses):
                 curves.append({"path": path_by_name[joint], "property": native_property + "." + name,
                                "keys": [[stamp, pose[axis], 0., 0., True] for stamp, pose in poses]})
+    spotlight = sifac_stage_spotlight_motion.build_rotation_curves(
+        stage, cue_tracks, duration, path_by_name, _NATIVE_PROPERTIES["rotation"][1])
+    ordinary_bindings = {(curve["path"], curve["property"]) for curve in curves}
+    if any((curve["path"], curve["property"]) in ordinary_bindings for curve in spotlight):
+        raise ValueError("The native stage needs concurrent spotlight and ordinary rotation blending.")
+    curves.extend(spotlight)
     if sum(len(curve["keys"]) for curve in curves) > 100_000:
         raise ValueError("The native stage exceeds the transform key limit.")
     return curves

@@ -14,7 +14,8 @@ import zlib
 from PIL import Image
 
 from . import (model_viewer, sifac_stage_cues, sifac_stage_emission, sifac_stage_geometry,
-               sifac_stage_lighting, sifac_stage_material_curves, sifac_stage_special_controls)
+               sifac_stage_lighting, sifac_stage_material_curves, sifac_stage_special_controls,
+               sifac_stage_spotlight_motion)
 
 
 MAX_SOURCE_BYTES = 96 * 1024 * 1024
@@ -99,7 +100,8 @@ def _texture_name(name):
     return Path(name.replace("\\", "/")).stem.casefold()
 
 
-def _parse_bmarc(data, name, bmarc, material_curves=None, native=None, *, material_colors=None):
+def _parse_bmarc(data, name, bmarc, material_curves=None, native=None, *, material_colors=None,
+                 spotlight_rotations=None):
     if len(data) < 56 or not data.startswith(b"BMAR104\0ARC\0"):
         raise ValueError("Invalid SIFAC model or motion archive.")
     count = struct.unpack_from("<I", data, 16)[0]
@@ -107,13 +109,14 @@ def _parse_bmarc(data, name, bmarc, material_curves=None, native=None, *, materi
         raise ValueError("Invalid SIFAC model or motion entry count.")
     decoded_size = 0
     color_members = {}
+    capture = any(collector is not None for collector in (material_curves, material_colors, spotlight_rotations))
     for (offset,) in struct.iter_unpack("<I", data[56:56 + 4 * count]):
         offset += 8
         size, start, compressed = struct.unpack_from("<IHB", data, offset)
         start += offset
         if size > len(data) - start:
             raise ValueError("Invalid SIFAC model or motion entry length.")
-        member = data[start:start + size] if material_curves is not None or material_colors is not None else None
+        member = data[start:start + size] if capture else None
         if compressed and data[start:start + 4] == b"cmp\0":
             _, _, size = _compression_header(data[start:start + size])
         decoded_size += size
@@ -121,10 +124,15 @@ def _parse_bmarc(data, name, bmarc, material_curves=None, native=None, *, materi
             raise ValueError("The SIFAC model or motion exceeds the expanded size limit.")
         if member and compressed and member.startswith(b"cmp\0"):
             member = _decompress(member, native)
-        if material_curves is not None and member and member.startswith(b"ANHD"):
-            curves = sifac_stage_material_curves.parse_bma_material_curves(member)
-            if curves is not None:
-                material_curves.append(curves)
+        if member and member.startswith(b"ANHD"):
+            if material_curves is not None:
+                curves = sifac_stage_material_curves.parse_bma_material_curves(member)
+                if curves is not None:
+                    material_curves.append(curves)
+            if spotlight_rotations is not None:
+                rotations = sifac_stage_spotlight_motion.read_bma_rotations(member)
+                if rotations is not None:
+                    spotlight_rotations.append(rotations)
         if material_colors is not None and member and member[:4] in (b"BML\0", b"mad\0"):
             if member[:4] in color_members:
                 raise ValueError("A SIFAC stage model contains duplicate material source members.")
@@ -203,16 +211,24 @@ def _stage_textures(files, model, btx, png, *, specular_slots=(), effect_slots=(
     return images, len(files), notes
 
 
-def _stage_motions(motions, native, bmarc):
+def _stage_motions(motions, native, bmarc, *, spotlight_clips=()):
     clips, material_takes = [], []
+    spotlight_rotations = {}
+    spotlight_names = {name.casefold(): name for name in spotlight_clips}
     for name, data in motions.items():
         material = []
-        animations = _parse_bmarc(data, name, bmarc, material, native).animations
+        spotlight_name = spotlight_names.get(Path(name).stem.casefold())
+        rotations = [] if spotlight_name is not None else None
+        animations = _parse_bmarc(data, name, bmarc, material, native, spotlight_rotations=rotations).animations
         clips.extend(animations)
         if len(material) == 1 and len(animations) <= 1:
             take_name = animations[0].name if animations else Path(name).stem
             material_takes.append({**material[0], "name": take_name})
-    return clips, material_takes
+        if rotations:
+            if len(rotations) != 1 or spotlight_name in spotlight_rotations:
+                raise ValueError("A SIFAC spotlight clip contains ambiguous rotation takes.")
+            spotlight_rotations[spotlight_name] = rotations[0]
+    return clips, material_takes, spotlight_rotations
 
 
 def _read_pac(path, expected_sha256):
@@ -327,7 +343,9 @@ def load_native(path, *, expected_sha256=None):
                     cubes[name] = sifac_stage_cube.decode_btx_cube(files[name], expected_name=name)
                 except ValueError as error:
                     notes.append(str(error))
-        motions, material_takes = _stage_motions(_motion_files(packs, native), native, bmarc)
+        spotlight_clips = {cue["clip"] for cue in cues if cue["kind"] == 3 and cue["clip"]}
+        motions, material_takes, spotlight_rotations = _stage_motions(
+            _motion_files(packs, native), native, bmarc, spotlight_clips=spotlight_clips)
         stage = sifac_native_stage.build_hierarchy(model, images)
         node_names = [bone.name for bone in model.bones]
         spotlights = [{"sourceOrdinal": index, "id": cue["id"],
@@ -340,7 +358,8 @@ def load_native(path, *, expected_sha256=None):
     return {**stage, "sha256": digest, "motionTakes": motions, "materialTakes": material_takes,
             "sourceCues": cues, "sourceLighting": lighting, "sourceMaterialEmission": material_colors,
             "cubeTextures": cubes, "specularTextures": specular,
-            "sourceSpotlights": spotlights, "spotlightTexture": images.get("spotlight") if spotlight_slots else None,
+            "sourceSpotlights": spotlights, "sourceSpotlightRotations": spotlight_rotations,
+            "spotlightTexture": images.get("spotlight") if spotlight_slots else None,
             "notes": notes}
 
 
@@ -352,7 +371,7 @@ def load_preview(path, *, expected_sha256=None):
         model = _stage_model(packs, native, bmarc)
         images, texture_count, pending = _stage_textures(_texture_files(packs, native), model, btx, png)
         motions = _motion_files(packs, native)
-        clips, material_takes = _stage_motions(motions, native, bmarc)
+        clips, material_takes, _ = _stage_motions(motions, native, bmarc)
         payload = sifac_stage_geometry.build_preview(model, images, clips, stage_basis=True)
         controls, cues, lighting = _stage_controls(packs, native, pending)
         pending.extend(_CONTROL_NOTES[suffix] for suffix in _CONTROL_NOTES

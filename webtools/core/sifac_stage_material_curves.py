@@ -22,9 +22,9 @@ _MAX_UNKNOWN_VALUE_BYTES = 64
 _MAX_NAME_BYTES = 256
 
 
-def _read_chunks(data):
+def _read_chunks(data, header_tag=b"ANMT"):
     data_chunks = {}
-    material_header = None
+    track_header = None
     offset = 0
     count = 0
     while offset < len(data):
@@ -46,12 +46,12 @@ def _read_chunks(data):
             break
         if tag == b"DATA":
             data_chunks[start] = size
-        elif tag == b"ANMT":
-            if material_header is not None or size != _ANMT.size:
-                raise ValueError("Invalid SIFAC BMA material header.")
-            material_header = _ANMT.unpack_from(data, start)
+        elif tag == header_tag:
+            if track_header is not None or size != _ANMT.size:
+                raise ValueError("Invalid SIFAC BMA track header.")
+            track_header = _ANMT.unpack_from(data, start)
         offset = (end + 3) & ~3
-    return material_header, data_chunks
+    return track_header, data_chunks
 
 
 def _payload(data, chunks, offset, expected_size=None):
