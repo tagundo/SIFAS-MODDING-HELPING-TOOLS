@@ -47,6 +47,7 @@ _SHOW_FILES = {
     "scene_0540_000_default.btlb": "4cd981d4e7061c40285b08955ea05cf86aa9a473b456f0bd093356eace11d61f",
     "scene_chara_0540_00.btlb": "6d21a189537c88e68a252b9216eac58b0eb76a05477372473ff30dc58fbef250",
     "scene_stage_0540_00.btlb": "f919602e78553289af294cd9116e8cd4c63b9bef365ba318120f2c73dcc4765e",
+    "score_0540_lyrics_mahoutukaihazime.btlb": "a30baac897e1a5f5340a3fa846e9683baf5df6a228b8a27ce8a32f80e07c743d",
 }
 _PROP_FILES = {
     "acc_09_nico_003_mic.bmarc": "9dfae13e2502f2dcc1c751ee88d55e56d8f7da649fc9e9fccb93c7ca75aee6f1",
