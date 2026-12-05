@@ -1,12 +1,16 @@
 """Check exact native inverse binds and declared dynamics with authored inputs."""
 
 import struct
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Object
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from webtools.core import sifac_native_prop
+from webtools.core import sifac_native_prop, sifac_stage_source
 
 
 def _row_matrix(column_matrix):
@@ -50,18 +54,42 @@ def _fixture_dynamics():
             + chunk.pack(b"\0" * 4, 0, 0))
 
 
+def _fur_material_table():
+    bmd = bytearray(480)
+
+    def label(name):
+        offset = len(bmd)
+        bmd.extend(name.encode() + b"\0")
+        return offset
+
+    struct.pack_into("<4s4xHh12xI12x4h3I", bmd, 0, b"mad\0", 0, 1, 64, 2, 2, 2, 0, 256, 160, 352)
+    bmd[4:8] = b"200\0"
+    struct.pack_into("<4xI28xHB57x", bmd, 64, label("clay"), 0, 2)
+    struct.pack_into("<4xI8xhhBBB25x", bmd, 160, label("fur_simple-0"), 0, -1, 0, 1, 0)
+    struct.pack_into("<4xI8xhhBBB25x", bmd, 208, label("fur_simple-10101"), 1, 0, 2, 1, 2)
+    struct.pack_into("<4I32x", bmd, 256, 1, label("noise.tga"), 0, label("tFurMap0"))
+    struct.pack_into("<4I32x", bmd, 304, 2, label("lookup.tga"), 0, label("tCellLookAt"))
+    struct.pack_into("<IIH6x4f", bmd, 352, label("vFurParameter"), 0, 16, .0234375, 4., 0., 0.)
+    struct.pack_into("<IIH6x4f", bmd, 384, label("vFsFurParamter"), 0, 16, 1., 0., 5., 0.)
+    return bytes(bmd)
+
+
+def _btx(format_code, payload, additional_levels=0):
+    raw = bytearray(64)
+    raw[:4] = b"btx\0"
+    struct.pack_into("<HH", raw, 8, 8, 8)
+    raw[16] = format_code
+    raw[18] = additional_levels
+    struct.pack_into("<I", raw, 24, len(raw))
+    return bytes(raw) + payload
+
+
 class NativePropSourceTests(unittest.TestCase):
     def test_authored_fur_pass_retains_shell_coordinate_as_unflipped_texcoord2(self):
-        bmd = bytearray(370)
-        struct.pack_into("<4s4xHh12xI12x4h3I", bmd, 0, b"mad\x00", 0, 1, 64, 0, 2, 0, 0, 0, 160, 0)
-        bmd[4:8] = b"200\0"
-        struct.pack_into("<4xI28xHB57x", bmd, 64, 256, 0, 2)
-        struct.pack_into("<4xI40x", bmd, 160, 270)
-        struct.pack_into("<4xI40x", bmd, 208, 286)
-        bmd[256:268] = b"clay_shells\0"
-        bmd[270:283] = b"fur_simple-0\0"
-        bmd[286:303] = b"fur_simple-10101\0"
-        self.assertEqual(sifac_native_prop._fur_materials(bytes(bmd)), {"clay_shells": ("fur_simple-0", "fur_simple-10101")})
+        shaders = sifac_native_prop._fur_materials(_fur_material_table())["clay"]
+        self.assertEqual([shader["shader"] for shader in shaders], ["fur_simple-0", "fur_simple-10101"])
+        self.assertEqual(shaders[0]["uniforms"][0]["value"], [.0234375, 4., 0., 0.])
+        self.assertEqual(shaders[1]["textures"][1], {"sampler": "tCellLookAt", "sourceName": "lookup.tga"})
         verts = bytearray(3 * 0x64)
         for vertex, value in enumerate((0., .75, 1.)):
             struct.pack_into("<f", verts, vertex * 0x64 + 0x60, value)
@@ -75,6 +103,39 @@ class NativePropSourceTests(unittest.TestCase):
         raw.stride = 0x60
         with self.assertRaisesRegex(ValueError, "shell vertex layout"):
             sifac_native_prop._fur_channel(raw)
+
+    def test_fur_inputs_preserve_authored_mips_and_bindings_with_shared_texture_pack(self):
+        model, _, _ = _model()
+        model.materials[0].diffuse_tex = "clay"
+        fur = sifac_native_prop._fur_materials(_fur_material_table())
+        parsed = Object(model=model, hand_fur_materials=fur)
+        hierarchy = {"materials": [{"name": "clay"}], "nodes": [{"submeshes": [{"material": 0, "uv2": [[0, 0]]}]}]}
+        clay = _btx(1, bytes(192))
+        noise = _btx(13, bytes(64 + 16 + 16), 2)
+        lookup = _btx(1, bytes(192))
+        header = b"ARC\0" + bytes(4) + struct.pack("<I", 1) + bytes(36)
+        native = Object(parse_arc=lambda data: [("lookup.btx", 48, len(data) - 48)])
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"SUKUSTA_DIR": directory}):
+            root = Path(directory)
+            (root / "clay.btx").write_bytes(clay)
+            (root / "noise.btx").write_bytes(noise)
+            source = {"path": str(root / "authored.bmarc"), "textureSha256": {"clay": sha256(clay).hexdigest()}}
+            archive = root / "shared.pac"
+            archive.write_bytes(header + lookup)
+            with patch.object(sifac_stage_source, "decoder_modules", return_value=(native, None, None, None)):
+                missing, _ = sifac_native_prop._fur_inputs(parsed, source, hierarchy)
+                self.assertEqual(missing["missingTextures"], ["lookup"])
+                report, payloads = sifac_native_prop._fur_inputs(parsed, {**source, "textureRoot": str(archive)}, hierarchy)
+            self.assertEqual(report["missingTextures"], [])
+            self.assertEqual(report["materials"][0]["drawNodes"], [0])
+            self.assertEqual(report["materials"][0]["shellCoordinate"], {"uvSet": 2, "component": 0})
+            self.assertEqual([row["texture"] for row in report["materials"][0]["passes"][1]["textures"]], ["noise", "lookup"])
+            self.assertEqual(payloads["lookup"], lookup)
+            self.assertEqual(payloads["noise"], noise)
+            self.assertEqual(report["textures"]["noise"]["mips"][2], {"width": 2, "height": 2, "offset": 144, "bytes": 16})
+            self.assertFalse(report["nativeShaderApplied"])
+            with self.assertRaisesRegex(ValueError, "mip bounds"):
+                sifac_native_prop._fur_texture(noise[:-1])
 
     def test_preserves_individual_authored_bind_matrices(self):
         model, mesh, pre = _model()

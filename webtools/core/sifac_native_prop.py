@@ -2,11 +2,12 @@
 
 from hashlib import sha256
 import math
+from pathlib import Path
 from struct import Struct
 
 import numpy as np
 
-from . import sifac_native_stage as stage, sifac_prop_source, sifac_stage_lighting
+from . import sifac_native_stage as stage, sifac_prop_source, sifac_stage_lighting, sifac_stage_source
 
 
 _MAX_DYNAMICS_BYTES = 1024 * 1024
@@ -17,7 +18,15 @@ _U32 = Struct("<I")
 _U64 = Struct("<Q")
 _BMD_TABLES = Struct("<4s4xHh12xI12x4h3I")
 _BMD_MATERIAL = Struct("<4xI28xHB57x")
-_BMD_SHADER = Struct("<4xI40x")
+_BMD_SHADER = Struct("<4xI8xhhBBB25x")
+_BMD_TEXTURE = Struct("<4I32x")
+_BMD_VALUE = Struct("<IIH6x4f")
+_TEXTURE_SIZE = Struct("<HH")
+_FUR_TEXTURE_LAYOUTS = {
+    0: ("BGRA8", 1, 4), 1: ("BGR8", 1, 3), 2: ("B5G6R5", 1, 2), 3: ("B5G5R5A1", 1, 2),
+    4: ("B4G4R4A4", 1, 2), 7: ("BC1", 4, 8), 8: ("BC2", 4, 16), 9: ("BC3", 4, 16),
+    10: ("BC4", 4, 8), 11: ("BC5", 4, 16), 12: ("BC6H", 4, 16), 13: ("BC7", 4, 16), 16: ("R8", 1, 1),
+}
 
 
 def _value(layout, raw, offset):
@@ -96,11 +105,11 @@ def _fur_materials(raw):
         return {}
     if len(raw) < _BMD_TABLES.size:
         raise ValueError("A SIFAC accessory material table is truncated.")
-    _, _, materials, material_at, _, shaders, _, _, _, shader_at, _ = _BMD_TABLES.unpack_from(raw)
-    if (not 0 <= materials <= 1024 or not 0 <= shaders <= 2048
-            or material_at + materials * _BMD_MATERIAL.size > len(raw)
-            or shader_at + shaders * _BMD_SHADER.size > len(raw)):
-        raise ValueError("A SIFAC accessory has invalid material pass bindings.")
+    _, _, materials, material_at, textures, shaders, values, _, texture_at, shader_at, value_at = _BMD_TABLES.unpack_from(raw)
+    for count, offset, layout in ((materials, material_at, _BMD_MATERIAL), (shaders, shader_at, _BMD_SHADER),
+                                  (textures, texture_at, _BMD_TEXTURE), (values, value_at, _BMD_VALUE)):
+        if not 0 <= count <= 2048 or offset + count * layout.size > len(raw):
+            raise ValueError("A SIFAC accessory has invalid material pass bindings.")
 
     def label(offset):
         end = raw.find(b"\0", offset, min(len(raw), offset + 161))
@@ -108,20 +117,37 @@ def _fur_materials(raw):
             raise ValueError("A SIFAC accessory material pass has an invalid name.")
         return raw[offset:end].decode("utf-8")
 
-    names = [label(_BMD_SHADER.unpack_from(raw, shader_at + index * _BMD_SHADER.size)[0]) for index in range(shaders)]
+    records = [_BMD_SHADER.unpack_from(raw, shader_at + index * _BMD_SHADER.size) for index in range(shaders)]
+
+    def read_pass(record):
+        name, first_value, first_texture, mode, value_count, texture_count = record
+        if ((value_count and not 0 <= first_value <= values - value_count)
+                or (texture_count and not 0 <= first_texture <= textures - texture_count)):
+            raise ValueError("A SIFAC accessory fur pass references a missing authored input.")
+        uniforms, bindings = [], []
+        for index in range(first_value, first_value + value_count):
+            offset, flags, size, *lanes = _BMD_VALUE.unpack_from(raw, value_at + index * _BMD_VALUE.size)
+            if size != 16 or not all(math.isfinite(lane) for lane in lanes):
+                raise ValueError("A SIFAC accessory fur uniform is not a finite vec4.")
+            uniforms.append({"name": label(offset), "sourceFlags": flags, "value": lanes})
+        for index in range(first_texture, first_texture + texture_count):
+            identity, offset, _, sampler = _BMD_TEXTURE.unpack_from(raw, texture_at + index * _BMD_TEXTURE.size)
+            bindings.append({"sampler": label(sampler), "sourceName": label(offset) if identity else None})
+        return {"shader": label(name), "sourceMode": mode, "uniforms": uniforms, "textures": bindings}
+
     result = {}
     for index in range(materials):
         name, first, count = _BMD_MATERIAL.unpack_from(raw, material_at + index * _BMD_MATERIAL.size)
         if count != 2:
             continue
-        if first + 2 > len(names):
+        if first + 2 > len(records):
             raise ValueError("A SIFAC accessory material references a missing pass.")
-        passes = names[first:first + 2]
-        if passes[0] in ("fur_simple-0", "fur_simple-1"):
+        passes = records[first:first + 2]
+        if label(passes[0][0]) in ("fur_simple-0", "fur_simple-1"):
             key = label(name)
             if key in result:
                 raise ValueError("A SIFAC fur material has ambiguous pass bindings.")
-            result[key] = tuple(passes)
+            result[key] = [read_pass(record) for record in passes]
     return result
 
 
@@ -262,8 +288,67 @@ def _draw_name(name, index, used):
     return name
 
 
+def _fur_texture(raw):
+    if len(raw) < 40 or raw[:4] != b"btx\0" or raw[23]:
+        raise ValueError("A SIFAC fur input must be a valid 2D BTX texture.")
+    width, height = _TEXTURE_SIZE.unpack_from(raw, 8)
+    sifac_prop_source._add_pixels(0, width, height)
+    layout = _FUR_TEXTURE_LAYOUTS.get(raw[16])
+    additional_levels = raw[18]
+    offset = _value(_U32, raw, 24)
+    if layout is None or additional_levels >= max(width, height).bit_length() or not 40 <= offset < len(raw):
+        raise ValueError("A SIFAC fur texture has an unsupported source mip layout.")
+    format_name, block, block_bytes = layout
+    mips = []
+    for level in range(additional_levels + 1):
+        w, h = max(1, width >> level), max(1, height >> level)
+        size = ((w + block - 1) // block) * ((h + block - 1) // block) * block_bytes
+        mips.append({"width": w, "height": h, "offset": offset, "bytes": size})
+        offset += size
+    if offset != len(raw):
+        raise ValueError("A SIFAC fur texture differs from its authored mip bounds.")
+    return {"sha256": sha256(raw).hexdigest(), "format": format_name, "mips": mips}
+
+
+def _fur_inputs(parsed, source, hierarchy):
+    by_material = {material.name: material for material in parsed.model.materials}
+    materials = []
+    for index, material in enumerate(hierarchy["materials"]):
+        name = material["name"]
+        passes = parsed.hand_fur_materials.get(name)
+        if passes is None:
+            continue
+        diffuse = by_material[name].diffuse_tex
+        encoded = []
+        for shader in passes:
+            slots = [{**binding, "texture": sifac_stage_source._texture_name(binding["sourceName"])
+                      if binding["sourceName"] else None} for binding in shader["textures"]]
+            encoded.append({**shader, "textures": slots})
+        sources = {"diffuse": sifac_prop_source._binding_name(diffuse) if diffuse else None, "passes": encoded}
+        draws = [idx for idx, node in enumerate(hierarchy["nodes"])
+                 if any(draw["material"] == index and "uv2" in draw for draw in node.get("submeshes", []))]
+        if draws:
+            materials.append({"material": index, "name": name, "drawNodes": draws, "shellCoordinate": {"uvSet": 2, "component": 0},
+                              **sources})
+
+    wanted = {material["diffuse"] for material in materials if material["diffuse"]}
+    wanted.update(binding["texture"] for material in materials for shader in material["passes"]
+                  for binding in shader["textures"] if binding["texture"])
+    native, _, _, _ = sifac_stage_source.decoder_modules()
+    texture_root = Path(source["textureRoot"]) if "textureRoot" in source else None
+    meta, raw_inputs = {}, {}
+    for name, raw in sifac_prop_source._texture_data(Path(source["path"]).parent, texture_root, wanted, native):
+        details = _fur_texture(raw)
+        if source["textureSha256"].get(name, details["sha256"]) != details["sha256"]:
+            raise ValueError("A SIFAC fur texture changed during source preparation.")
+        meta[name] = details
+        raw_inputs[name] = raw
+    return {"materials": materials, "textures": meta, "missingTextures": sorted(wanted - meta.keys()),
+            "nativeShaderApplied": False}, raw_inputs
+
+
 def load_accessory(path, *, texture_root=None, dynamics_path=None, expected_sha256=None,
-                   expected_textures=None, expected_dynamics_sha256=None):
+                   expected_textures=None, expected_dynamics_sha256=None, expected_fur_textures=None):
     """Normalize original local source data in memory for an explicit native hand binding."""
     parsed, images, source, notes = sifac_prop_source.read_source(
         path, texture_root=texture_root, expected_sha256=expected_sha256, expected_textures=expected_textures,
@@ -281,8 +366,15 @@ def load_accessory(path, *, texture_root=None, dynamics_path=None, expected_sha2
         raise ValueError("Choose the original SIFAC accessory dynamics source.")
     result = build_accessory(parsed.model, images, groups, bind_palettes=parsed.hand_bind_palettes, fur_shells=parsed.hand_fur_shells)
     if parsed.hand_fur_shells:
-        result["sourceFurPasses"] = parsed.hand_fur_materials
+        result["sourceFurPasses"] = {name: tuple(shader["shader"] for shader in passes)
+                                     for name, passes in parsed.hand_fur_materials.items()}
+        result["sourceFur"], result["sourceFurTextureData"] = _fur_inputs(parsed, source, result["hierarchy"])
         notes.append("Original SIFAC fur shell coordinates were retained. Native rendering requires the source fur shader.")
+        if missing := result["sourceFur"]["missingTextures"]:
+            notes.append("Unresolved original SIFAC fur inputs: " + ", ".join(missing))
+    textures = result.get("sourceFur", {}).get("textures", {})
+    if expected_fur_textures is not None and expected_fur_textures != {name: row["sha256"] for name, row in textures.items()}:
+        raise ValueError("The SIFAC hand prop fur textures have changed since this project was saved.")
     result["propSource"] = source
     result["coverage"].update(sourceAnimationClips=len(parsed.animations), pending=notes)
     return result
