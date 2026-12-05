@@ -391,8 +391,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     _run_later(later)
             if action == "open":
-                data = self._viewer_feature_request({"path"}, token=False)
-                return self._send_json(mv_studio.open_project(data["path"]))
+                return self._api_mv_open()
             if action == "asset":
                 data = self._viewer_feature_request({"path", "kind"}, token=False,
                                                     optional_fields={"motionSource", "cameraTiming", "stageTiming", "stageProgram"})
@@ -433,6 +432,86 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": i18n.tr(str(error), self._lang())}, status=403)
         except (OSError, ValueError, TypeError, OverflowError, SQLiteError) as error:
             return self._send_json({"error": i18n.tr(str(error), self._lang())}, status=400)
+
+    def _api_mv_open(self):
+        import re
+
+        from webtools.core import mv_studio
+
+        data = self._viewer_feature_request({"path"}, token=False,
+                                            optional_fields={"installSongPack", "reviewToken"})
+        path = data["path"]
+        install = "installSongPack" in data or "reviewToken" in data
+        suffix = Path(path).suffix.lower() if isinstance(path, str) else ""
+        archive = suffix in {".zip", ".sifasmv"}
+        review = data.get("reviewToken")
+        if install and (not archive or data.get("installSongPack") is not True
+                        or not isinstance(review, str) or not re.fullmatch(r"[0-9a-f]{64}", review)):
+            raise ValueError("Open and review the MV package before installing it.")
+        if not archive:
+            return self._send_json(mv_studio.open_project(path))
+
+        try:
+            import mv_song_pack
+        except ImportError:
+            if install:
+                return self._send_json({"error": "Installing MV packages requires the Elichika server app."},
+                                       status=501)
+        else:
+            selected = mv_studio._path(path, max_size=mv_song_pack.MAX_ARCHIVE)
+            if install or mv_song_pack.is_song_pack(selected):
+                self._require_local_tools_host("Open 3D MV at the local app address before installing an MV package.")
+                if install:
+                    return self._start_mv_song_install(selected, review)
+                metadata = mv_song_pack.describe(selected, include_sha256=True)
+                review_token = metadata.pop("sha256")
+                return self._send_json({"songPack": metadata, "reviewToken": review_token})
+            if suffix == ".zip":
+                from webtools.core import mv_studio_pack
+
+                if mv_studio_pack.is_legacy_zip(selected):
+                    return self._send_json({"timelinePack": True})
+
+        if suffix == ".sifasmv":
+            mv_studio._path(path)
+            return self._send_json({"timelinePack": True})
+        return self._send_json(mv_studio.open_project(path))
+
+    def _start_mv_song_install(self, selected, review):
+        try:
+            from adminui.jobs import JobManager as GuardedJobManager
+            from adminui.serverctl import whole_job_server
+            from adminui.tools.mv_timeline import install_song_path
+            from database_maintenance import guard
+        except ImportError:
+            return self._send_json({"error": "Installing MV packages requires the Elichika server app."}, status=501)
+
+        root = Path(getattr(MANAGER, "_runtime_root", Path.cwd())).resolve()
+        language = self._lang()
+        job = MANAGER.create("mv_song_install")
+
+        def install(current):
+            result = install_song_path(current, selected, lang=language, root=root, expected_sha256=review)
+            if result is None:
+                return i18n.tr("MV installation cancelled.", language)
+            target = {key: result[key] for key in ("region", "platform", "liveId", "assetId", "pickerStageId",
+                                                   "nativeDifficultyId", "target")}
+            current.emit({"type": "installed-mv", "installedMv": target})
+            return i18n.tr("MV installed.", language)
+
+        if isinstance(MANAGER, GuardedJobManager):
+            MANAGER.run_async(job, install)
+        else:
+            # The standalone WebUI normally uses the lightweight jobs manager.
+            def guarded_install(current):
+                with whole_job_server(current.log) as lifecycle:
+                    with guard(root):
+                        summary = install(current)
+                        lifecycle.successful = not current.should_stop()
+                return summary
+
+            MANAGER.run_async(job, guarded_install)
+        return self._send_json({"job_id": job.id})
 
     def _stream_mv_game(self, load_game, progress=False, **options):
         from webtools.core.mv_studio_progress import ImportCancelled

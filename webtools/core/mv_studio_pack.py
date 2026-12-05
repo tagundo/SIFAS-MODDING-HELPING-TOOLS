@@ -140,6 +140,16 @@ def read(path):
             raise error from None
 
 
+def is_legacy_zip(path):
+    """Recognize the standard legacy filename without staging or decoding a timeline."""
+    try:
+        legacy_name = module().LEGACY_TXT
+        with zipfile.ZipFile(path) as archive:
+            return any(entry.filename.lower() == legacy_name for entry in archive.infolist())
+    except (ValueError, *_DAMAGED):
+        return False
+
+
 # ---------------------------------------------------------------- the exporting MV Studio
 
 def editor_keywords(pack, previous=None):

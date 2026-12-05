@@ -267,14 +267,14 @@ def _native(project):
     return source if source is not None and hashlib.sha256(source).hexdigest().encode("ascii") == digest else None
 
 
-def _path(value):
+def _path(value, *, max_size=PACKAGE_BYTES):
     if not isinstance(value, str) or not value or len(value) > 4096:
         raise ValueError("Choose an MV project or an asset file.")
     selected = Path(value).expanduser()
     path = selected.resolve()
     if selected.is_symlink() or not filebrowser.is_within_allowed(path):
         raise PermissionError("The selected MV file is outside the allowed folders.")
-    if not path.is_file() or not 0 < path.stat().st_size <= PACKAGE_BYTES:
+    if not path.is_file() or not 0 < path.stat().st_size <= max_size:
         raise ValueError("The selected MV file is empty or exceeds the import limit.")
     return path
 
