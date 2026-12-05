@@ -9,10 +9,15 @@ from . import sifac_actor_motion as actor, sifac_native_prop
 
 
 SAMPLE_RATE = 60
+_SUBSTEPS = 4
 _MAX_TICKS = SAMPLE_RATE * 360
 _MAX_JOINTS = 128
-_GRAVITY_STEP = np.array([0., -9.80665 / SAMPLE_RATE**2, 0.])
+_GRAVITY_STEP = np.array([0., -9.80665 / (SAMPLE_RATE * _SUBSTEPS)**2, 0.])
 _REFLECT_ROTATION = np.array([-1., -1., 1., 1.])
+# An exporter stability limit, separate from the original authored bend limits.
+# It bounds local segment tip speed through projections at sudden parent turns.
+_MAX_LOCAL_TURN = math.radians(480 / (SAMPLE_RATE * _SUBSTEPS))
+_MAX_LOCAL_TURN_COS = math.cos(_MAX_LOCAL_TURN)
 
 
 @dataclass(frozen=True)
@@ -81,29 +86,50 @@ def _segments(groups, parents, offsets):
                 length = float(np.linalg.norm(offsets[child]))
                 if not 1e-5 <= length <= 1.0:
                     raise ValueError("An accessory spring segment has an invalid rest length.")
-                segments[joint] = Segment(offsets[child] / length, length, velocity, pull,
+                # Preserve source damping over one 60 Hz frame. A spherical
+                # spring impulse scales with the squared integration interval.
+                retention = velocity ** (1 / _SUBSTEPS)
+                rest_pull = 1 if pull == 1 else pull / _SUBSTEPS**2
+                segments[joint] = Segment(offsets[child] / length, length, retention, rest_pull,
                                           math.cos(limit), math.sin(limit))
     if not 1 <= len(segments) <= _MAX_JOINTS:
         raise ValueError("The source accessory has no supported spring segments.")
     return segments
 
 
-def _step(segment, rest_axis, anchor, tip, previous):
-    settled = anchor + rest_axis * segment.length
-    predicted = tip + segment.retention * (tip - previous) + _GRAVITY_STEP
-    offset = predicted + segment.rest_pull * (settled - predicted) - anchor
-    distance = float(np.linalg.norm(offset))
-    direction = offset / distance if distance > 1e-10 else rest_axis
-    c = float(direction @ rest_axis)
-    if c < segment.swing_cos:
-        tangent = direction - c * rest_axis
+def _clamp_direction(direction, axis, cosine, sine):
+    dot = float(direction @ axis)
+    if dot >= cosine:
+        return direction
+    tangent = direction - dot * axis
+    length = float(np.linalg.norm(tangent))
+    if length < 1e-10:
+        tangent = np.eye(3)[np.argmin(np.abs(axis))]
+        tangent = tangent - (tangent @ axis) * axis
         length = float(np.linalg.norm(tangent))
-        if length < 1e-10:
-            tangent = np.eye(3)[np.argmin(np.abs(rest_axis))]
-            tangent = tangent - (tangent @ rest_axis) * rest_axis
-            length = float(np.linalg.norm(tangent))
-        direction = segment.swing_cos * rest_axis + (segment.swing_sin / length) * tangent
-    return anchor + segment.length * direction, direction
+    return cosine * axis + (sine / length) * tangent
+
+
+def _step(segment, rest, anchor, state):
+    rest_axis = rest @ segment.axis
+    if state is None or segment.rest_pull == 1:
+        return rest_axis, (anchor, np.zeros(3), rest_axis, np.zeros(3), segment.axis)
+    old_anchor, old_step, old_direction, velocity, old_local = state
+    anchor_step = anchor - old_anchor
+    # A moving pivot contributes its second difference as an inertial force.
+    # Tangential integration has no division by a predicted tip-anchor length.
+    force = (_GRAVITY_STEP - (anchor_step - old_step)) / segment.length
+    motion = segment.retention * velocity + force + segment.rest_pull * (rest_axis - old_direction)
+    tangent = motion - (motion @ old_direction) * old_direction
+    direction = old_direction + tangent
+    direction /= np.linalg.norm(direction)
+    local = _clamp_direction(rest.T @ direction, segment.axis, segment.swing_cos, segment.swing_sin)
+    local = _clamp_direction(local, old_local, _MAX_LOCAL_TURN_COS, math.sin(_MAX_LOCAL_TURN))
+    direction = rest @ local
+    # Record only the angular displacement that survived the constraints.
+    velocity = direction - old_direction
+    velocity -= (velocity @ direction) * direction
+    return direction, (anchor, anchor_step, direction, velocity, local)
 
 
 def bake_ribbon_motion(model, dynamics, socket_frames, *, first_frame=0):
@@ -150,10 +176,15 @@ def bake_ribbon_motion(model, dynamics, socket_frames, *, first_frame=0):
             required.add(name)
     order = [name for name in order if name in required]
     sampled = {name: np.empty((ticks - first_frame, 3, 3)) for name in segments}
-    current, previous = {}, {}
+    states = {}
     length_error = 0.
-    for tick, pose in enumerate(socket_frames):
-        stage = {None: (pose[:3, :3], pose[:3, 3])}
+    grid = np.arange(ticks)
+    dense_grid = np.arange((ticks - 1) * _SUBSTEPS + 1) / _SUBSTEPS
+    socket_rotation = actor._basis(actor._sample((grid, actor._continuous(actor._quaternions(driver))), dense_grid,
+                                                 angular=True))
+    socket_position = actor._sample((grid, socket_frames[:, :3, 3]), dense_grid)
+    for step, (rotation, position) in enumerate(zip(socket_rotation, socket_position, strict=True)):
+        stage = {None: (rotation, position)}
         for name in order:
             parent_rotation, parent_position = stage[parents[name]]
             anchor = parent_position + parent_rotation @ offsets[name]
@@ -163,18 +194,13 @@ def bake_ribbon_motion(model, dynamics, socket_frames, *, first_frame=0):
                 stage[name] = rest, anchor
                 continue
             axis = rest @ segment.axis
-            tip = current.get(name)
-            if tip is None:
-                tip = previous[name] = anchor + axis * segment.length
-                target, direction = tip, axis
-            else:
-                target, direction = _step(segment, axis, anchor, tip, previous[name])
-            current[name], previous[name] = target, tip
+            direction, states[name] = _step(segment, rest, anchor, states.get(name))
+            target = anchor + direction * segment.length
             length_error = max(length_error, abs(float(np.linalg.norm(target - anchor)) - segment.length))
             absolute = actor._aim_rest(axis, direction) @ rest
             stage[name] = absolute, anchor
-            if tick >= first_frame:
-                sampled[name][tick - first_frame] = parent_rotation.T @ absolute
+            if step % _SUBSTEPS == 0 and step >= first_frame * _SUBSTEPS:
+                sampled[name][step // _SUBSTEPS - first_frame] = parent_rotation.T @ absolute
 
     result = {}
     for name, matrices in sampled.items():

@@ -55,9 +55,20 @@ class SourceRibbonTests(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(q, axis=1), 1., atol=1e-7)
         self.assertTrue(np.isfinite(q).all())
         self.assertLess(q[85, 2], -.01)  # World gravity from a horizontal authored rest axis.
-        self.assertGreater(np.max(np.abs(q[90:150, 1] - q[85, 1])), .02)  # Mount translation has inertia.
+        self.assertGreater(np.max(np.abs(q[90:150, 1] - q[85, 1])), .01)  # Mount translation has inertia.
         np.testing.assert_allclose(q[85], q[-1], atol=2e-4)  # Settles after mount stops moving.
         self.assertGreaterEqual(np.min(q[:, 3]), np.cos(np.radians(45 / 2)) - 1e-7)
+
+    def test_hard_pivot_turn_has_bounded_local_velocity(self):
+        raw, model = _source()
+        sockets = np.broadcast_to(np.eye(4), (181, 4, 4)).copy()
+        sockets[60:100, 2, 3] = .5
+        q = sifac_prop_dynamics.bake_ribbon_motion(model, raw, sockets)["rotationTracks"]["Ribbon"].astype(float)
+        q /= np.linalg.norm(q, axis=1, keepdims=True)
+        swings = np.degrees(2 * np.arccos(np.abs(np.sum(q[1:] * q[:-1], axis=1)).clip(0, 1)))
+        self.assertGreater(float(swings[59:64].max()), 2.)
+        self.assertLess(float(swings.max()), 12.)
+        self.assertLess(float(swings[-30:].max()), .01)
 
     def test_rejects_invalid_socket_basis(self):
         raw, model = _source()
