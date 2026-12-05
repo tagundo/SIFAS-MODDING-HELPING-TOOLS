@@ -487,15 +487,24 @@ def _asset(path, kind, *, stage_bindings=(), camera_timing=None, stage_timing=No
 
         _, bmarc, _, _ = sifac_stage_source.decoder_modules()
         timing = camera_timing if camera_timing is not None else {}
-        if not isinstance(timing, dict) or timing.keys() - {"start", "sourceStartFrame", "duration"}:
+        if not isinstance(timing, dict) or timing.keys() - {"start", "sourceStartFrame", "duration", "nativeToken"}:
             raise ValueError("Choose valid timing for the SIFAC camera.")
         with path.open("rb") as stream:
             raw = stream.read(mv_studio_sifac_camera.MAX_FILE_BYTES + 1)
-        result["cameraTrack"] = mv_studio_sifac_camera.build_track(
+        track = mv_studio_sifac_camera.build_track(
             raw, parse_bscam=bmarc.parse_bscam, track_id="camera:" + row["id"], name=path.stem,
             timeline_start=timing.get("start", 0), source_axes="right-handed-y-up-reflect-z", source_forward="negative-z",
             meters_per_unit=1.0, source_fov="vertical-degrees", source_start_frame=timing.get("sourceStartFrame", 0),
             playback_duration=timing.get("duration"))
+        if "nativeToken" in timing:
+            from . import mv_studio_timeline
+
+            native = _native({"token": timing["nativeToken"]})
+            if native is None:
+                raise ValueError("Reopen the original native timeline before replacing its camera.")
+            document = mv_studio_timeline.parse_timeline(native, label)
+            track = mv_studio_sifac_camera.bind_native_track(raw, document["tracks"], track)
+        result["cameraTrack"] = track
         row["sourceFormat"] = "sifac-bscam"
         row["sourceTiming"] = {"sourceStartFrame": timing.get("sourceStartFrame", 0), "start": timing.get("start", 0)}
     elif kind in _PREVIEW_KIND:

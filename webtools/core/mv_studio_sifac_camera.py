@@ -1,4 +1,4 @@
-"""Adapt a BSCAM source to a binding-less camera track in the MV editor."""
+"""Adapt a BSCAM source to an editable or native MV camera track."""
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
@@ -173,3 +173,57 @@ def build_track(raw: bytes, *, parse_bscam, track_id: str, name: str, timeline_s
         events.append({"id": f"{track_id}:{number}", "label": f"{name} {number}", "start": shot_start,
                        "duration": duration, "values": {"keyframes": frames}, "editableValues": ["keyframes"]})
     return {"id": track_id, "kind": "camera", "label": name, "events": events}
+
+
+def bind_native_track(raw, tracks, source):
+    """Replace the native MainCamera shots with the source's complete 60 Hz frames."""
+    rate, _, _ = _preflight(raw)
+    if rate != 60:
+        raise ValueError("Import a 60 Hz BSCAM source for the native MV camera.")
+    main = [track for track in tracks if track["kind"] == "camera"
+            and track.get("binding", "").endswith("/Cameras/MainCamera")]
+    if len(main) != 1:
+        raise ValueError("This native timeline needs one bound main camera track.")
+    track, = main
+    timing = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0.,
+              "blendIn": -1., "blendOut": -1., "preExtrapolationMode": 0,
+              "postExtrapolationMode": 0, "preExtrapolationTime": 0., "postExtrapolationTime": 0.}
+    origin = dict.fromkeys("xyz", 0.)
+    template = next((event for event in track["events"]
+                     if {"keyframes", *timing} <= set(event["editableValues"])
+                     and event["values"].get("playableClass") == "AnimationPlayableAsset"
+                     and event["values"]["clipIn"] == 0 and event["values"]["timeScale"] == 1
+                     and len(event["values"]["keyframes"]) > 1
+                     and event["values"]["keyframes"][1]["time"] == 1 / rate
+                     and event["values"].get("m_Position") == origin
+                     and event["values"].get("m_EulerAngles") == origin
+                     and event["values"].get("m_RemoveStartOffset") == 0), None)
+    if template is None:
+        raise ValueError("The native main camera has no editable, untrimmed 60 Hz shot.")
+
+    events = []
+    # When a soundtrack stops between frames, retain the last complete source
+    # frame. Each earlier boundary is a cut and must remain on the source grid.
+    start = source["events"][0]["start"]
+    for index, shot in enumerate(source["events"]):
+        frame_count = math.floor(shot["duration"] * rate + 1e-7)
+        if not frame_count:
+            continue
+        duration = frame_count / rate
+        relative_start = round((shot["start"] - start) * rate)
+        points = shot["values"]["keyframes"][:frame_count + 1]
+        if (len(points) != frame_count + 1
+                or any(abs(point["time"] * rate - i) > 1e-6 for i, point in enumerate(points))
+                or index < len(source["events"]) - 1 and abs(shot["duration"] * rate - frame_count) > 1e-6):
+            raise ValueError("The BSCAM shots do not match the native camera frame grid.")
+        values = {**template["values"], **timing,
+                  "keyframes": [{**point, "time": min(duration, i / rate)} for i, point in enumerate(points)]}
+        event = {**template, "label": shot["label"], "start": start + relative_start / rate,
+                 "duration": duration, "values": values}
+        if events:
+            event.update(id=f"{track['id']}:u{len(events)}", sourceEvent=template["id"])
+            event["editableValues"] = [key for key in event["editableValues"] if key in timing or key == "keyframes"]
+        events.append(event)
+    if not events:
+        raise ValueError("The native camera needs at least one complete source frame.")
+    return {**track, "events": events}

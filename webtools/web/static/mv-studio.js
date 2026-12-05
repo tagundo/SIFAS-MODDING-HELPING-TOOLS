@@ -504,11 +504,17 @@
     if (stage?.glb && !project.nativeTimeline) renderStageSourceCues(box, stage, takes);
     const choice = make("select", null, { id: "mv-asset-kind" });
     const standalone = project.source?.kind === "mod" && !project.nativeTimeline;
-    const available = assetKinds.filter(([id]) => standalone || id !== "camera" && id !== "stageTimeline");
+    const nativeCamera = project.nativeTimeline && project.tracks.some(track => track.kind === "camera" &&
+      /\/Cameras\/MainCamera$/.test(track.binding || "") && track.events.some(event => event.editableValues?.includes("keyframes")));
+    const available = assetKinds.filter(([id]) => {
+      if (id === "camera") return standalone || nativeCamera;
+      return id !== "stageTimeline" || standalone;
+    });
     if (!available.some(([id]) => id === assetKind)) assetKind = "stage";
     replaceOptions(choice, available.map(([id, label]) => ({ id, label })), assetKind);
     choice.addEventListener("change", () => { assetKind = choice.value; renderAssets(); });
-    const add = button(t("Import MV asset"), () => importAsset(assetKind), { id: "mv-add-asset" });
+    const add = button(t(nativeCamera && assetKind === "camera" ? "Replace main camera" : "Import MV asset"),
+      () => importAsset(assetKind), { id: "mv-add-asset" });
     add.disabled = !!pending;
     box.append(field("Asset type", choice));
     if (assetKind === "camera") {
@@ -2655,10 +2661,11 @@
     const activeProject = project;
     let cameraTiming;
     if (kind === "camera") {
-      cameraTiming = { start: time, sourceStartFrame: cameraSourceFrame };
+      cameraTiming = { start: project.nativeTimeline ? 0 : time, sourceStartFrame: cameraSourceFrame };
+      if (project.nativeTimeline) cameraTiming.nativeToken = project.token;
       const end = project.soundtrack?.duration;
       if (cameraFitSoundtrack && finite(end)) {
-        const remaining = end - audioOffset() - time;
+        const remaining = end - audioOffset() - cameraTiming.start;
         if (remaining < .001) { report(t("Move the playhead before the end of the soundtrack."), true); return; }
         cameraTiming.duration = remaining;
       }
@@ -2703,7 +2710,14 @@
           }
         }
         if (response.cameraTrack) {
-          next.tracks.push(response.cameraTrack);
+          if (cameraTiming?.nativeToken) {
+            const track = next.tracks.find(item => item.id === response.cameraTrack.id);
+            if (!track) throw new Error("The native main camera track is missing.");
+            const shots = next.editor?.camera?.shots;
+            if (shots) for (const event of track.events) delete shots[event.id];
+            track.events = response.cameraTrack.events;
+            next.assets = next.assets.filter(asset => asset.kind !== "camera" || asset.id === response.asset.id);
+          } else next.tracks.push(response.cameraTrack);
           for (const event of response.cameraTrack.events) next.duration = Math.max(next.duration, event.start + event.duration);
         }
         if (response.stageTracks) {

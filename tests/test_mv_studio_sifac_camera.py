@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from webtools.core import mv_studio, mv_studio_sifac_camera, sifac_stage_source
+from webtools.core import mv_studio, mv_studio_sifac_camera, mv_studio_timeline, sifac_stage_source
 
 
 def synthesize(*, end=8, fps=60, translation=(), rotation=(), fov=()):
@@ -130,6 +130,41 @@ class SifacCameraTrackTests(unittest.TestCase):
             result = mv_studio._asset(path, "camera", camera_timing={"start": 0, "sourceStartFrame": 2})
         self.assertEqual(result["asset"]["sourceTiming"], {"start": 0, "sourceStartFrame": 2})
         self.assertEqual(result["cameraTrack"]["events"][0]["values"]["keyframes"][0]["position"][0], 2)
+
+    def test_native_camera_import_reuses_main_camera_slots_and_preserves_cuts(self):
+        data, parser = sample_source()
+        modules = None, SimpleNamespace(parse_bscam=parser), None, None
+        track_id = "camera-donor"
+        values = {key: 0 for key in mv_studio_timeline._TIMING_NATIVE}
+        values.update(timeScale=1, blendIn=-1, blendOut=-1, postExtrapolationTime=1 / 60,
+                      m_Position=dict.fromkeys("xyz", 0), m_EulerAngles=dict.fromkeys("xyz", 0),
+                      m_RemoveStartOffset=0, asset="native:123", playableClass="AnimationPlayableAsset",
+                      keyframes=[{"time": 0}, {"time": 1 / 60}])
+        template = {"id": track_id + ":0", "label": "Donor", "start": 0, "duration": 1 / 60,
+                    "values": values, "editableValues": [*mv_studio_timeline._TIMING_NATIVE, "keyframes"]}
+        native = {"id": track_id, "kind": "camera", "nativeClass": "AnimationTrack",
+                  "binding": "/EntryPoint/Live/Cameras/MainCamera", "events": [template]}
+        with TemporaryDirectory() as directory, \
+                patch.object(sifac_stage_source, "decoder_modules", return_value=modules), \
+                patch.object(mv_studio, "_native", return_value=b"native"), \
+                patch.object(mv_studio_timeline, "parse_timeline", return_value={"tracks": [native]}):
+            path = Path(directory) / "authored.bscam"
+            path.write_bytes(data)
+            result = mv_studio._asset(path, "camera", camera_timing={"nativeToken": "native", "duration": 7.5 / 60})
+        replacement = result["cameraTrack"]
+        self.assertEqual(native["binding"], replacement["binding"])
+        pairs = list(mv_studio_timeline._event_pairs(native, replacement["events"]))
+        self.assertEqual([before["values"]["asset"] for before, after in pairs], ["native:123"] * 3)
+        first, second, third = replacement["events"]
+        self.assertEqual([event["id"] for event in replacement["events"]],
+                         [track_id + ":0", track_id + ":u1", track_id + ":u2"])
+        self.assertEqual((first["values"]["keyframes"][-1]["position"][0],
+                          second["values"]["keyframes"][0]["position"][0]), (2, 8))
+        self.assertEqual((second["values"]["keyframes"][-1]["fov"],
+                          third["values"]["keyframes"][0]["fov"]), (45, 60))
+        self.assertAlmostEqual(third["start"] + third["duration"], 7 / 60)
+        self.assertEqual(template["values"]["postExtrapolationTime"], 1 / 60)
+        self.assertEqual(first["values"]["postExtrapolationTime"], 0)
 
     def test_invalid_inputs_fail_before_returning_a_track(self):
         data, parser = sample_source()

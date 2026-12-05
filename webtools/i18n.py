@@ -3122,6 +3122,7 @@ _MV_STUDIO_TRANSLATIONS = {
     "Download MV project": ("MV 프로젝트 다운로드", "MVプロジェクトをダウンロード"),
     "No MV is open.": ("열린 MV가 없습니다.", "MVが開かれていません。"),
     "Import MV asset": ("MV 에셋 불러오기", "MVアセットを読み込む"),
+    "Replace main camera": ("메인 카메라 교체", "メインカメラを置き換える"),
     "Asset type": ("에셋 종류", "アセットの種類"),
     "Performer outfit": ("출연자 의상", "出演者の衣装"),
     "Performers": ("출연자", "出演者"),
