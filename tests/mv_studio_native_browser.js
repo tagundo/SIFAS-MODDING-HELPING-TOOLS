@@ -131,6 +131,7 @@ async function run() {
   const library = fs.mkdtempSync(path.join(os.tmpdir(), "mv-native-editor-"));
   fs.mkdirSync(path.join(library, "modded"));
   fs.writeFileSync(path.join(library, "modded/original.json"), "{}");
+  fs.writeFileSync(path.join(library, "modded/external-stage.json"), "{}");
   fs.writeFileSync(path.join(library, "modded/local.json"), "{}");
   const socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
@@ -271,6 +272,10 @@ async function run() {
           values: { asset: "local-effect", playableClass: "CustomControlClip" } }] }]
     };
     const archives = new Map();
+    archives.set("external-stage.json", {
+      ...fullProject,
+      assets: [{ id: "deadbeefdeadbeef", kind: "stage", label: "External stage", previewUrl: fullProject.stage.glb }],
+    });
     let installedImport = false, rejectStockImport = false;
     await page.route("**/api/mv-studio/game-stream?*", (route) => {
       const request = route.request().postDataJSON();
@@ -715,6 +720,13 @@ async function run() {
       await page.locator("#mv-open").click();
       await page.locator("#picker-entries li").filter({ hasText: name }).click();
     };
+    await openDraft("external-stage.json");
+    await page.waitForFunction(() => MVStudio.getState().project?.assets[0]?.label === "External stage");
+    await page.locator("#mv-native-toggle").click();
+    await page.getByText("Use Web preview to play the imported media in this project.").waitFor();
+    assert(await page.locator("#mv-native-open").isHidden());
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
+    await page.locator("#mv-native-toggle").click();
     await openDraft("original.json");
     await page.waitForFunction(() => MVStudio.getState().project?.source.kind === "game");
     assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);

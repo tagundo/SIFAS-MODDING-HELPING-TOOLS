@@ -26,6 +26,7 @@
     "The original engine has not confirmed that it closed.": ["원본 엔진이 종료를 확인하지 않았습니다.", "元のゲームエンジンの終了を確認できませんでした。"],
     "This MV has no available game stage.": ["이 MV에 실행할 수 있는 게임 스테이지가 없습니다.", "このMVには再生できるゲームステージがありません。"],
     "Load a game MV to use the original renderer.": ["원본 엔진을 사용하려면 게임 MV를 불러오세요.", "元のゲームエンジンを使うにはゲームのMVを読み込んでください。"],
+    "Use Web preview to play the imported media in this project.": ["이 프로젝트에 가져온 에셋을 재생하려면 웹 미리보기를 사용하세요.", "このプロジェクトの取り込み素材を再生するにはWebプレビューを使ってください。"],
     "Import this MV for the connected game's region and platform.": ["연결된 게임의 리전과 플랫폼으로 이 MV를 불러오세요.", "接続中のゲームと同じ地域・プラットフォームのMVを読み込んでください。"],
     "Reload native MV": ["원본 MV 다시 열기", "ゲームのMVを再読み込み"],
     "Reopen native preview": ["원본 미리보기 다시 열기", "ゲームのプレビューを開き直す"],
@@ -43,6 +44,18 @@
     const source = project?.source;
     return source?.kind === "game" && ["gl", "jp"].includes(source.region)
       && int(source.liveId, 1) && int(source.assetId, 1) ? source : null;
+  }
+
+  function hasImportedMedia(project) {
+    return project?.assets?.some((asset) => {
+      // Catalog assets have sequential IDs. Individual file imports use 16 hex digits.
+      const url = asset?.previewUrl;
+      if (!url || !/^[0-9a-f]{16}$/.test(asset.id)) return false;
+      if (asset.kind === "stage") return project.stage?.glb === url;
+      if (asset.kind === "audio") return project.soundtrack?.url === url;
+      if (asset.kind === "performer" || asset.kind === "outfit") return project.performers?.some((actor) => actor.glb === url);
+      return ["effect", "props", "background"].includes(asset.kind);
+    }) === true;
   }
 
   function nativeTargets(catalog, source) {
@@ -228,6 +241,7 @@
     let preferredPlatform = null, rendererChosen = false;
     const rendererChoiceKey = () => preferredPlatform === "ios" ? "elichika.mv.iosRenderer" : "elichika.mv.androidRenderer";
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, closing = false, notice = "";
+    let importedMedia = false;
     let autoOpenProject = null;
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
     let visibilityVersion = 0, transportNotice = "";
@@ -238,7 +252,7 @@
     const capable = (name) => status?.available && status.actions.includes(name);
     const matchingProfile = () => source && (!status?.platform || status.platform === source.platform)
       && (!status?.region || status.region === source.region) && (!source.originalBeforeMod || status?.stockCatalogAvailable);
-    const ready = () => active && status?.available && status.phase === "ready" && status.session && opened
+    const ready = () => active && !importedMedia && status?.available && status.phase === "ready" && status.session && opened
       && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId
       && (opened.stockCatalog === true) === (source.originalBeforeMod === true);
     const can = (command) => Boolean(!closing && ready() && capable(command));
@@ -261,7 +275,7 @@
         ? capable("reload") ? "Reload native MV" : "Reopen native preview"
         : "Open native MV");
       const canOpen = capable("open") && (!opened || capable("close"));
-      open.disabled = pending || locked || !selected || !matchingProfile() || unsupportedQuality()
+      open.disabled = pending || locked || importedMedia || !selected || !matchingProfile() || unsupportedQuality()
         || status?.phase === "opening" || !(canOpen || sameStage() && capable("reload"));
       apply.hidden = !active || !project?.nativeTimeline || !matchingProfile();
       apply.disabled = pending || locked;
@@ -368,10 +382,11 @@
       catalog?.abort();
       const owner = ++generation;
       list = []; selected = null; fillChoices();
-      notice = source ? "" : "Load a game MV to use the original renderer.";
-      pending = Boolean(matchingProfile());
+      notice = importedMedia ? "Use Web preview to play the imported media in this project."
+        : source ? "" : "Load a game MV to use the original renderer.";
+      pending = !importedMedia && Boolean(matchingProfile());
       render();
-      if (!matchingProfile()) return;
+      if (!pending) return;
       const request = catalog = new AbortController(), expected = source;
       try {
         const data = await options.catalog(expected.region, request.signal);
@@ -598,7 +613,7 @@
     }
 
     function updateViewport() {
-      const canPublish = () => !closing && opened && capable("viewport") && status?.session
+      const canPublish = () => !closing && !importedMedia && opened && capable("viewport") && status?.session
         && (status.phase === "opening" || status.phase === "ready");
       if (!visible || !active || !canPublish()) compositeViewport(null);
       if (status?.platform === "android" && document.hidden) {
@@ -686,7 +701,7 @@
       setProject: (value) => {
         if (project === value) return;
         autoOpenProject = null;
-        project = value; source = nativeSource(value);
+        project = value; source = nativeSource(value); importedMedia = hasImportedMedia(value);
         if (!active) return;
         if (!opened) { prepare(); return; }
         list = []; selected = null; fillChoices();
