@@ -11,7 +11,9 @@ _FPS = 60
 _ORDINARY_BLINK = 100  # SIFAC facial_100_blink
 _CLOSED_LIDS = 1       # SIFAS LiveFacial_eye_001
 _CAMERA = 21
-_DIRECTIONS = {1: 33, 2: 34, 3: 31, 4: 32, 5: 35, 6: 36}
+# SIFAC fixed look ordinals begin at Up and proceed through UpperLeft.
+# SIFAS has no dedicated fixed pose for either lower diagonal (3 or 5).
+_DIRECTIONS = {0: 31, 1: 35, 2: 33, 4: 32, 6: 34, 7: 36}
 _TIMING = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0., "blendIn": -1., "blendOut": -1.,
            "preExtrapolationMode": 0, "postExtrapolationMode": 0, "preExtrapolationTime": 0., "postExtrapolationTime": 0.}
 
@@ -51,7 +53,7 @@ def gaze_cues(timeline, *, audio_lead, duration):
     """
     lead = _clock(audio_lead, duration)
     commands = [row for row in timeline["events"] if row["opcode"] == 21]
-    cues, seen, unsupported, neutral = [], set(), set(), set()
+    cues, seen, unsupported = [], set(), set()
     for row, first, last in _active_gaze(commands):
         start, stop = lead + first / _FPS, min(duration, lead + last / _FPS)
         if start >= stop:
@@ -59,9 +61,6 @@ def gaze_cues(timeline, *, audio_lead, duration):
         values = row["values"]
         mode, direction = values["lookType"], values["lookParamX"]
         source = row["index"]
-        if mode == 2 and direction == 0:
-            neutral.add(source)
-            continue
         target = _CAMERA if mode == 0 else _DIRECTIONS.get(direction) if mode == 2 else None
         if target is None:
             unsupported.add(source)
@@ -72,7 +71,7 @@ def gaze_cues(timeline, *, audio_lead, duration):
         else:
             cues.append({"sourceEvent": source, "start": start, "stop": stop, "target": target})
     return cues, {"sourceCommands": len(commands), "boundCommands": len(seen), "nativeIntervals": len(cues),
-                  "neutralCommands": len(neutral), "unsupportedCommands": len(unsupported)}
+                  "neutralCommands": 0, "unsupportedCommands": len(unsupported)}
 
 
 def _blink_curve(animation):

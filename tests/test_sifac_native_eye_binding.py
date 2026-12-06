@@ -18,18 +18,29 @@ def _lane(kind, native_class, fields, count=2):
 
 
 class SifacEyeBindingTests(unittest.TestCase):
-    def test_emits_latest_active_gaze_with_neutral_and_unsupported_gaps(self):
+    def test_emits_latest_active_gaze_with_unsupported_lower_diagonal_gap(self):
         timeline = {"events": [
             _event(0, 21, 30, 120, lookType=0, lookParamX=0),
             _event(1, 21, 60, 30, lookType=2, lookParamX=6),
             _event(2, 21, 90, 15, lookType=2, lookParamX=7),
-            _event(3, 21, 120, 15, lookType=2, lookParamX=0),
+            _event(3, 21, 120, 15, lookType=2, lookParamX=5),
         ]}
         cues, coverage = eyes.gaze_cues(timeline, audio_lead=1000, duration=3.4)
         self.assertEqual([(c["start"], c["stop"], c["target"]) for c in cues],
-                         [(1.5, 2, 21), (2, 2.5, 36), (2.75, 3, 21), (3.25, 3.4, 21)])
-        self.assertEqual(coverage, {"sourceCommands": 4, "boundCommands": 2, "nativeIntervals": 4,
-                                    "neutralCommands": 1, "unsupportedCommands": 1})
+                         [(1.5, 2, 21), (2, 2.5, 34), (2.5, 2.75, 36), (2.75, 3, 21), (3.25, 3.4, 21)])
+        self.assertEqual(coverage, {"sourceCommands": 4, "boundCommands": 3, "nativeIntervals": 5,
+                                    "neutralCommands": 0, "unsupportedCommands": 1})
+
+    def test_uses_source_angle_ordinals_and_keeps_look_targets_separate(self):
+        timeline = {"events": [
+            _event(index, 21, index * 60, 60, lookType=2, lookParamX=index, lookParamY=6, lookTarget=2)
+            for index in range(8)
+        ] + [_event(8, 21, 480, 60, lookType=1, lookParamX=7, lookParamY=0, lookTarget=2)]}
+        cues, coverage = eyes.gaze_cues(timeline, audio_lead=0, duration=9.)
+        self.assertEqual([(c["sourceEvent"], c["target"]) for c in cues],
+                         [(0, 31), (1, 35), (2, 33), (4, 32), (6, 34), (7, 36)])
+        self.assertEqual(coverage, {"sourceCommands": 9, "boundCommands": 6, "nativeIntervals": 6,
+                                    "neutralCommands": 0, "unsupportedCommands": 3})
 
     def test_ordinary_blink_preserves_source_clock_and_linear_key_weights(self):
         shape = {"fps": 60, "endFrame": 6, "tracks": [{"curves": [[{"frame": 0, "weight": 0.},
