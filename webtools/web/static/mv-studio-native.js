@@ -27,6 +27,8 @@
     "This MV has no available game stage.": ["이 MV에 실행할 수 있는 게임 스테이지가 없습니다.", "このMVには再生できるゲームステージがありません。"],
     "Load a game MV to use the original renderer.": ["원본 엔진을 사용하려면 게임 MV를 불러오세요.", "元のゲームエンジンを使うにはゲームのMVを読み込んでください。"],
     "Use Web preview to play the imported media in this project.": ["이 프로젝트에 가져온 에셋을 재생하려면 웹 미리보기를 사용하세요.", "このプロジェクトの取り込み素材を再生するにはWebプレビューを使ってください。"],
+    "Use Web preview to change costumes on this device.": ["이 기기에서 의상을 바꾸려면 웹 미리보기를 사용하세요.", "この端末で衣装を変更するにはWebプレビューを使ってください。"],
+    "The selected costumes are unavailable in the original renderer.": ["선택한 의상을 원본 엔진에서 사용할 수 없습니다.", "選択した衣装を元のゲームエンジンで使用できません。"],
     "Import this MV for the connected game's region and platform.": ["연결된 게임의 리전과 플랫폼으로 이 MV를 불러오세요.", "接続中のゲームと同じ地域・プラットフォームのMVを読み込んでください。"],
     "Reload native MV": ["원본 MV 다시 열기", "ゲームのMVを再読み込み"],
     "Reopen native preview": ["원본 미리보기 다시 열기", "ゲームのプレビューを開き直す"],
@@ -58,11 +60,26 @@
     }) === true;
   }
 
-  function nativeTargets(catalog, source) {
+  const androidSource = (source) => source?.platform === "android" && source.region === "gl";
+  const nativeDeck = (source) => source.deck?.deckType === 1 ? 1 : 2;
+
+  function nativeLineup(project) {
+    const actors = project?.performers || [];
+    if (!actors.some((actor) => actor?.suitSource === "pinned")) return [];
+    if (actors.length > 12) return null;
+    const lineup = actors.map((actor) => ({ position: actor?.position, memberId: actor?.memberId,
+      suitId: actor?.costumeId, viewStatus: actor?.viewStatus ?? 1 }));
+    if (lineup.some(({ position, memberId, suitId, viewStatus }) => !int(position, 1) || position > 12 ||
+      !int(memberId, 1) || !int(suitId, 1) || ![1, 2].includes(viewStatus)) ||
+      new Set(lineup.map(({ position }) => position)).size !== lineup.length) return null;
+    return lineup.sort((a, b) => a.position - b.position);
+  }
+
+  function nativeTargets(catalog, source, lineup = []) {
     if (catalog?.region !== source.region || !Array.isArray(catalog?.songs)) return [];
     const song = catalog.songs.find((value) => value?.id === source.liveId);
-    const androidDeck = source.platform === "android" && source.region === "gl"
-      ? { deckType: source.deck?.deckType === 1 ? 1 : 2,
+    const androidDeck = androidSource(source)
+      ? { deckType: nativeDeck(source), ...(lineup.length ? { lineup } : {}),
           ...(source.originalBeforeMod === true ? { stockCatalog: true } : {}) } : {};
     const seen = new Set();
     return (Array.isArray(song?.variants) ? song.variants : []).filter((stage) => {
@@ -185,6 +202,7 @@
       preferredRenderer: value.available && platform && value.preferredRenderer === "original" ? "original" : null,
       viewportComposited: value.available && !!platform && value.viewportComposited === true,
       stockCatalogAvailable: value.available && value.platform === "android" && value.stockCatalogAvailable === true,
+      costumeSelection: value.available && platform === "android" && value.region === "gl" && value.costumeSelection === true,
       viewportAttached: typeof value.viewportAttached === "boolean" ? value.viewportAttached : null,
       qualityModes: Array.isArray(value.qualityModes) ? [...new Set(value.qualityModes.filter((mode) => qualityModes.has(mode)))] : [],
       qualityMode: live && qualityModes.has(value.qualityMode) ? value.qualityMode : null,
@@ -242,7 +260,7 @@
     const rendererChoiceKey = () => preferredPlatform === "ios" ? "elichika.mv.iosRenderer" : "elichika.mv.androidRenderer";
     let source, project, list = [], selected = null, opened = null, catalog, pending = false, closing = false, notice = "";
     let importedMedia = false;
-    let autoOpenProject = null;
+    let autoOpen = null, restorePlayback = null, lineup = [];
     let generation = 0, sequence = 0, applied = 0, pollTimer = 0, viewportFrame = 0, viewportKey = "";
     let visibilityVersion = 0, transportNotice = "";
     let queuedSeek = null, seeking = false, commandQueue = Promise.resolve();
@@ -252,11 +270,16 @@
     const capable = (name) => status?.available && status.actions.includes(name);
     const matchingProfile = () => source && (!status?.platform || status.platform === source.platform)
       && (!status?.region || status.region === source.region) && (!source.originalBeforeMod || status?.stockCatalogAvailable);
+    const costumeLimitation = () => !active || status?.costumeSelection && androidSource(source) ? ""
+      : tr("Use Web preview to change costumes on this device.");
     const ready = () => active && !importedMedia && status?.available && status.phase === "ready" && status.session && opened
       && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId
-      && (opened.stockCatalog === true) === (source.originalBeforeMod === true);
+      && (opened.stockCatalog === true) === (source.originalBeforeMod === true)
+      && lineup !== null && (!lineup.length || status.costumeSelection && androidSource(source))
+      && (!androidSource(source) || opened.deckType === nativeDeck(source) && sameJSON(opened.lineup || [], lineup));
     const can = (command) => Boolean(!closing && ready() && capable(command));
-    const sameStage = () => ready() && opened === selected;
+    const sameStage = () => ready() && opened.pickerStageId === selected?.pickerStageId
+      && opened.nativeDifficultyId === selected.nativeDifficultyId;
     const selectedQuality = () => project?.quality?.mode ?? null;
     const canChooseQuality = (mode) => status?.qualityModes.includes(mode);
     const unsupportedQuality = () => status?.qualityModes.length && selectedQuality() !== null && !canChooseQuality(selectedQuality());
@@ -297,11 +320,12 @@
       message.hidden = !key;
       options.onControls();
       // A successful import can reach this point before its catalog or stage selection is ready.
-      if (autoOpenProject && autoOpenProject === project && visible && !closing && !open.hidden && !open.disabled) openStage();
+      if (autoOpen && autoOpen.project === project && visible && !closing && !open.hidden && !open.disabled) openStage();
     }
 
     function resetSession() {
       queuedSeek = null;
+      restorePlayback = null;
       compositeViewport(null);
       global.cancelAnimationFrame(viewportFrame);
       viewportFrame = 0; viewportKey = "";
@@ -330,6 +354,7 @@
       chooseDefaultRenderer();
       render();
       if (ready()) options.onTime(status);
+      restorePosition();
       if (can("previewEdits") && !previewSignature) schedulePreviewEdits();
       updateViewport();
     }
@@ -384,14 +409,16 @@
       list = []; selected = null; fillChoices();
       notice = importedMedia ? "Use Web preview to play the imported media in this project."
         : source ? "" : "Load a game MV to use the original renderer.";
-      pending = !importedMedia && Boolean(matchingProfile());
+      if (lineup === null) notice = "The selected costumes are unavailable in the original renderer.";
+      else if (lineup.length && costumeLimitation()) notice = "Use Web preview to change costumes on this device.";
+      pending = !notice && Boolean(matchingProfile());
       render();
       if (!pending) return;
       const request = catalog = new AbortController(), expected = source;
       try {
         const data = await options.catalog(expected.region, request.signal);
         if (owner !== generation) return;
-        list = nativeTargets(data, expected);
+        list = nativeTargets(data, expected, lineup);
         selected = int(expected.pickerStageId, 0)
           ? list.find(({ target }) => target.pickerStageId === expected.pickerStageId)?.target || null
           : list.length === 1 ? list[0].target : null;
@@ -433,7 +460,8 @@
 
     async function openStage() {
       if (open.disabled || !selected || !connect()) return;
-      autoOpenProject = null;
+      const playback = autoOpen?.playback;
+      autoOpen = null;
       const target = selected, owner = ++generation;
       const session = sameStage() && capable("reload") ? status.session : null;
       const request = session ? { session, target } : { target };
@@ -461,6 +489,7 @@
         }
         if (next.session !== status?.session) resetSession();
         opened = target;
+        if (playback) restorePlayback = { playback, owner, session: next.session };
         setStatus(value, owner, order, true);
         if (!visible && can("pause")) command("pause");
       } catch (error) {
@@ -497,7 +526,8 @@
         selectOriginalRenderer();
         rememberRenderer();
       } else {
-        autoOpenProject = null;
+        autoOpen = null;
+        restorePlayback = null;
         const owner = ++generation;
         catalog?.abort(); catalog = null;
         global.clearTimeout(pollTimer);
@@ -612,6 +642,16 @@
       } finally { seeking = false; }
     }
 
+    async function restorePosition() {
+      if (!restorePlayback || !visible || !ready() || restorePlayback.session !== status.session) return;
+      const { playback, owner, session } = restorePlayback;
+      restorePlayback = null;
+      const current = () => visible && ready() && owner === generation && session === status.session;
+      if (status.playing) await command("pause");
+      if (current()) await seek(playback.time);
+      if (current() && playback.playing) await command("play");
+    }
+
     function updateViewport() {
       const canPublish = () => !closing && !importedMedia && opened && capable("viewport") && status?.session
         && (status.phase === "opening" || status.phase === "ready");
@@ -684,12 +724,12 @@
     global.addEventListener("pagehide", (event) => { if (!event.persisted) closeSession().catch(() => {}); });
 
     return {
-      get active() { return active; }, get status() { return status; }, can, editsChanged: schedulePreviewEdits,
+      get active() { return active; }, get status() { return status; }, costumeLimitation, can, editsChanged: schedulePreviewEdits,
       qualityChanged: render,
       seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command, setCamera,
-      openImported: (value) => {
+      openImported: (value, playback = null) => {
         if (value !== project || value?.nativeTimeline !== true || !active || !preferredPlatform || !matchingProfile() || source.pack) return;
-        autoOpenProject = value;
+        autoOpen = { project: value, playback };
         render();
       },
       setLocked: (value) => {
@@ -700,8 +740,10 @@
       },
       setProject: (value) => {
         if (project === value) return;
-        autoOpenProject = null;
+        autoOpen = null;
+        restorePlayback = null;
         project = value; source = nativeSource(value); importedMedia = hasImportedMedia(value);
+        lineup = nativeLineup(value);
         if (!active) return;
         if (!opened) { prepare(); return; }
         list = []; selected = null; fillChoices();
@@ -721,6 +763,7 @@
         global.clearTimeout(pollTimer);
         if (visible) {
           render();
+          restorePosition();
           poll();
         } else if (can("pause") && !(status?.platform === "android" && document.hidden)) command("pause");
         updateViewport();

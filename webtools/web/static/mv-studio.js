@@ -802,6 +802,12 @@
     control.addEventListener("change", () => {
       const choice = choices[Number(control.value)];
       if (!choice) return;
+      const limitation = nativePlayback?.costumeLimitation?.();
+      if (limitation) {
+        control.value = String(current);
+        report(limitation, true);
+        return;
+      }
       const costumes = {};
       for (const performer of project.performers || []) {
         if (performer.suitSource === "pinned" && Number.isInteger(performer.costumeId)) {
@@ -3179,6 +3185,8 @@
   async function runGameImport(payload, carry = false, previewProject = null) {
     if (pending) return;
     const recipe = payload;
+    const playback = carry && nativePlayback?.active && nativePlayback.status?.costumeSelection
+      ? { time, playing: currentPlaying() } : null;
     if (!previewProject) {
       const profile = nativePlayback?.active && nativePlayback.status;
       const supported = payload.platform === "ios" || (payload.platform === "android" && payload.region === "gl");
@@ -3226,11 +3234,11 @@
           render();
           await showWebPreview(previewProject, { reuseStage: load.stageRequested, onProgress });
         } else {
-          complete = await commit(imported, false, null, load.stageRequested, carry, onProgress);
+          complete = await commit(imported, playback !== null, null, load.stageRequested, carry, onProgress);
           if (!signal.aborted) {
             const pickerStageId = recipe.pickerStageId ?? imported.source?.pickerStageId;
             lastGamePayload = { ...recipe, ...(Number.isInteger(pickerStageId) ? { pickerStageId } : {}) };
-            if (!carry) openCandidate = imported;
+            if (!carry || playback) openCandidate = imported;
           }
         }
         committed = true;
@@ -3251,7 +3259,7 @@
         updatePlayButton();
       }
     });
-    if (completed && openCandidate) nativePlayback?.openImported(openCandidate);
+    if (completed && openCandidate) nativePlayback?.openImported(openCandidate, playback);
   }
 
   function setupTimelineResizer(scroll) {

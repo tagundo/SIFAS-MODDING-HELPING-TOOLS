@@ -193,6 +193,7 @@ async function run() {
             region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4, 5],
             viewportComposited: controls.compositeViewport === true,
             stockCatalogAvailable: controls.stockCatalog === true,
+            costumeSelection: controls.costumeSelection === true,
             ...(preferOriginal ? { preferredRenderer: "original" } : {}),
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
@@ -299,6 +300,18 @@ async function run() {
           : installedImport ? { timelineKey: "modified-timeline", timelineOverride: { revision: 1 } } : {}) };
       const project = { ...fullProject, source,
         ...(request.timelineOnly ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
+      if (request.liveId === packagedSong.liveId) {
+        const pinned = request.costumes?.[1];
+        project.performers = [
+          { id: "member-1", position: 1, memberId: 9, label: "Nico", costumeId: pinned?.suit ?? 1000930001,
+            viewStatus: pinned?.viewStatus ?? 1, suitSource: pinned ? "pinned" : "mapping", costumes: [
+              { id: 1000930001, name: "Directional outfit" }, { id: 400092002, name: "Stock outfit", viewStatus: 2 }
+            ] },
+          { id: "member-2", position: 2, memberId: 1, label: "Honoka", costumeId: 400012002, viewStatus: 1, suitSource: "mapping" }
+        ];
+        source.suits = project.performers.map(({ position, memberId, costumeId, viewStatus, suitSource }) =>
+          ({ position, memberId, costumeId, viewStatus, suitSource }));
+      }
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
     });
     await page.route("**/api/mv-studio/open?*", (route) => {
@@ -855,6 +868,57 @@ async function run() {
     assert.deepEqual(imports.at(-1), { region, platform, liveId, assetId, pickerStageId,
       deck: { deckType: 1 }, costumes: {}, download: true, previewOf: fullProject.token });
 
+    await page.locator("#mv-native-toggle").click();
+    await page.locator("#mv-native-open").click();
+    await page.waitForFunction(() => MVStudio.getState().native?.phase === "ready");
+    if (!(await page.locator("#mv-performers[open]").count())) await page.locator("#mv-performers summary").click();
+    const outfit = page.locator("#mv-performer-costume");
+    const importsWithNoSupport = imports.length;
+    await outfit.selectOption("1");
+    await page.getByText("Use Web preview to change costumes on this device.").waitFor();
+    assert.equal(await outfit.inputValue(), "0");
+    assert.equal(imports.length, importsWithNoSupport);
+
+    await page.evaluate(() => { nativeControls.costumeSelection = true; });
+    await page.waitForFunction(() => MVStudio.getState().native?.costumeSelection);
+    await page.locator('.mv-clip[data-event="floor:0"]').click();
+    await page.locator("#mv-delete-clip").click();
+    await page.locator("#mv-seek").evaluate((input) => {
+      input.value = 6;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.waitForFunction(() => MVStudio.getState().time === 6);
+    const originalSession = await page.evaluate(() => MVStudio.getState().native.session);
+    const priorUndo = await page.evaluate(() => MVStudio.getState().history.undo);
+    await outfit.selectOption("1");
+    await page.waitForFunction((previous) => {
+      const { native, time, playing } = MVStudio.getState();
+      return native.phase === "ready" && native.session !== previous && time === 6 && !playing;
+    }, originalSession);
+    assert.deepEqual(imports.at(-1), { region, platform, liveId, assetId, pickerStageId,
+      deck: { deckType: 1 }, costumes: { 1: { suit: 400092002, viewStatus: 2 } }, download: false, timelineOnly: true });
+    const outfitTarget = await page.evaluate(() => nativeCalls.filter(({ command }) => command === "open").at(-1).target);
+    assert.deepEqual(outfitTarget, { ...nativeOpen, lineup: [
+      { position: 1, memberId: 9, suitId: 400092002, viewStatus: 2 },
+      { position: 2, memberId: 1, suitId: 400012002, viewStatus: 1 },
+    ] });
+    assert.equal(await page.evaluate(() => MVStudio.getState().history.undo), priorUndo);
+    assert.equal(await page.locator('.mv-clip[data-event="floor:0"]').count(), 0);
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => MVStudio.getState().playing);
+    await page.evaluate(() => nativeControls.advanceTimeline(9));
+    await page.waitForFunction(() => MVStudio.getState().time === 9);
+    const changedSession = await page.evaluate(() => MVStudio.getState().native.session);
+    await outfit.selectOption("0");
+    await page.waitForFunction((previous) => {
+      const { native, time, playing } = MVStudio.getState();
+      return native.phase === "ready" && native.session !== previous && time === 9 && playing;
+    }, changedSession);
+    assert.equal(await page.evaluate(() => nativeCalls.filter(({ command }) => command === "open").at(-1).target.lineup[0].suitId),
+      1000930001);
+    await page.locator("#mv-native-toggle").click();
+    await page.waitForFunction(() => MVStudio.getState().renderer === "web" && !!MVStudio.getState().project.stage?.glb);
+
     const pickerSong = page.locator("#mv-game-song"), pickerDeck = page.locator("#mv-game-deck");
     await page.locator("#mv-import-game").click();
     await pickerSong.selectOption(String(liveId));
@@ -885,7 +949,7 @@ async function run() {
     assert.deepEqual(imports.at(-1), { region: "gl", platform: "android", liveId: 7, assetId: 71, pack, download: false });
     assert(await confirmation.isHidden());
     assert.deepEqual(errors, []);
-    console.log("PASS: .sifasmv file picker, explicit song installation, exact original playback, and legacy timeline opening");
+    console.log("PASS: .sifasmv installation, original playback and costume changes, and legacy timeline opening");
 
     for (const host of ["macos", "web", "legacy", "preferred", "composited"]) await testAppleRenderer(browser, url, fullProject, host);
     console.log("PASS: Apple bundles, capability-gated native playback, and supported inline viewport composition");
