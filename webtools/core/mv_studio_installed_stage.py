@@ -1,8 +1,10 @@
 """Read the installed original-engine stage transform sidecar for Web Studio."""
 
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 import re
+import sqlite3
 from struct import Struct
 
 
@@ -12,12 +14,14 @@ _CURVE = Struct("<HBI")
 _KEY = Struct("<ffffB")
 _BEAM = Struct("<HBHH7f")
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 _VERSIONS = (b"MVSTG01\0", b"MVSTG02\0", b"MVSTG03\0", b"MVSTG04\0")
+_INVALID = "The installed stage motion is invalid or belongs to another stage."
 
 
 def _require(condition):
     if not condition:
-        raise ValueError("The installed stage motion is invalid or belongs to another stage.")
+        raise ValueError(_INVALID)
 
 
 class _Reader:
@@ -107,17 +111,51 @@ def decode(data, asset, scene, model):
             "materialCurves": materials, "beams": beams, "cameraDepth": bool(flags & 1)}
 
 
-def read(root, asset, scene, model):
+def _motion_digest(root, live):
+    if live is None:
+        return None
+    _require(type(live) is int and 0 < live < (1 << 31))
+    catalog = (root / "assets/db/gl/masterdata.db").absolute()
+    if not catalog.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as database:
+            columns = database.execute("PRAGMA table_info(_elichika_mv_song_pack_receipt)")
+            if not any(column[1] == "stage_motion_sha256" for column in columns):
+                return None
+            row = database.execute("SELECT stage_motion_sha256 FROM _elichika_mv_song_pack_receipt WHERE live_id=?",
+                                   (live,)).fetchone()
+    except sqlite3.Error as error:
+        raise ValueError(_INVALID) from error
+    digest = row[0] if row is not None else None
+    _require(digest is None or isinstance(digest, str) and (digest == "" or _DIGEST.fullmatch(digest)))
+    return digest
+
+
+def read(root, asset, scene, model, *, live=None):
+    """Read the catalog's packet, using the fixed path for older installations."""
     _require(type(asset) is int and 0 < asset < (1 << 31))
-    folder = Path(root) / "native-stage-motion"
-    path = folder / f"{asset}.bin"
+    root = Path(root)
+    digest = _motion_digest(root, live)
+    if digest == "":
+        return None
+    folder = root / "native-stage-motion"
+    if digest is None:
+        path = folder / f"{asset}.bin"
+    else:
+        path = folder / str(asset) / f"{digest}.bin"
+        _require(not path.parent.is_symlink())
     _require(not folder.is_symlink() and not path.is_symlink())
     if not path.exists():
+        _require(digest is None)
         return None
     _require(path.is_file())
     try:
         with path.open("rb") as source:
             data = source.read(_MAX_BYTES + 1)
     except FileNotFoundError:
+        _require(digest is None)
         return None
-    return decode(data, asset, scene, model)
+    motion = decode(data, asset, scene, model)
+    _require(digest is None or motion["hash"] == digest)
+    return motion

@@ -991,7 +991,8 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
 
                 try:
                     installed_stage_motion = mv_studio_installed_stage.read(
-                        repo_root, selected["assetId"], stage.get("sceneName"), stage_descriptor["asset"])
+                        repo_root, selected["assetId"], stage.get("sceneName"), stage_descriptor["asset"],
+                        live=selected["liveId"])
                 except (ValueError, OSError) as error:
                     warnings.append(str(error))
                 if installed_stage_motion and (installed_stage_motion["materialCurves"] or installed_stage_motion["beams"]
