@@ -793,8 +793,14 @@
     const choices = Array.isArray(actor.costumes) ? actor.costumes : [];
     if (!project || project.source?.kind !== "game" || !choices.length || !samePayload(lastGamePayload)) return null;
     const view = (value) => Number.isInteger(value) && value > 1 ? value : 1;
-    const options = choices.map((choice, index) => ({ id: String(index), label: text(choice.name || choice.id) + " (" +
-      text(choice.id) + (view(choice.viewStatus) > 1 ? " · " + t("View status") + " " + choice.viewStatus : "") + ")" }));
+    const { liveId, registered } = project.source;
+    const options = choices.map((choice, index) => {
+      const details = [text(choice.id)];
+      if (view(choice.viewStatus) > 1) details.push(t("View status") + " " + choice.viewStatus);
+      if (registered && choice.id === 1_000_000_000 + liveId * 10 + actor.position &&
+          choice.asset === `elichika_mv_suit_${liveId}_${actor.position}`) details.push(t("MV lighting"));
+      return { id: String(index), label: text(choice.name || choice.id) + " (" + details.join(" · ") + ")" };
+    });
     const control = make("select", null, { id: "mv-performer-costume" });
     const current = choices.findIndex((choice) => choice.id === actor.costumeId && view(choice.viewStatus) === view(actor.viewStatus));
     replaceOptions(control, options, String(current));

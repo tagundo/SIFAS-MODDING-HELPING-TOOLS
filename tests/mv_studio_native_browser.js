@@ -305,7 +305,8 @@ async function run() {
         project.performers = [
           { id: "member-1", position: 1, memberId: 9, label: "Nico", costumeId: pinned?.suit ?? 1000930001,
             viewStatus: pinned?.viewStatus ?? 1, suitSource: pinned ? "pinned" : "mapping", costumes: [
-              { id: 1000930001, name: "Directional outfit" }, { id: 400092002, name: "Stock outfit", viewStatus: 2 }
+              { id: 1000930001, name: "Same outfit", asset: "elichika_mv_suit_93000_1" },
+              { id: 400092002, name: "Same outfit", asset: "zd", viewStatus: 2 }
             ] },
           { id: "member-2", position: 2, memberId: 1, label: "Honoka", costumeId: 400012002, viewStatus: 1, suitSource: "mapping" }
         ];
@@ -873,6 +874,9 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().native?.phase === "ready");
     if (!(await page.locator("#mv-performers[open]").count())) await page.locator("#mv-performers summary").click();
     const outfit = page.locator("#mv-performer-costume");
+    assert.deepEqual(await outfit.locator("option").allTextContents(), [
+      "Same outfit (1000930001 · MV lighting)", "Same outfit (400092002 · View status 2)",
+    ]);
     const importsWithNoSupport = imports.length;
     await outfit.selectOption("1");
     await page.getByText("Use Web preview to change costumes on this device.").waitFor();

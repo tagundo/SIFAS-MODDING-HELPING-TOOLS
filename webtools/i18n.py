@@ -3089,6 +3089,7 @@ _MV_STUDIO_TRANSLATIONS = {
     "Player": ("플레이어", "プレイヤー"),
     "New player": ("새 플레이어", "新しいプレイヤー"),
     "Game costume": ("게임 의상", "ゲームの衣装"),
+    "MV lighting": ("MV 조명 적용", "MV照明"),
     # Not bare "View": the global table would also rename the texture tools' View menu.
     "View status": ("뷰 상태", "ビュー状態"),
     "Load MV": ("MV 불러오기", "MVを読み込む"),
