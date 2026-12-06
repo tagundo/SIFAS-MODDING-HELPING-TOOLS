@@ -28,6 +28,7 @@
     "Load a game MV to use the original renderer.": ["원본 엔진을 사용하려면 게임 MV를 불러오세요.", "元のゲームエンジンを使うにはゲームのMVを読み込んでください。"],
     "Use Web preview to play the imported media in this project.": ["이 프로젝트에 가져온 에셋을 재생하려면 웹 미리보기를 사용하세요.", "このプロジェクトの取り込み素材を再生するにはWebプレビューを使ってください。"],
     "Use Web preview to change costumes on this device.": ["이 기기에서 의상을 바꾸려면 웹 미리보기를 사용하세요.", "この端末で衣装を変更するにはWebプレビューを使ってください。"],
+    "Use Web preview to change this performer's costume.": ["이 출연자의 의상을 바꾸려면 웹 미리보기를 사용하세요.", "この出演者の衣装を変更するにはWebプレビューを使ってください。"],
     "The selected costumes are unavailable in the original renderer.": ["선택한 의상을 원본 엔진에서 사용할 수 없습니다.", "選択した衣装を元のゲームエンジンで使用できません。"],
     "Import this MV for the connected game's region and platform.": ["연결된 게임의 리전과 플랫폼으로 이 MV를 불러오세요.", "接続中のゲームと同じ地域・プラットフォームのMVを読み込んでください。"],
     "Reload native MV": ["원본 MV 다시 열기", "ゲームのMVを再読み込み"],
@@ -62,12 +63,13 @@
 
   const androidSource = (source) => source?.platform === "android" && source.region === "gl";
   const nativeDeck = (source) => source.deck?.deckType === 1 ? 1 : 2;
+  const nonPlayable = (actor) => actor?.nonPlayable === true || actor?.suitSource === "nonPlayable";
 
   function nativeLineup(project) {
     const actors = project?.performers || [];
     if (!actors.some((actor) => actor?.suitSource === "pinned")) return [];
-    if (actors.length > 12) return null;
-    const lineup = actors.map((actor) => ({ position: actor?.position, memberId: actor?.memberId,
+    if (actors.length > 12 || actors.some((actor) => actor?.suitSource === "pinned" && nonPlayable(actor))) return null;
+    const lineup = actors.filter((actor) => !nonPlayable(actor)).map((actor) => ({ position: actor?.position, memberId: actor?.memberId,
       suitId: actor?.costumeId, viewStatus: actor?.viewStatus ?? 1 }));
     if (lineup.some(({ position, memberId, suitId, viewStatus }) => !int(position, 1) || position > 12 ||
       !int(memberId, 1) || !int(suitId, 1) || ![1, 2].includes(viewStatus)) ||
@@ -270,8 +272,11 @@
     const capable = (name) => status?.available && status.actions.includes(name);
     const matchingProfile = () => source && (!status?.platform || status.platform === source.platform)
       && (!status?.region || status.region === source.region) && (!source.originalBeforeMod || status?.stockCatalogAvailable);
-    const costumeLimitation = () => !active || status?.costumeSelection && androidSource(source) ? ""
-      : tr("Use Web preview to change costumes on this device.");
+    const costumeLimitation = (actor) => {
+      if (!active) return "";
+      if (!status?.costumeSelection || !androidSource(source)) return tr("Use Web preview to change costumes on this device.");
+      return nonPlayable(actor) ? tr("Use Web preview to change this performer's costume.") : "";
+    };
     const ready = () => active && !importedMedia && status?.available && status.phase === "ready" && status.session && opened
       && matchingProfile() && opened.region === source.region && opened.liveId === source.liveId && opened.assetId === source.assetId
       && (opened.stockCatalog === true) === (source.originalBeforeMod === true)

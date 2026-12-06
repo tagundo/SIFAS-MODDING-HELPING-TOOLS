@@ -790,10 +790,14 @@
   // The costume override of a game MV member: re-imports the MV with that suit (and
   // m_suit_view model) pinned at the performer's position, keeping earlier pins.
   function gameCostumeControl(actor) {
-    const choices = Array.isArray(actor.costumes) ? actor.costumes : [];
-    if (!project || project.source?.kind !== "game" || !choices.length || !samePayload(lastGamePayload)) return null;
+    if (!project || project.source?.kind !== "game" || !Array.isArray(actor.costumes) || !samePayload(lastGamePayload)) return null;
     const view = (value) => Number.isInteger(value) && value > 1 ? value : 1;
     const { liveId, registered } = project.source;
+    const choices = nativePlayback?.active ? actor.costumes.filter((choice) => {
+      const scoped = /^elichika_mv_suit_([0-9]+)_([0-9])$/.exec(choice.asset);
+      return !scoped || Number(scoped[1]) === liveId || choice.id !== 1_000_000_000 + Number(scoped[1]) * 10 + Number(scoped[2]);
+    }) : actor.costumes;
+    if (!choices.length) return null;
     const options = choices.map((choice, index) => {
       const details = [text(choice.id)];
       if (view(choice.viewStatus) > 1) details.push(t("View status") + " " + choice.viewStatus);
@@ -808,7 +812,7 @@
     control.addEventListener("change", () => {
       const choice = choices[Number(control.value)];
       if (!choice) return;
-      const limitation = nativePlayback?.costumeLimitation?.();
+      const limitation = nativePlayback?.costumeLimitation?.(actor);
       if (limitation) {
         control.value = String(current);
         report(limitation, true);

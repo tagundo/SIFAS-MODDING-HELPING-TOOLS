@@ -4,6 +4,7 @@ Lives such as 12034 and 12060 (10 members) and 12074, 12096, 12097, 12121 and
 12128 (12 members) bind Member10..Member12 in their timelines.
 """
 
+import json
 import unittest
 
 from webtools.core import mv_studio, mv_studio_props, mv_studio_timeline
@@ -36,6 +37,12 @@ class MemberMaxBindingTests(unittest.TestCase):
         project["performers"].append({"position": 13})
         with self.assertRaisesRegex(ValueError, "too many or invalid performers"):
             mv_studio._document(project)
+
+    def test_game_guest_retains_its_non_playable_marker_when_saved(self):
+        project = mv_studio._blank("Guest cast")
+        project["performers"] = [mv_studio._game_performer({"position": 3, "memberId": 10,
+                                                          "costumeId": 100, "nonPlayable": True}, "Guest")]
+        self.assertIs(json.loads(mv_studio._document(project))["performers"][0]["nonPlayable"], True)
 
 
 if __name__ == "__main__":

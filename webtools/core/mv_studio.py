@@ -774,6 +774,7 @@ def _game_performer(entry, label):
     number = entry["position"]
     return {"id": f"member-{number}", "position": number, "label": label,
             "memberId": entry.get("memberId"), "costumeId": entry.get("costumeId"),
+            **({"nonPlayable": True} if entry.get("nonPlayable") is True else {}),
             **{field: entry[field] for field in ("viewStatus", "suitSource", "costumes", "attachKey", "themeColor")
                if field in entry and (field != "attachKey" or entry[field])}}
 

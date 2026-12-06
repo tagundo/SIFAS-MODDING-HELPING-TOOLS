@@ -306,9 +306,14 @@ async function run() {
           { id: "member-1", position: 1, memberId: 9, label: "Nico", costumeId: pinned?.suit ?? 1000930001,
             viewStatus: pinned?.viewStatus ?? 1, suitSource: pinned ? "pinned" : "mapping", costumes: [
               { id: 1000930001, name: "Same outfit", asset: "elichika_mv_suit_93000_1" },
-              { id: 400092002, name: "Same outfit", asset: "zd", viewStatus: 2 }
+              { id: 400092002, name: "Same outfit", asset: "zd", viewStatus: 2 },
+              { id: 1000930011, name: "Other MV costume", asset: "elichika_mv_suit_93001_1" }
             ] },
-          { id: "member-2", position: 2, memberId: 1, label: "Honoka", costumeId: 400012002, viewStatus: 1, suitSource: "mapping" }
+          { id: "member-2", position: 2, memberId: 1, label: "Honoka", costumeId: 400012002, viewStatus: 1, suitSource: "mapping" },
+          { id: "member-3", position: 3, memberId: 2050, label: "Guest", costumeId: 50001, viewStatus: 1,
+            nonPlayable: true, suitSource: "mapping", costumes: [
+              { id: 50001, name: "Guest outfit" }, { id: 50002, name: "Alternate guest outfit" }
+            ] }
         ];
         source.suits = project.performers.map(({ position, memberId, costumeId, viewStatus, suitSource }) =>
           ({ position, memberId, costumeId, viewStatus, suitSource }));
@@ -885,6 +890,13 @@ async function run() {
 
     await page.evaluate(() => { nativeControls.costumeSelection = true; });
     await page.waitForFunction(() => MVStudio.getState().native?.costumeSelection);
+    const performer = page.locator("#mv-performer");
+    await performer.selectOption("member-3");
+    await outfit.selectOption("1");
+    await page.getByText("Use Web preview to change this performer's costume.").waitFor();
+    assert.equal(await outfit.inputValue(), "0");
+    assert.equal(imports.length, importsWithNoSupport);
+    await performer.selectOption("member-1");
     await page.locator('.mv-clip[data-event="floor:0"]').click();
     await page.locator("#mv-delete-clip").click();
     await page.locator("#mv-seek").evaluate((input) => {
@@ -922,6 +934,7 @@ async function run() {
       1000930001);
     await page.locator("#mv-native-toggle").click();
     await page.waitForFunction(() => MVStudio.getState().renderer === "web" && !!MVStudio.getState().project.stage?.glb);
+    await outfit.locator("option", { hasText: "Other MV costume" }).waitFor({ state: "attached" });
 
     const pickerSong = page.locator("#mv-game-song"), pickerDeck = page.locator("#mv-game-deck");
     await page.locator("#mv-import-game").click();
