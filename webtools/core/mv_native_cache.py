@@ -98,10 +98,64 @@ def _cutin_sections(master, catalog):
                     raise ValueError("A linked original MV cut-in asset is missing from the installed catalog.")
 
 
-def _catalogue_packs(repo_root, live_id, asset_id, stage_id, master_path, catalog_path, *, deck_type=suits.DEFAULT_DECK):
+def _lineup_selection(lineup, deck_type):
+    deck = {"deckType": deck_type}
+    if lineup is None:
+        return deck, None, {}
+    if type(lineup) is not list or not 0 < len(lineup) <= suits.SLOTS:
+        raise ValueError("Choose a valid original MV lineup.")
+    requested = {}
+    costumes = {}
+    by_member = {}
+    members = [None] * suits.SLOTS
+    selected_suits = [None] * suits.SLOTS
+    previous = 0
+    for row in lineup:
+        if (type(row) is not dict or set(row) != {"position", "memberId", "suitId", "viewStatus"} or
+                any(type(value) is not int for value in row.values())):
+            raise ValueError("Choose valid original MV lineup members and costumes.")
+        position, member, suit, view = (row[key] for key in ("position", "memberId", "suitId", "viewStatus"))
+        if (not previous < position <= suits.SLOTS or not 0 < member < 1 << 31 or
+                not 0 < suit < 1 << 31 or view not in (1, 2)):
+            raise ValueError("Choose valid original MV lineup members and costumes in position order.")
+        first_suit, first_view = by_member.setdefault(member, (suit, view))
+        if first_view != view or deck_type == suits.DECK_ORIGINAL and first_suit != suit:
+            raise ValueError("The original MV lineup has conflicting costumes or faces for one member.")
+        requested[position] = (member, suit, view)
+        costumes[position] = {"suit": suit, "viewStatus": view}
+        members[position - 1], selected_suits[position - 1] = member, suit
+        previous = position
+    if deck_type == suits.DECK_CUSTOM:
+        deck["custom"] = {"members": members, "suits": selected_suits}
+    return deck, costumes, requested
+
+
+def _lineup_sections(master, catalog, performers, live_id):
+    missing = []
+    roots = [performer["model"] for performer in performers]
+    for performer in performers:
+        if master.execute("SELECT 1 FROM m_member WHERE id=?", (performer["memberId"],)).fetchone() is None:
+            raise ValueError("The selected original MV lineup has an unavailable playable member.")
+        asset = performer["model"]["asset"]
+        if asset.startswith("elichika_mv_suit_") and not asset.startswith(f"elichika_mv_suit_{live_id}_"):
+            raise ValueError("The selected original MV costume belongs to another song.")
+        faces = master.execute("SELECT DISTINCT animation_asset_path FROM m_member_override_facial_animation "
+                               "WHERE member_id=? AND view_status=? AND animation_type IN (1,2)",
+                               (performer["memberId"], performer["viewStatus"]))
+        roots.extend(studio._required(catalog, ("member_facial_animation",), asset, "face", missing)
+                     for asset, in faces if asset)
+    dependencies = studio._dependencies(catalog, roots, missing)
+    if missing:
+        raise ValueError("The selected original MV costume has missing model or facial dependencies.")
+    return roots + dependencies
+
+
+def _catalogue_packs(repo_root, live_id, asset_id, stage_id, master_path, catalog_path, *,
+                     deck_type=suits.DEFAULT_DECK, lineup=None):
+    deck, costumes, requested = _lineup_selection(lineup, deck_type)
     chosen = studio.resolve(repo_root, region="gl", platform="android", language="en",
                             live_id=live_id, asset_id=asset_id, picker_stage_id=stage_id,
-                            deck={"deckType": deck_type}, catalog_path=master_path.parent)
+                            deck=deck, costumes=costumes, catalog_path=master_path.parent)
     if (chosen["assetCatalog"] != catalog_path.name or not chosen["timeline"]["available"] or
             not chosen["stage"]["model"]["available"] or not chosen["audio"]["acb"]):
         raise ValueError("The selected original GL Android MV assets are unavailable.")
@@ -113,8 +167,14 @@ def _catalogue_packs(repo_root, live_id, asset_id, stage_id, master_path, catalo
     keys = [f"live:{asset_id}", f"live:{chosen['stage']['id']}", f"music:{live_id}"]
     keys.extend(f"suit:{performer['costumeId']}" for performer in chosen["performers"] if performer["costumeId"])
 
+    selected = [row for row in chosen["performers"] if requested and not row.get("nonPlayable")]
+    if {row["position"]: (row["memberId"], row["costumeId"], row["viewStatus"]) for row in selected} != requested:
+        raise ValueError("The selected original MV lineup no longer matches the installed catalog.")
+
     with closing(game._readonly(master_path)) as master, closing(game._readonly(catalog_path)) as catalog:
         sections = [*_descriptors(chosen), *_loading_sections(master, catalog, live_id), *_cutin_sections(master, catalog)]
+        if selected:
+            sections.extend(_lineup_sections(master, catalog, selected, live_id))
         names = {section["pack_name"] for section in sections}
         for key in dict.fromkeys(keys):
             rows = catalog.execute("SELECT pack_name FROM m_asset_package_mapping WHERE package_key=? LIMIT ?",
@@ -231,7 +291,7 @@ def _write_pack(staged, repo_root, pack, extractor, job):
 
 
 def prepare_native_mv_packs(repo_root, *, live_id, asset_id, stage_id, destination, cancelled=None,
-                            deck_type=suits.DEFAULT_DECK, catalog_path=None):
+                            deck_type=suits.DEFAULT_DECK, catalog_path=None, lineup=None):
     """Install a GL Android English selection into the app-owned Unity pack root."""
     if (any(type(value) is not int or not 0 < value < 1 << 31 for value in (live_id, asset_id)) or
             type(stage_id) is not int or not 0 <= stage_id < 1 << 31 or type(deck_type) is not int or
@@ -251,7 +311,10 @@ def prepare_native_mv_packs(repo_root, *, live_id, asset_id, stage_id, destinati
         catalog = root / "assets/db/gl" if catalog_path is None else studio._gl_android_catalog_path(catalog_path)
         paths = tuple(catalog / name for name in ("masterdata.db", "asset_a_en.db"))
         before = _catalog_stamp(paths)
-        packs = _catalogue_packs(root, live_id, asset_id, stage_id, *paths, deck_type=deck_type)
+        options = {"deck_type": deck_type}
+        if lineup is not None:
+            options["lineup"] = lineup
+        packs = _catalogue_packs(root, live_id, asset_id, stage_id, *paths, **options)
         extractor = game._extractor()
         installed = cache_hits = 0
         with TemporaryDirectory(dir=target, prefix=".native-mv-") as temporary:
