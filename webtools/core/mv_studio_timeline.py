@@ -1027,6 +1027,18 @@ def _set_timing(clip, field, value):
     clip[_TIMING_NATIVE[field]] = value
 
 
+def _set_lip_ease_curves(clip):
+    # Unity Timeline samples both curves forward, including the falling mix-out.
+    for field, values in (("m_MixInCurve", (0., 1.)), ("m_MixOutCurve", (1., 0.))):
+        curve = clip.get(field)
+        if (not isinstance(curve, dict) or set(curve) != {"m_Curve", "m_PreInfinity", "m_PostInfinity", "m_RotationOrder"}
+                or not isinstance(curve["m_Curve"], list)):
+            raise ValueError("The native mouth clip has no compatible Timeline ease curve.")
+        keys = [{"time": float(index), "value": value, "inSlope": 0., "outSlope": 0.,
+                 "weightedMode": 0, "inWeight": 0., "outWeight": 0.} for index, value in enumerate(values)]
+        clip[field] = {"m_Curve": keys, "m_PreInfinity": 2, "m_PostInfinity": 2, "m_RotationOrder": 4}
+
+
 def _member_colors(native, value):
     """A revised LivePenlightClip.memberColors: the same length and fields; an entry takes a colour, a
     changed colour source 0..2 and a changed member slot 1..12 (_check_values checks the slot against
@@ -1765,12 +1777,12 @@ def extend_camera_preloads(tree, pointers):
         info["preloadSize"] = len(table)
 
 
-def _rewrite_timeline(raw, original, revised):
+def _rewrite_timeline(raw, original, revised, *, lip_curve_slots=()):
     _check_values(original, revised)
     changes = _changes(original, revised)
     track_changes = _track_changes(original, revised)
     structural = changed_event_layout(original["tracks"], revised["tracks"])
-    if not changes and not track_changes and not structural:
+    if not changes and not track_changes and not structural and not lip_curve_slots:
         return raw
     deadline = time.monotonic() + 45
     env, objects, source = _read(raw, "original", deadline)
@@ -1866,6 +1878,16 @@ def _rewrite_timeline(raw, original, revised):
             for field in payload_fields:
                 _set_playable_value(asset_tree, asset_type, field, new["values"][field])
             dirty[asset] = asset_tree
+    for identity, index in lip_curve_slots:
+        track = by_id[identity]
+        tree, track_class = mono[track]
+        clip = tree["m_Clips"][index]
+        asset = _pointer(objects[track], clip.get("m_Asset"))
+        if (track_class != "MemberLipSyncTrack" or asset not in mono or mono[asset][1] != "MemberLipSyncClip"
+                or clip["m_BlendInDuration"] != -1 or clip["m_BlendOutDuration"] != -1):
+            raise ValueError("The native ease can only target a member mouth clip using its own ease duration.")
+        _set_lip_ease_curves(clip)
+        dirty[track] = tree
     if structural:
         for before, after in zip(original["tracks"], revised["tracks"]):
             if not changed_event_layout([before], [after]):

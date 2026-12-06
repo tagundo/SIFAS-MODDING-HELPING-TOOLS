@@ -13,6 +13,7 @@ _EVENT = Struct("<Ii")
 _PHONEMES = {1: ("A", 1), 2: ("I", 2), 3: ("I", 2), 4: ("U", 3), 5: ("E", 4), 6: ("O", 5), 7: ("N", 6)}
 _TIMING = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0., "blendIn": -1., "blendOut": -1.,
            "preExtrapolationMode": 0, "postExtrapolationMode": 0, "preExtrapolationTime": 0., "postExtrapolationTime": 0.}
+_EASE_FIELDS = ("easeIn", "easeOut")
 
 
 def _personal_lane(performer_id, lyrics_lane):
@@ -71,9 +72,22 @@ def _clip_weight(weight):
     return float(weight)
 
 
+def _cue_envelope(cue, duration):
+    if not any(field in cue for field in _EASE_FIELDS):
+        return {}
+    incoming, outgoing = (cue.get(field, 0.) for field in _EASE_FIELDS)
+    if (type(duration) not in (int, float) or not 0 < duration <= 3600
+            or any(type(value) not in (int, float) or not 0 <= value <= duration + 1e-12
+                   for value in (incoming, outgoing)) or incoming + outgoing > duration + 1e-12):
+        raise ValueError("The native lip-sync ease durations must fit inside the source cue.")
+    # A duration computed as stop minus start can lose a few bits at later song times.
+    incoming = min(float(incoming), duration)
+    return {"easeIn": incoming, "easeOut": min(float(outgoing), max(0., duration - incoming))}
+
+
 def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, duration, lyrics_lane=None):
-    """Verify a Noesis calibration against the original cues before using its weights."""
-    if not isinstance(plan, dict) or plan.get("schema") != "sifac-lip-plan/1":
+    """Verify a Noesis calibration against the original cues before using its weights and eases."""
+    if not isinstance(plan, dict) or plan.get("schema") not in ("sifac-lip-plan/1", "sifac-lip-plan/2"):
         raise ValueError("Choose a supported SIFAC lip-sync calibration plan.")
     if (not isinstance(lyrics_raw, bytes) or plan.get("lyricsSha256") != sha256(lyrics_raw).hexdigest()
             or type(performer_id) is not int or not 1 <= performer_id <= 99
@@ -105,12 +119,13 @@ def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, d
         if not isinstance(row, dict) or any(type(row.get(field)) is not int or row[field] != cue.get(field)
                                              for field in ("sourceShape", "sourceFrame", "sourceDurationFrames")):
             raise ValueError("The lip-sync plan does not match the original cue order and source frames.")
-        calibrated.append({**cue, "weight": _clip_weight(row.get("weight"))})
+        envelope = _cue_envelope(row, cue["duration"]) if plan["schema"] == "sifac-lip-plan/2" else {}
+        calibrated.append({**cue, "weight": _clip_weight(row.get("weight")), **envelope})
     return calibrated
 
 
 def bind_native_track(tracks, cues, *, member_slot):
-    """Apply cue timings and optional clip weights using the native track's own playables."""
+    """Apply cues and optional clip weights/eases using the native track's own playables."""
     binding = f"/EntryPoint/Live/Members/Member{member_slot}"
     matches = [track for track in tracks if track["kind"] == "mouth" and track.get("binding") == binding]
     if len(matches) != 1:
@@ -127,8 +142,21 @@ def bind_native_track(tracks, cues, *, member_slot):
         values = {**event["values"], **_TIMING, "paramName": "a"}
         if position < len(cues):
             cue = cues[position]
-            values.update(index=cue["index"], weight=_clip_weight(cue.get("weight", 1.)))
+            values.update(index=cue["index"], weight=_clip_weight(cue.get("weight", 1.)),
+                          **_cue_envelope(cue, cue["duration"]))
             events.append({**event, **{key: cue[key] for key in ("start", "duration", "label")}, "values": values})
         else:
             events.append({**event, "start": 0., "duration": 0., "values": {**values, "weight": 0.}})
     return {**track, "muted": False, "events": events}
+
+
+def export_native_track(raw, name, parsed, cues, *, member_slot):
+    """Bind and serialize the existing member lane, including explicitly authored ease curves."""
+    from . import mv_studio_timeline
+
+    bound = bind_native_track(parsed["tracks"], cues, member_slot=member_slot)
+    tracks = [bound if track["id"] == bound["id"] else track for track in parsed["tracks"]]
+    slots = [(bound["id"], index) for index, cue in enumerate(cues) if any(field in cue for field in _EASE_FIELDS)]
+    tracks = mv_studio_timeline.prepare_tracks(raw, name, tracks, parsed["tracks"])
+    raw = mv_studio_timeline._rewrite_timeline(raw, parsed, {**parsed, "tracks": tracks}, lip_curve_slots=slots)
+    return raw, bound

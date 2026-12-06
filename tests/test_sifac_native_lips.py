@@ -73,6 +73,14 @@ class NativeSifacLipsTests(unittest.TestCase):
         self.assertEqual(calibrated, [{**cues[0], "weight": .5}, {**cues[1], "weight": .75}])
         self.assertTrue(all("weight" not in cue for cue in cues))
 
+        enveloped = {**plan, "schema": "sifac-lip-plan/2",
+                     "cueWeights": [{**weights[0], "easeIn": .1, "easeOut": .15}, weights[1]]}
+        revised = lips.apply_calibrated_plan(cues, enveloped, **arguments)
+        self.assertEqual(revised, [{**calibrated[0], "easeIn": .1, "easeOut": .15}, calibrated[1]])
+        for value in (-.01, .41, float("inf"), float("nan"), True, None):
+            invalid = {**enveloped, "cueWeights": [{**enveloped["cueWeights"][0], "easeOut": value}, weights[1]]}
+            with self.subTest(easeOut=value), self.assertRaisesRegex(ValueError, "inside the source cue"):
+                lips.apply_calibrated_plan(cues, invalid, **arguments)
         for field, value in (("lyrics_raw", b"another source"), ("performer_id", 1), ("audio_lead", 2401),
                              ("duration", 3.)):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "selected lyrics"):
@@ -115,3 +123,21 @@ class NativeSifacLipsTests(unittest.TestCase):
         for weight in (-.1, 1.1, float("nan"), float("inf"), -float("inf"), None, True, "0.625"):
             with self.subTest(weight=weight), self.assertRaisesRegex(ValueError, "lip-sync clip weight"):
                 lips.bind_native_track([track], [{**calibrated, "weight": weight}], member_slot=1)
+
+        with_ease = lips.bind_native_track([track], [{**legacy, "easeIn": .1}, calibrated], member_slot=1)
+        eased, stock = (event["values"] for event in with_ease["events"][:2])
+        self.assertEqual((eased["easeIn"], eased["easeOut"], eased["blendIn"], eased["blendOut"]), (.1, 0., -1., -1.))
+        self.assertEqual((stock["easeIn"], stock["easeOut"]), (0., 0.))
+
+    def test_canonical_typed_lip_curves_are_flat_at_both_endpoints(self):
+        from webtools.core.mv_studio_timeline import _set_lip_ease_curves
+
+        donor = {"m_Curve": [{"time": 0., "value": .8}], "m_PreInfinity": 2, "m_PostInfinity": 2, "m_RotationOrder": 4}
+        clip = {"m_MixInCurve": donor, "m_MixOutCurve": donor, "m_Start": 1., "m_Duration": .2}
+        _set_lip_ease_curves(clip)
+        for name, values in (("m_MixInCurve", (0., 1.)), ("m_MixOutCurve", (1., 0.))):
+            with self.subTest(curve=name):
+                expected = [{"time": float(i), "value": value, "inSlope": 0., "outSlope": 0.,
+                             "weightedMode": 0, "inWeight": 0., "outWeight": 0.} for i, value in enumerate(values)]
+                self.assertEqual(clip[name], {**donor, "m_Curve": expected})
+        self.assertEqual((clip["m_Start"], clip["m_Duration"]), (1., .2))
