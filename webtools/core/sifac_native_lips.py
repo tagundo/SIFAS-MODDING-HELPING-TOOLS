@@ -1,5 +1,6 @@
 """Bind SIFAC lyrics timeline phonemes to an existing SIFAS member lane."""
 
+from hashlib import sha256
 import math
 from struct import Struct
 
@@ -48,14 +49,55 @@ def lyrics(raw, *, performer_id, audio_lead, duration):
         stop = min(duration, start + row["sourceDuration"] / 60)
         if stop > start:
             label, index = _PHONEMES[shape]
-            cues.append({"start": start, "duration": stop - start, "label": label, "index": index})
+            cues.append({"start": start, "duration": stop - start, "label": label, "index": index,
+                         "sourceShape": shape, "sourceFrame": row["sourceFrame"],
+                         "sourceDurationFrames": row["sourceDuration"]})
     if not cues:
         raise ValueError("The selected performer has no phoneme cues during this MV.")
     return cues
 
 
+def _clip_weight(weight):
+    if type(weight) not in (int, float) or not 0 <= weight <= 1:
+        raise ValueError("The native lip-sync clip weight must be a number from 0 to 1.")
+    return float(weight)
+
+
+def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, duration):
+    """Verify a Noesis calibration against the original cues before using its weights."""
+    if not isinstance(plan, dict) or plan.get("schema") != "sifac-lip-plan/1":
+        raise ValueError("Choose a supported SIFAC lip-sync calibration plan.")
+    if (not isinstance(lyrics_raw, bytes) or plan.get("lyricsSha256") != sha256(lyrics_raw).hexdigest()
+            or type(plan.get("performerId")) is not int or plan["performerId"] != performer_id
+            or type(plan.get("audioLeadMs")) is not int or plan["audioLeadMs"] != audio_lead
+            or type(plan.get("durationSeconds")) not in (int, float) or plan["durationSeconds"] != duration
+            or not 0 < plan["durationSeconds"] <= 3600):
+        raise ValueError("The lip-sync plan does not match the selected lyrics, performer, score lead, and duration.")
+
+    calibration = plan.get("calibration")
+    if not isinstance(calibration, dict):
+        raise ValueError("The lip-sync plan needs calibration provenance.")
+    digest, songs = calibration.get("sha256"), calibration.get("songs")
+    if (not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)
+            or not isinstance(songs, list) or not songs
+            or any(not isinstance(song, str) or len(song) != 4 or not song.isascii() or not song.isdecimal()
+                   for song in songs)):
+        raise ValueError("The lip-sync plan needs a calibration digest and original song IDs.")
+
+    weights = plan.get("cueWeights")
+    if not isinstance(weights, list) or len(weights) != len(cues):
+        raise ValueError("The lip-sync plan must include one weight for every source cue.")
+    calibrated = []
+    for cue, row in zip(cues, weights):
+        if not isinstance(row, dict) or any(type(row.get(field)) is not int or row[field] != cue.get(field)
+                                             for field in ("sourceShape", "sourceFrame", "sourceDurationFrames")):
+            raise ValueError("The lip-sync plan does not match the original cue order and source frames.")
+        calibrated.append({**cue, "weight": _clip_weight(row.get("weight"))})
+    return calibrated
+
+
 def bind_native_track(tracks, cues, *, member_slot):
-    """Apply cue timings on a native MemberLipSyncTrack using its own playable assets."""
+    """Apply cue timings and optional clip weights using the native track's own playables."""
     binding = f"/EntryPoint/Live/Members/Member{member_slot}"
     matches = [track for track in tracks if track["kind"] == "mouth" and track.get("binding") == binding]
     if len(matches) != 1:
@@ -72,7 +114,7 @@ def bind_native_track(tracks, cues, *, member_slot):
         values = {**event["values"], **_TIMING, "paramName": "a"}
         if position < len(cues):
             cue = cues[position]
-            values.update(index=cue["index"], weight=1.)
+            values.update(index=cue["index"], weight=_clip_weight(cue.get("weight", 1.)))
             events.append({**event, **{key: cue[key] for key in ("start", "duration", "label")}, "values": values})
         else:
             events.append({**event, "start": 0., "duration": 0., "values": {**values, "weight": 0.}})

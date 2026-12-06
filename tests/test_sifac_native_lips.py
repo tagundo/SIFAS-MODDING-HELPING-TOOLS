@@ -1,5 +1,6 @@
 """Authored BTLB input for importing native lip-sync cues."""
 
+from hashlib import sha256
 from struct import pack
 import unittest
 
@@ -17,3 +18,63 @@ class NativeSifacLipsTests(unittest.TestCase):
         self.assertEqual([(cue["label"], cue["index"]) for cue in cues], [("A", 1), ("I", 2), ("I", 2)])
         self.assertEqual([round(cue["start"], 6) for cue in cues], [2.4, 2.9, 3.1])
         self.assertEqual([round(cue["duration"], 6) for cue in cues], [.5, .2, .9])
+        self.assertEqual([(cue["sourceShape"], cue["sourceFrame"], cue["sourceDurationFrames"]) for cue in cues],
+                         [(1, 0, 30), (2, 30, 12), (3, 42, 120)])
+
+    def test_calibration_plan_requires_exact_source_and_order(self):
+        source = b"authored lyrics fixture"
+        arguments = {"lyrics_raw": source, "performer_id": 9, "audio_lead": 2400, "duration": 4.}
+        first = {"sourceShape": 1, "sourceFrame": 0, "sourceDurationFrames": 30}
+        second = {"sourceShape": 3, "sourceFrame": 30, "sourceDurationFrames": 42}
+        cues = [{**first, "start": 2.4, "duration": .5, "label": "A", "index": 1},
+                {**second, "start": 2.9, "duration": .7, "label": "I", "index": 2}]
+        weights = [{**first, "weight": .5}, {**second, "weight": .75}]
+        plan = {"schema": "sifac-lip-plan/1", "lyricsSha256": sha256(source).hexdigest(), "performerId": 9,
+                "audioLeadMs": 2400, "durationSeconds": 4., "cueWeights": weights,
+                "calibration": {"sha256": sha256(b"authored profile fixture").hexdigest(), "songs": ["0020", "0120"]}}
+        calibrated = lips.apply_calibrated_plan(cues, plan, **arguments)
+        self.assertEqual(calibrated, [{**cues[0], "weight": .5}, {**cues[1], "weight": .75}])
+        self.assertTrue(all("weight" not in cue for cue in cues))
+
+        for field, value in (("lyrics_raw", b"another source"), ("performer_id", 1), ("audio_lead", 2401),
+                             ("duration", 3.)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "selected lyrics"):
+                lips.apply_calibrated_plan(cues, plan, **{**arguments, field: value})
+        for field, value in (("sha256", "z" * 64), ("songs", [120]), ("songs", ["１２３４"])):
+            calibration = {**plan["calibration"], field: value}
+            with self.subTest(calibration=calibration), self.assertRaisesRegex(ValueError, "digest and original song IDs"):
+                lips.apply_calibrated_plan(cues, {**plan, "calibration": calibration}, **arguments)
+        with self.assertRaisesRegex(ValueError, "every source cue"):
+            lips.apply_calibrated_plan(cues, {**plan, "cueWeights": weights[:1]}, **arguments)
+        for changed in (weights[::-1], [{**weights[0], "sourceShape": True}, weights[1]],
+                        [weights[0], {**weights[1], "sourceDurationFrames": 43}]):
+            with self.subTest(weights=changed), self.assertRaisesRegex(ValueError, "source frames"):
+                lips.apply_calibrated_plan(cues, {**plan, "cueWeights": changed}, **arguments)
+        with self.assertRaisesRegex(ValueError, "clip weight"):
+            lips.apply_calibrated_plan(cues, {**plan, "cueWeights": [{**weights[0], "weight": 1.1}, weights[1]]},
+                                       **arguments)
+
+    def test_native_bind_applies_calibrated_weight_and_keeps_legacy_defaults(self):
+        events = [{"id": f"event:{slot}", "editableValues": [*lips._TIMING, "paramName", "index", "weight"],
+                   "values": {"playableClass": "MemberLipSyncClip", "weight": .25}} for slot in range(4)]
+        track = {"id": "mouth:1", "kind": "mouth", "binding": "/EntryPoint/Live/Members/Member1",
+                 "muted": True, "events": events}
+        legacy = {"start": .5, "duration": .25, "label": "I", "index": 2}
+        calibrated = {**legacy, "start": .75, "weight": .625}
+        silent = {**legacy, "start": 1., "weight": 0}
+        bound = lips.bind_native_track([track], [legacy, calibrated, silent], member_slot=1)
+
+        self.assertEqual(bound["id"], track["id"])
+        self.assertFalse(bound["muted"])
+        self.assertEqual([event["id"] for event in bound["events"]], [event["id"] for event in events])
+        self.assertEqual([(event["start"], event["duration"], event["values"]["weight"]) for event in bound["events"]],
+                         [(.5, .25, 1.), (.75, .25, .625), (1., .25, 0.), (0., 0., 0.)])
+        self.assertEqual([event["values"]["index"] for event in bound["events"][:3]], [2, 2, 2])
+        self.assertEqual([{key: event["values"][key] for key in lips._TIMING} for event in bound["events"]],
+                         [lips._TIMING] * len(events))
+        self.assertTrue(track["muted"])
+        self.assertEqual([event["values"]["weight"] for event in events], [.25] * len(events))
+
+        for weight in (-.1, 1.1, float("nan"), float("inf"), -float("inf"), None, True, "0.625"):
+            with self.subTest(weight=weight), self.assertRaisesRegex(ValueError, "lip-sync clip weight"):
+                lips.bind_native_track([track], [{**calibrated, "weight": weight}], member_slot=1)
