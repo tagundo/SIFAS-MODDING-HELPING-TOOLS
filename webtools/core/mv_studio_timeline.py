@@ -1027,9 +1027,9 @@ def _set_timing(clip, field, value):
     clip[_TIMING_NATIVE[field]] = value
 
 
-def _set_lip_ease_curves(clip):
+def _set_lip_ease_curves(clip, incoming_start=0., outgoing_end=0.):
     # Unity Timeline samples both curves forward, including the falling mix-out.
-    for field, values in (("m_MixInCurve", (0., 1.)), ("m_MixOutCurve", (1., 0.))):
+    for field, values in (("m_MixInCurve", (incoming_start, 1.)), ("m_MixOutCurve", (1., outgoing_end))):
         curve = clip.get(field)
         if (not isinstance(curve, dict) or set(curve) != {"m_Curve", "m_PreInfinity", "m_PostInfinity", "m_RotationOrder"}
                 or not isinstance(curve["m_Curve"], list)):
@@ -1878,7 +1878,7 @@ def _rewrite_timeline(raw, original, revised, *, lip_curve_slots=()):
             for field in payload_fields:
                 _set_playable_value(asset_tree, asset_type, field, new["values"][field])
             dirty[asset] = asset_tree
-    for identity, index in lip_curve_slots:
+    for identity, index, *endpoints in lip_curve_slots:
         track = by_id[identity]
         tree, track_class = mono[track]
         clip = tree["m_Clips"][index]
@@ -1886,7 +1886,7 @@ def _rewrite_timeline(raw, original, revised, *, lip_curve_slots=()):
         if (track_class != "MemberLipSyncTrack" or asset not in mono or mono[asset][1] != "MemberLipSyncClip"
                 or clip["m_BlendInDuration"] != -1 or clip["m_BlendOutDuration"] != -1):
             raise ValueError("The native ease can only target a member mouth clip using its own ease duration.")
-        _set_lip_ease_curves(clip)
+        _set_lip_ease_curves(clip, *endpoints)
         dirty[track] = tree
     if structural:
         for before, after in zip(original["tracks"], revised["tracks"]):

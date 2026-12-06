@@ -99,6 +99,46 @@ class NativeSifacLipsTests(unittest.TestCase):
             lips.apply_calibrated_plan(cues, {**plan, "cueWeights": [{**weights[0], "weight": 1.1}, weights[1]]},
                                        **arguments)
 
+    def test_v3_joins_require_paired_endpoints_at_touching_same_shape_cues(self):
+        tracks = pack("<4I", 15, 10, 3, 0)
+        refs = pack("<6I", 1, 0, 1, 24, 1, 48)
+        events = b"".join(pack("<IIHHIIi", start, 18, 5, 8, 0, 2, -1) for start in (0, 18, 36))
+        raw = pack("<4s5I", b"BTL\0", 1, 3, 3, 0, 0) + tracks + refs + events
+        clock = {"performer_id": 9, "audio_lead": 2400, "duration": 4.}
+        cues = lips.lyrics(raw, **clock)
+        fields = ("sourceShape", "sourceFrame", "sourceDurationFrames")
+        rows = [{**{field: cue[field] for field in fields}, "weight": weight, "easeIn": .1, "easeOut": .1}
+                for cue, weight in zip(cues, (.7, .8, .6))]
+        joined = [{**rows[0], "easeOutEnd": .7},
+                  {**rows[1], "easeInStart": .8, "easeOutEnd": 0.},
+                  {**rows[2], "easeInStart": .25}]
+        plan = {"schema": "sifac-lip-plan/3", "lyricsSha256": sha256(raw).hexdigest(), "performerId": 9,
+                "audioLeadMs": 2400, "durationSeconds": 4.,
+                "calibration": {"sha256": sha256(b"authored profile").hexdigest(), "songs": ["0120"]}}
+
+        def apply(rows, cues=cues, **settings):
+            return lips.apply_calibrated_plan(cues, {**plan, "cueWeights": rows, **settings}, lyrics_raw=raw, **clock)
+
+        self.assertEqual(apply(joined), [{**cue, **row} for cue, row in zip(cues, joined)])
+        self.assertEqual(apply(rows), apply(rows, schema="sifac-lip-plan/2"))
+        for version in ("sifac-lip-plan/1", "sifac-lip-plan/2"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "version 3"):
+                apply(joined, schema=version)
+        for value in (-.1, 1.1, float("nan"), float("inf"), True, None, "0.7"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "positive ease duration"):
+                apply([{**joined[0], "easeOutEnd": value}, *joined[1:]])
+        with self.assertRaisesRegex(ValueError, "positive ease duration"):
+            apply([{**joined[0], "easeOut": 0.}, *joined[1:]])
+        for invalid in ([rows[0], *joined[1:]], [{**joined[0], "easeInStart": .4}, *joined[1:]],
+                        [*joined[:2], {**joined[2], "easeOutEnd": .6}]):
+            with self.subTest(rows=invalid), self.assertRaisesRegex(ValueError, "pair both endpoints"):
+                apply(invalid)
+        for patch in ({"sourceShape": 3}, {"sourceFrame": 19}, {"start": 2.7 + .001}, {"start": 2.7 - .001}):
+            edited_cues = [cues[0], {**cues[1], **patch}, cues[2]]
+            edited_rows = [joined[0], {**joined[1], **{key: value for key, value in patch.items() if key in fields}}, joined[2]]
+            with self.subTest(patch=patch), self.assertRaisesRegex(ValueError, "touching cues"):
+                apply(edited_rows, cues=edited_cues)
+
     def test_native_bind_applies_calibrated_weight_and_keeps_legacy_defaults(self):
         events = [{"id": f"event:{slot}", "editableValues": [*lips._TIMING, "paramName", "index", "weight"],
                    "values": {"playableClass": "MemberLipSyncClip", "weight": .25}} for slot in range(4)]
@@ -133,11 +173,13 @@ class NativeSifacLipsTests(unittest.TestCase):
         from webtools.core.mv_studio_timeline import _set_lip_ease_curves
 
         donor = {"m_Curve": [{"time": 0., "value": .8}], "m_PreInfinity": 2, "m_PostInfinity": 2, "m_RotationOrder": 4}
-        clip = {"m_MixInCurve": donor, "m_MixOutCurve": donor, "m_Start": 1., "m_Duration": .2}
-        _set_lip_ease_curves(clip)
-        for name, values in (("m_MixInCurve", (0., 1.)), ("m_MixOutCurve", (1., 0.))):
-            with self.subTest(curve=name):
-                expected = [{"time": float(i), "value": value, "inSlope": 0., "outSlope": 0.,
-                             "weightedMode": 0, "inWeight": 0., "outWeight": 0.} for i, value in enumerate(values)]
-                self.assertEqual(clip[name], {**donor, "m_Curve": expected})
-        self.assertEqual((clip["m_Start"], clip["m_Duration"]), (1., .2))
+        for endpoints in ({}, {"incoming_start": .8, "outgoing_end": .7}):
+            clip = {"m_MixInCurve": donor, "m_MixOutCurve": donor, "m_Start": 1., "m_Duration": .2}
+            _set_lip_ease_curves(clip, **endpoints)
+            for name, values in (("m_MixInCurve", (endpoints.get("incoming_start", 0.), 1.)),
+                                 ("m_MixOutCurve", (1., endpoints.get("outgoing_end", 0.)))):
+                with self.subTest(curve=name, endpoints=endpoints):
+                    expected = [{"time": float(i), "value": value, "inSlope": 0., "outSlope": 0.,
+                                 "weightedMode": 0, "inWeight": 0., "outWeight": 0.} for i, value in enumerate(values)]
+                    self.assertEqual(clip[name], {**donor, "m_Curve": expected})
+            self.assertEqual((clip["m_Start"], clip["m_Duration"]), (1., .2))

@@ -14,6 +14,8 @@ _PHONEMES = {1: ("A", 1), 2: ("I", 2), 3: ("I", 2), 4: ("U", 3), 5: ("E", 4), 6:
 _TIMING = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0., "blendIn": -1., "blendOut": -1.,
            "preExtrapolationMode": 0, "postExtrapolationMode": 0, "preExtrapolationTime": 0., "postExtrapolationTime": 0.}
 _EASE_FIELDS = ("easeIn", "easeOut")
+_JOIN_FIELDS = ("easeInStart", "easeOutEnd")
+_JOIN_PLAN = "sifac-lip-plan/3"
 
 
 def _personal_lane(performer_id, lyrics_lane):
@@ -85,9 +87,37 @@ def _cue_envelope(cue, duration):
     return {"easeIn": incoming, "easeOut": min(float(outgoing), max(0., duration - incoming))}
 
 
+def _join_endpoints(row, envelope):
+    endpoints = {}
+    for field, ease in zip(_JOIN_FIELDS, _EASE_FIELDS):
+        if field not in row:
+            continue
+        value = row[field]
+        if type(value) not in (int, float) or not 0 <= value <= 1 or envelope.get(ease, 0.) <= 0:
+            raise ValueError("A lip-sync join endpoint must be between zero and one and have a positive ease duration.")
+        endpoints[field] = float(value)
+    return endpoints
+
+
+def _validate_cue_joins(cues):
+    message = "Lip-sync joins must pair both endpoints of touching cues with the same original mouth shape."
+    if cues and ("easeInStart" in cues[0] or "easeOutEnd" in cues[-1]):
+        raise ValueError(message)
+    for left, right in zip(cues, cues[1:]):
+        outgoing, incoming = "easeOutEnd" in left, "easeInStart" in right
+        if not (outgoing or incoming):
+            continue
+        if (not outgoing or not incoming or left["sourceShape"] != right["sourceShape"]
+                or left["index"] != right["index"]
+                or min(left["sourceDurationFrames"], right["sourceDurationFrames"], left["duration"], right["duration"]) <= 0
+                or left["sourceFrame"] + left["sourceDurationFrames"] != right["sourceFrame"]
+                or not math.isclose(left["start"] + left["duration"], right["start"], rel_tol=0., abs_tol=1e-12)):
+            raise ValueError(message)
+
+
 def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, duration, lyrics_lane=None):
     """Verify a Noesis calibration against the original cues before using its weights and eases."""
-    if not isinstance(plan, dict) or plan.get("schema") not in ("sifac-lip-plan/1", "sifac-lip-plan/2"):
+    if not isinstance(plan, dict) or plan.get("schema") not in ("sifac-lip-plan/1", "sifac-lip-plan/2", _JOIN_PLAN):
         raise ValueError("Choose a supported SIFAC lip-sync calibration plan.")
     if (not isinstance(lyrics_raw, bytes) or plan.get("lyricsSha256") != sha256(lyrics_raw).hexdigest()
             or type(performer_id) is not int or not 1 <= performer_id <= 99
@@ -114,13 +144,19 @@ def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, d
     weights = plan.get("cueWeights")
     if not isinstance(weights, list) or len(weights) != len(cues):
         raise ValueError("The lip-sync plan must include one weight for every source cue.")
+    schema = plan["schema"]
     calibrated = []
     for cue, row in zip(cues, weights):
         if not isinstance(row, dict) or any(type(row.get(field)) is not int or row[field] != cue.get(field)
                                              for field in ("sourceShape", "sourceFrame", "sourceDurationFrames")):
             raise ValueError("The lip-sync plan does not match the original cue order and source frames.")
-        envelope = _cue_envelope(row, cue["duration"]) if plan["schema"] == "sifac-lip-plan/2" else {}
-        calibrated.append({**cue, "weight": _clip_weight(row.get("weight")), **envelope})
+        if schema != _JOIN_PLAN and any(field in row for field in _JOIN_FIELDS):
+            raise ValueError("Lip-sync joins require a version 3 calibration plan.")
+        envelope = _cue_envelope(row, cue["duration"]) if schema != "sifac-lip-plan/1" else {}
+        endpoints = _join_endpoints(row, envelope) if schema == _JOIN_PLAN else {}
+        calibrated.append({**cue, "weight": _clip_weight(row.get("weight")), **envelope, **endpoints})
+    if schema == _JOIN_PLAN:
+        _validate_cue_joins(calibrated)
     return calibrated
 
 
@@ -156,7 +192,8 @@ def export_native_track(raw, name, parsed, cues, *, member_slot):
 
     bound = bind_native_track(parsed["tracks"], cues, member_slot=member_slot)
     tracks = [bound if track["id"] == bound["id"] else track for track in parsed["tracks"]]
-    slots = [(bound["id"], index) for index, cue in enumerate(cues) if any(field in cue for field in _EASE_FIELDS)]
+    slots = [(bound["id"], index, cue.get("easeInStart", 0.), cue.get("easeOutEnd", 0.))
+             for index, cue in enumerate(cues) if any(field in cue for field in _EASE_FIELDS)]
     tracks = mv_studio_timeline.prepare_tracks(raw, name, tracks, parsed["tracks"])
     raw = mv_studio_timeline._rewrite_timeline(raw, parsed, {**parsed, "tracks": tracks}, lip_curve_slots=slots)
     return raw, bound
