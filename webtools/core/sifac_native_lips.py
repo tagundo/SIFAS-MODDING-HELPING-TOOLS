@@ -15,14 +15,22 @@ _TIMING = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0., "blendIn"
            "preExtrapolationMode": 0, "postExtrapolationMode": 0, "preExtrapolationTime": 0., "postExtrapolationTime": 0.}
 
 
-def lyrics(raw, *, performer_id, audio_lead, duration):
+def _personal_lane(performer_id, lyrics_lane):
+    lane = performer_id + 1 if lyrics_lane is None else lyrics_lane
+    if type(lane) is not int or not 2 <= lane <= 100:
+        raise ValueError("Choose a SIFAC personal lyrics lane from 2 to 100.")
+    return lane
+
+
+def lyrics(raw, *, performer_id, audio_lead, duration, lyrics_lane=None):
     """Place the original selected phoneme intervals on the original sound clock."""
     if (type(performer_id) is not int or not 1 <= performer_id <= 99 or
             type(audio_lead) is not int or not 0 <= audio_lead <= 3_600_000 or
             type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 3600):
         raise ValueError("Choose the SIFAC singer, score lead, and soundtrack duration.")
+    lane = _personal_lane(performer_id, lyrics_lane)
     tracks = sifac_stage_timeline.read_timeline(raw)
-    personal = [row for row in tracks if row["kind"] == 15 and row["id"] == performer_id + 1]
+    personal = [row for row in tracks if row["kind"] == 15 and row["id"] == lane]
     if len(personal) != 1:
         raise ValueError("The SIFAC lyrics timeline needs one track for the selected performer.")
     personal_commands = [row for row in personal[0]["events"] if row["opcode"] == 5]
@@ -63,16 +71,21 @@ def _clip_weight(weight):
     return float(weight)
 
 
-def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, duration):
+def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, duration, lyrics_lane=None):
     """Verify a Noesis calibration against the original cues before using its weights."""
     if not isinstance(plan, dict) or plan.get("schema") != "sifac-lip-plan/1":
         raise ValueError("Choose a supported SIFAC lip-sync calibration plan.")
     if (not isinstance(lyrics_raw, bytes) or plan.get("lyricsSha256") != sha256(lyrics_raw).hexdigest()
+            or type(performer_id) is not int or not 1 <= performer_id <= 99
             or type(plan.get("performerId")) is not int or plan["performerId"] != performer_id
             or type(plan.get("audioLeadMs")) is not int or plan["audioLeadMs"] != audio_lead
             or type(plan.get("durationSeconds")) not in (int, float) or plan["durationSeconds"] != duration
             or not 0 < plan["durationSeconds"] <= 3600):
         raise ValueError("The lip-sync plan does not match the selected lyrics, performer, score lead, and duration.")
+    lane = _personal_lane(performer_id, lyrics_lane)
+    plan_lane = plan.get("lyricsLane", performer_id + 1)
+    if type(plan_lane) is not int or plan_lane != lane:
+        raise ValueError("The lip-sync plan does not match the selected personal lyrics lane.")
 
     calibration = plan.get("calibration")
     if not isinstance(calibration, dict):

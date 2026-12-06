@@ -21,6 +21,43 @@ class NativeSifacLipsTests(unittest.TestCase):
         self.assertEqual([(cue["sourceShape"], cue["sourceFrame"], cue["sourceDurationFrames"]) for cue in cues],
                          [(1, 0, 30), (2, 30, 12), (3, 42, 120)])
 
+    def test_explicit_personal_lane_keeps_original_performer_and_plan_identity(self):
+        tracks = pack("<12I", 15, 1, 1, 0, 15, 2, 1, 8, 15, 12, 1, 16)
+        refs = pack("<6I", 1, 0, 1, 24, 1, 48)
+        rows = b"".join(pack("<IIHHIIi", start, 12, 5, 8, 0, shape, -1)
+                        for start, shape in ((60, 5), (0, 6), (0, 1)))
+        raw = pack("<4s5I", b"BTL\0", 3, 3, 3, 0, 0) + tracks + refs + rows
+        clock = {"performer_id": 11, "audio_lead": 2000, "duration": 4.}
+        explicit = lips.lyrics(raw, lyrics_lane=2, **clock)
+        legacy = lips.lyrics(raw, **clock)
+        self.assertEqual([cue["sourceShape"] for cue in explicit], [6, 5])
+        self.assertEqual([cue["sourceShape"] for cue in legacy], [1, 5])
+        self.assertEqual([cue["start"] for cue in explicit], [2., 3.])
+        for lane in (1, 101, True, 2.):
+            with self.subTest(lane=lane), self.assertRaisesRegex(ValueError, "personal lyrics lane"):
+                lips.lyrics(raw, lyrics_lane=lane, **clock)
+
+        fields = ("sourceShape", "sourceFrame", "sourceDurationFrames")
+        default = {"schema": "sifac-lip-plan/1", "lyricsSha256": sha256(raw).hexdigest(), "performerId": 11,
+                   "audioLeadMs": 2000, "durationSeconds": 4.,
+                   "calibration": {"sha256": sha256(b"authored profile").hexdigest(), "songs": ["0640"]}}
+        legacy_plan = {**default, "cueWeights": [{**{field: cue[field] for field in fields}, "weight": 1.}
+                                                 for cue in legacy]}
+        explicit_plan = {**default, "lyricsLane": 2,
+                         "cueWeights": [{**{field: cue[field] for field in fields}, "weight": .875}
+                                        for cue in explicit]}
+        self.assertEqual(lips.apply_calibrated_plan(legacy, legacy_plan, lyrics_raw=raw, **clock),
+                         [{**cue, "weight": 1.} for cue in legacy])
+        self.assertEqual(lips.apply_calibrated_plan(explicit, explicit_plan, lyrics_raw=raw, lyrics_lane=2, **clock),
+                         [{**cue, "weight": .875} for cue in explicit])
+        with self.assertRaisesRegex(ValueError, "personal lyrics lane"):
+            lips.apply_calibrated_plan(explicit, explicit_plan, lyrics_raw=raw, **clock)
+        with self.assertRaisesRegex(ValueError, "personal lyrics lane"):
+            lips.apply_calibrated_plan(legacy, legacy_plan, lyrics_raw=raw, lyrics_lane=2, **clock)
+        with self.assertRaisesRegex(ValueError, "personal lyrics lane"):
+            lips.apply_calibrated_plan(explicit, {**explicit_plan, "lyricsLane": 2.}, lyrics_raw=raw,
+                                       lyrics_lane=2, **clock)
+
     def test_calibration_plan_requires_exact_source_and_order(self):
         source = b"authored lyrics fixture"
         arguments = {"lyrics_raw": source, "performer_id": 9, "audio_lead": 2400, "duration": 4.}
