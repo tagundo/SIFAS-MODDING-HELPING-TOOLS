@@ -194,6 +194,13 @@ class MVGameCatalogTests(unittest.TestCase):
         self.assertEqual(native["id"], 14)
         self.assertEqual([(row["id"], row["stageId"], row["pickerStageId"], row["nativeDifficultyId"])
                           for row in native["variants"]], [(33, 18, 1, 14301), (33, 18, 7, 14301)])
+        stages = self.root / "assets/stages"
+        stages.mkdir(exist_ok=True)
+        (stages / "14301.json").touch()
+        (stages / "14401.json").write_text('{"live_difficulty_id":14401,"live_notes":[]}', encoding="utf-8")
+        native, = studio.catalog(self.root, region="gl", native_only=True)["songs"]
+        self.assertEqual([(row["pickerStageId"], row["nativeDifficultyId"]) for row in native["variants"]],
+                         [(1, 14401), (7, 14401)])
         selected = studio.resolve(self.root, region="gl", platform="android", live_id=14, asset_id=33, language="en")
         self.assertEqual(selected["pickerStageId"], 1)
         self.assertEqual((selected["stage"]["id"], selected["stage"]["sceneName"]), (18, "bg0018_01_s1"))

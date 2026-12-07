@@ -149,6 +149,30 @@ def _song_classifications(db, live_ids, extractor, dictionary):
     return result
 
 
+def _native_difficulties(db, stages):
+    selected, chart_found = {}, set()
+    for live, asset, difficulty in _rows(db, """
+        SELECT d.live_id, d.live_3d_asset_master_id, d.live_difficulty_id
+        FROM m_live_difficulty d
+        WHERE d.live_difficulty_id BETWEEN 1 AND 2147483647
+        AND EXISTS (SELECT 1 FROM m_live_mv mv WHERE mv.live_id=d.live_id
+            AND mv.live_3d_asset_master_id=d.live_3d_asset_master_id)
+        ORDER BY d.live_id, d.live_3d_asset_master_id, d.live_difficulty_id
+    """):
+        key = (live, asset)
+        if key in chart_found:
+            continue
+        selected.setdefault(key, difficulty)
+        try:
+            info = (stages / f"{difficulty}.json").stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+            selected[key] = difficulty
+            chart_found.add(key)
+    return selected
+
+
 def catalog(repo_root, *, region="", platform="android", language="en", search="", native_only=False):
     if not isinstance(search, str) or len(search) > 120:
         raise ValueError("Choose a valid MV search.")
@@ -161,20 +185,9 @@ def catalog(repo_root, *, region="", platform="android", language="en", search="
             db.execute("BEGIN")
             rows = _variant_rows(db)
             classifications = _song_classifications(db, {row[0] for row in rows}, extractor, dictionary)
-            native_difficulties = {}
-            if native_only and "live_difficulty_id" in _columns(db, "m_live_difficulty"):
-                # The original deck picker takes a chart ID and the MV stage tab takes the m_live_mv stage ID.
-                native_difficulties = {
-                    (live, asset): difficulty
-                    for live, asset, difficulty in _rows(db, """
-                        SELECT d.live_id, d.live_3d_asset_master_id, MIN(d.live_difficulty_id)
-                        FROM m_live_difficulty d
-                        WHERE d.live_difficulty_id BETWEEN 1 AND 2147483647
-                        AND EXISTS (SELECT 1 FROM m_live_mv mv WHERE mv.live_id=d.live_id
-                            AND mv.live_3d_asset_master_id=d.live_3d_asset_master_id)
-                        GROUP BY d.live_id, d.live_3d_asset_master_id
-                    """)
-                }
+            # Prefer an actual chart for the original engine's deck selection. The MV
+            # stage tab still uses the m_live_mv picker key.
+            native_difficulties = _native_difficulties(db, root / "assets/stages") if native_only else {}
         for live, asset, title, stage, scene, stage_id, position, mv_only, priority, picker_stage in rows:
             key = (live, asset)
             difficulty = native_difficulties.get(key)
