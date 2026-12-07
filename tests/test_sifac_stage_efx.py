@@ -1,7 +1,7 @@
 from struct import pack, pack_into
 import unittest
 
-from webtools.core.sifac_stage_efx import atlas_frame, read_registered_cracker
+from webtools.core.sifac_stage_efx import atlas_frame, read_particle_blend, read_registered_cracker
 from webtools.core.sifac_stage_particle_motion import CrackerAnchor, compile_registered_cracker_motion
 
 
@@ -56,6 +56,30 @@ def _effect():
 
 
 class SifacStageEfxTests(unittest.TestCase):
+    def test_blend_field_decoding_requires_render_support_for_additive(self):
+        emitter = bytearray(0x58C)
+        pack_into("<I", emitter, 0x528, 2)
+        self.assertEqual(read_particle_blend(emitter), (0, {"operation": "Add",
+                                                          "rgb": ["SrcAlpha", "OneMinusSrcAlpha"],
+                                                          "alpha": ["OneMinusDstAlpha", "One"]}))
+        with self.assertRaisesRegex(ValueError, "Truncated"):
+            read_particle_blend(emitter[:-1])
+        pack_into("<I", emitter, 0x588, 2)
+        self.assertEqual(read_particle_blend(memoryview(emitter), supported_presets=(0, 2)),
+                         (2, {"operation": "Add", "rgb": ["SrcAlpha", "One"],
+                              "alpha": ["OneMinusDstAlpha", "One"]}))
+        with self.assertRaisesRegex(ValueError, "preset 2"):
+            read_particle_blend(emitter)
+        pack_into("<I", emitter, 0x588, 4)
+        with self.assertRaisesRegex(ValueError, "preset 4"):
+            read_particle_blend(emitter, supported_presets=(0, 2, 4))
+
+    def test_registered_cracker_does_not_accept_additive_blending(self):
+        effect = _effect()
+        pack_into("<I", effect, 0x1D0 + 0x588, 2)
+        with self.assertRaisesRegex(ValueError, "preset 2"):
+            read_registered_cracker(effect)
+
     def test_read_registered_emitters_and_curves(self):
         effect = read_registered_cracker(_effect())
         self.assertEqual(effect["ticksPerSecond"], 60)

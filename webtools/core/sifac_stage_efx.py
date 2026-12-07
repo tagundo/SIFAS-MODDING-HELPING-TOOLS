@@ -1,4 +1,4 @@
-"""Read the verified source fields of the registered 0540 cracker effect."""
+"""Read verified SIFAC EFX particle settings and the registered cracker effect."""
 
 from math import isfinite
 from struct import pack, unpack_from
@@ -13,6 +13,10 @@ _RESOURCE_TABLE = 0x50
 _RESOURCE_SIZE = 0x230
 _MAX_BYTES = 1 << 20
 _TICKS_PER_SECOND = 60
+_PARTICLE_BLEND_OFFSET = 0x588
+# The original PS4 EFX renderer uses this emitter word to select the GCN
+# blend table. Presets 0 and 2 share source-alpha RGB and separate alpha.
+_PARTICLE_BLEND_RGB_DEST = {0: "OneMinusSrcAlpha", 2: "One"}
 # Names from the original EFX parameter table (SELF VA 0xc19060).
 _CURVES = {0x10B: "rotationvelocity", 0x300: "alpha"}
 
@@ -24,6 +28,17 @@ def _require(condition, message):
 
 def _uint(raw, offset):
     return unpack_from("<I", raw, offset)[0]
+
+
+def read_particle_blend(raw, *, supported_presets=(0,)):
+    """Decode the blend of an emitter record for a renderer that supports it."""
+    _require(isinstance(raw, (bytes, bytearray, memoryview)) and len(raw) >= _PARTICLE_BLEND_OFFSET + 4,
+             "Truncated SIFAC EFX particle blend field.")
+    preset = _uint(raw, _PARTICLE_BLEND_OFFSET)
+    _require(preset in _PARTICLE_BLEND_RGB_DEST and preset in supported_presets,
+             f"Unsupported SIFAC EFX particle blend preset {preset}.")
+    return preset, {"operation": "Add", "rgb": ["SrcAlpha", _PARTICLE_BLEND_RGB_DEST[preset]],
+                    "alpha": ["OneMinusDstAlpha", "One"]}
 
 
 def _float32(value):
@@ -96,7 +111,7 @@ def _texture_slot(raw):
 def _billboard(raw):
     roll_flags = _uint(raw, 0x1438)
     _require((_uint(raw, 4) & 0x03000000) == 0x01000000
-             and (_uint(raw, 0x464), _uint(raw, 0x478), _uint(raw, 0x588)) == (3, 3, 0)
+             and (_uint(raw, 0x464), _uint(raw, 0x478)) == (3, 3)
              and _uint(raw, 0x15DC) == 0
              and (_uint(raw, 0x528), _uint(raw, 0x52C), _uint(raw, 0x530)) == (0, 0x8000, 0)
              and _finite(raw, 0x4EC) == 1 and _finite(raw, 0x4F0) == 0
@@ -108,15 +123,14 @@ def _billboard(raw):
     tint = [_finite(raw, offset) for offset in (0x4D4, 0x4D8, 0x4DC, 0x4EC)]
     _require(all(value > 0 for value in size), "Invalid SIFAC cracker billboard dimensions.")
     _require(all(0 <= value <= 1 for value in tint), "Invalid SIFAC cracker billboard color.")
+    _, blend = read_particle_blend(raw)
     return {
         # The authored pivot override bit is clear, so these use the native centered default.
         "alignment": "camera", "size": size, "pivot": [0.5, 0.5], "tint": tint,
         "initialRollDegrees": _range(raw, 0x146C, 0x1470, percent=True),
         "rollSpeedDegreesPerSecond": _range(raw, 0x14B4, 0x14B8),
         "randomizeRollDirection": bool(roll_flags & 0x20000),
-        # The source's GCN blend table row 0 uses separate RGB and alpha factors.
-        "blend": {"operation": "Add", "rgb": ["SrcAlpha", "OneMinusSrcAlpha"],
-                  "alpha": ["OneMinusDstAlpha", "One"]},
+        "blend": blend,
         "depthTest": "LEqual", "depthWrite": False, "cull": "Off",
     }
 
