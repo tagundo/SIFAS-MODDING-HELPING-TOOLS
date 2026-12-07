@@ -101,6 +101,48 @@ class NativeMVPackPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing model or facial dependencies"):
                 cache._catalogue_packs(root, 1, 2, 3, master_path, catalog_path, lineup=lineup)
 
+    def test_prepares_the_global_mv_shader_without_stage_effect_dependencies(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        master_path, catalog_path = (root / f for f in ("masterdata.db", "asset_a_en.db"))
+        with closing(sqlite3.connect(master_path)) as master, master:
+            master.executescript("""
+                CREATE TABLE m_shader_variant (type INTEGER PRIMARY KEY, asset_path TEXT NOT NULL);
+                INSERT INTO m_shader_variant VALUES (1, 'outside-mv'), (2, 'shared-mv');
+            """)
+        with closing(sqlite3.connect(catalog_path)) as catalog, catalog:
+            catalog.executescript("""
+                CREATE TABLE m_asset_package_mapping (package_key, pack_name, file_size, metapack_name, metapack_offset);
+                INSERT INTO m_asset_package_mapping VALUES
+                    ('live:2', 'effect', 10, NULL, 0), ('main', 'variant', 10, NULL, 0),
+                    ('main', 'shader', 20, NULL, 0), ('main', 'shared', 10, NULL, 0);
+                CREATE TABLE stage_effect (asset_path, pack_name, head, size, key1, key2);
+                INSERT INTO stage_effect VALUES ('neutral', 'effect', 0, 10, 0, 0);
+                CREATE TABLE stage_effect_dependency (asset_path, dependency);
+                CREATE TABLE shader (asset_path, pack_name, head, size, key1, key2);
+                INSERT INTO shader VALUES ('shared-mv', 'variant', 0, 10, 0, 0),
+                    ('render', 'shader', 10, 10, 7, 8), ('common', 'shared', 0, 10, 0, 0);
+                CREATE TABLE shader_dependency (asset_path, dependency);
+                INSERT INTO shader_dependency VALUES ('shared-mv', 'render'), ('render', 'common');
+            """)
+            effect = cache.studio._resource(catalog, "stage_effect", "neutral", "stageEffect")
+        selection = {
+            "assetCatalog": catalog_path.name, "timeline": {"available": True},
+            "stage": {"id": 3, "model": {"available": True}, "effect": effect},
+            "audio": {"acb": {"available": True}}, "performers": [],
+        }
+        with (patch.object(cache.studio, "resolve", return_value=selection),
+              patch.object(cache, "_loading_sections", return_value=()),
+              patch.object(cache, "_cutin_sections", return_value=())):
+            plan = cache._catalogue_packs(root, 1, 2, 3, master_path, catalog_path)
+            self.assertEqual(plan.keys(), {"effect", "variant", "shader", "shared"})
+            self.assertEqual(plan["shader"]["probes"], {(10, (b"UnityFS\0",), 7, 8)})
+            with closing(sqlite3.connect(catalog_path)) as catalog, catalog:
+                catalog.execute("DELETE FROM shader WHERE asset_path='common'")
+            with self.assertRaisesRegex(ValueError, "shared shader collection or a shader it uses is missing"):
+                cache._catalogue_packs(root, 1, 2, 3, master_path, catalog_path)
+
 
 class NativeMVCacheTests(unittest.TestCase):
     def setUp(self):

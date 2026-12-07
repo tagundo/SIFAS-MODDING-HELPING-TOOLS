@@ -18,6 +18,7 @@ from . import mv_studio_suits as suits
 _PREPARE = Lock()
 _PREPARE_SECONDS = 180
 _LOADING_BACKGROUND = 45  # Stock GL MV loading-screen UI texture.
+_MV_SHADER_VARIANT_TYPE = 2  # Original Live3DDM's shared 3D MV shader collection.
 _CUTIN_TABLES = ("skill_timeline", "skill_effect", "skill_wipe")
 _CUTIN_DEPENDENCIES = ("skill_effect", "skill_wipe")
 
@@ -69,6 +70,18 @@ def _loading_sections(master, catalog, live_id):
         if section is None:
             raise ValueError("The original MV loading screen assets are missing from the installed catalog.")
         yield section
+
+
+def _variant_shader_sections(master, catalog):
+    if not studio._columns(master, "m_shader_variant"):
+        return []
+    row = master.execute("SELECT asset_path FROM m_shader_variant WHERE type=?", (_MV_SHADER_VARIANT_TYPE,)).fetchone()
+    missing = []
+    shader = studio._required(catalog, ("shader",), row[0] if row else None, "shader", missing)
+    dependencies = studio._dependencies(catalog, [shader], missing)
+    if shader is None or missing:
+        raise ValueError("The original MV shared shader collection or a shader it uses is missing from the installed catalog.")
+    return [shader, *dependencies]
 
 
 def _cutin_sections(master, catalog):
@@ -172,7 +185,8 @@ def _catalogue_packs(repo_root, live_id, asset_id, stage_id, master_path, catalo
         raise ValueError("The selected original MV lineup no longer matches the installed catalog.")
 
     with closing(game._readonly(master_path)) as master, closing(game._readonly(catalog_path)) as catalog:
-        sections = [*_descriptors(chosen), *_loading_sections(master, catalog, live_id), *_cutin_sections(master, catalog)]
+        sections = [*_descriptors(chosen), *_loading_sections(master, catalog, live_id),
+                    *_variant_shader_sections(master, catalog), *_cutin_sections(master, catalog)]
         if selected:
             sections.extend(_lineup_sections(master, catalog, selected, live_id))
         names = {section["pack_name"] for section in sections}
