@@ -1,6 +1,6 @@
 """Read the descriptors in a SIFAC stage's decoded gimmick_data.gmk."""
 
-from struct import Struct
+from struct import Struct, unpack_from
 
 from .sifac_stage_special_controls import decode_spotlight_fields
 
@@ -67,5 +67,12 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
         elif kind == 3:
             start = ordinal * _GIMMICK.size
             effect["spotlight"] = decode_spotlight_fields(table[start:start + _GIMMICK.size])
+        elif kind in (4, 6):
+            # The effect manager reads a uint16 registry slot here. It is unrelated to
+            # the descriptor index used for lasers and spotlight resources.
+            resource, = unpack_from("<H", table, ordinal * _GIMMICK.size + 0x58)
+            effect["particleEffect"] = {"resourceIndex": None if resource == 0xFFFF else resource}
+            if kind == 4:
+                effect["particleEffect"]["paletteSelector"] = selector
         effects.append(effect)
     return effects

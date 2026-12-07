@@ -41,6 +41,18 @@ class StageCueTests(unittest.TestCase):
         self.assertEqual(parse_gimmick_data(bytes(data))[0]["materialPalette"],
                          {"selectorMode": 11, "applyMode": 2})
 
+    def test_reads_effect_registry_independently_from_descriptor_index(self):
+        data = _gimmicks()
+        pack_into("<I", data, 64 + 0x20, 4)
+        pack_into("<B", data, 64 + 0x30, 1)
+        pack_into("<I", data, 64 + 0x58, 5)
+        pack_into("<I", data, 176 + 0x20, 6)
+        pack_into("<I", data, 176 + 0x58, 83)
+        particle, monitor = parse_gimmick_data(bytes(data))
+        self.assertEqual(particle["index"], 6)
+        self.assertEqual(particle["particleEffect"], {"resourceIndex": 5, "paletteSelector": 1})
+        self.assertEqual(monitor["particleEffect"], {"resourceIndex": 83})
+
     def test_rejects_a_partial_table(self):
         data = _gimmicks()
         pack_into("<I", data, 44, 223)

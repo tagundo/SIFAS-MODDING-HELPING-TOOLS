@@ -164,7 +164,11 @@ def compile_registered_cracker_motion(data, anchor, *, seed):
     The declared seed reproduces the authored distributions for this conversion. The source's
     shared game RNG also serves other effects, so the seeded output is independent of live play.
     """
-    effect = read_registered_cracker(data)
+    return sample_registered_cracker_motion(read_registered_cracker(data), anchor, seed=seed)
+
+
+def sample_registered_cracker_motion(effect, anchor, *, seed):
+    """Sample an already decoded registered effect on one authored attachment."""
     random = _SourceRandom(seed)
     _require(all(len(axis) == 3 and all(isfinite(value) for value in axis)
                  for axis in (anchor.origin, anchor.right, anchor.up, anchor.forward)),

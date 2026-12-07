@@ -357,7 +357,8 @@ def load_native(path, *, expected_sha256=None):
     except btx.bcn.UnsupportedTextureFormat as error:
         raise ValueError(str(error)) from error
     return {**stage, "sha256": digest, "motionTakes": motions, "materialTakes": material_takes,
-            "sourceCues": cues, "sourceLighting": lighting, "sourceMaterialEmission": material_colors,
+            "sourceCues": cues, "sourceNodeOrder": node_names, "sourceLighting": lighting,
+            "sourceMaterialEmission": material_colors,
             "cubeTextures": cubes, "specularTextures": specular,
             "sourceSpotlights": spotlights, "sourceSpotlightRotations": spotlight_rotations,
             "spotlightTexture": images.get("spotlight") if spotlight_slots else None,
