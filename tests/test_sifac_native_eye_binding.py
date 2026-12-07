@@ -1,6 +1,7 @@
 """Authored blink and gaze commands bound to synthetic native member lanes."""
 
 import unittest
+from unittest.mock import patch
 
 from webtools.core import sifac_native_eye_binding as eyes
 
@@ -79,6 +80,59 @@ class SifacEyeBindingTests(unittest.TestCase):
         self.assertEqual((spare["duration"], spare["values"]["weightForDirection"]), (0, 0))
         with self.assertRaisesRegex(ValueError, "enough existing slots"):
             eyes._bind([gaze], "gaze", [{"start": 4., "stop": 5., "target": 21}] * 3, 1)
+
+    def test_held_eyelids_preserve_side_and_source_frame_envelopes(self):
+        animation = {"fps": 60, "endFrame": 6, "tracks": [{"curves": [[{"frame": 0, "weight": 0.},
+                     {"frame": 2, "weight": .25}, {"frame": 4, "weight": .75}, {"frame": 6, "weight": 1.}]]}]}
+        bindings = {104: 12, 105: 13, 115: 1, 125: 5}
+        presets = {kind: [{"facialId": kind, "weight": 1.}] for kind in (*bindings, 120)}
+        values = {"controlId": 100, "transitionIn": 0, "transitionOut": 7, "playbackRate": 1.}
+        timeline = {"events": [
+            _event(0, 10, 60, 20, presetId=104, **values),
+            _event(1, 10, 100, 20, presetId=105, **{**values, "transitionIn": 4}),
+            _event(2, 10, 140, 20, presetId=115, **values),
+            _event(3, 10, 200, 30, presetId=125, **values),
+            _event(4, 10, 220, 20, presetId=120, **values),
+            _event(5, 22, 230, 20, eyeControlValue=40, eyeFacialId=100),
+        ]}
+        cues, coverage = eyes.held_eyelid_cues(timeline, presets, dict.fromkeys(bindings, animation), bindings,
+                                             audio_lead=1000, duration=5.)
+        self.assertEqual(coverage, {"boundHeldEyelidCommands": 4, "unsupportedHeldEyelidCommands": 1,
+                                    "unmappedEyeStrengthCommands": 1})
+        self.assertEqual([(cue["sourceFacialId"], cue["index"]) for cue in cues], list(bindings.items()))
+        self.assertAlmostEqual(cues[0]["start"], 2.)
+        self.assertAlmostEqual(cues[0]["stop"], 1. + 80 / 60)
+        right, left, _, smile = (dict(cue["curve"]) for cue in cues)
+        self.assertEqual(right[6 / 20], 1.)
+        self.assertAlmostEqual(right[16 / 20], (4 / 7) ** 2)
+        self.assertEqual(left[2 / 20], .1875)
+        self.assertAlmostEqual(cues[-1]["stop"], 1. + 227 / 60)
+        self.assertEqual(smile[20 / 27], 1.)
+        self.assertEqual(smile[1.], 0.)
+
+    def test_held_eyes_fill_only_silent_slots_and_serialize_their_own_curves(self):
+        lane = _lane("eyes", "MemberEyeClip", {"index": 1, "weight": 1.}, count=3)
+        lane["id"] = "file:1"
+        for x in lane["events"][1:]:
+            x["duration"] = 0.
+            x["values"]["weight"] = 0.
+        gaze = {**_lane("gaze", "MemberGazeClip", {"target": 21, "weightForDirection": 1.}), "id": "file:2"}
+        mouth = {**_lane("mouth", "MemberLipSyncClip", {"index": 3, "weight": 1.}), "id": "file:3"}
+        cue = {"index": 12, "weight": 1., "start": 5., "stop": 5.5, "curve": [(0., 0.), (.5, 1.), (1., 0.)]}
+        with (patch.object(eyes.mv_studio_timeline, "parse_timeline", return_value={"tracks": [lane, gaze, mouth]}),
+              patch.object(eyes.mv_studio_timeline, "export_timeline", return_value=b"exported") as export,
+              patch.object(eyes, "_write_eye_curves", return_value=b"result") as serialize):
+            self.assertEqual(eyes.add_held_eyelids(b"original", "mv", cues=[cue], member_slot=1), b"result")
+            revision, resolved_gaze, resolved_mouth = export.call_args.args[2]
+            first, new, last = revision["events"]
+            self.assertEqual((first, last), (lane["events"][0], lane["events"][2]))
+            self.assertEqual((new["id"], new["start"], new["duration"], new["values"]["index"],
+                              new["values"]["blendIn"]), (lane["events"][1]["id"], 5., .5, 12, .5))
+            self.assertIs(resolved_gaze, gaze)
+            self.assertIs(resolved_mouth, mouth)
+            serialize.assert_called_once_with(b"exported", "file:1", [(1, cue)])
+            with self.assertRaisesRegex(ValueError, "Overlapping eye cues"):
+                eyes.add_held_eyelids(b"original", "mv", cues=[{**cue, "start": .5}], member_slot=1)
 
 
 if __name__ == "__main__":
