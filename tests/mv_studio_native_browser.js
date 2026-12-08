@@ -135,6 +135,8 @@ async function run() {
   fs.writeFileSync(path.join(library, "modded/local.json"), "{}");
   fs.writeFileSync(path.join(library, "modded/song-pack.sifasmv"), "");
   fs.writeFileSync(path.join(library, "modded/timeline-pack.sifasmv"), "");
+  fs.writeFileSync(path.join(library, "modded/stale-review.json"), "{}");
+  fs.writeFileSync(path.join(library, "modded/replacement.pac"), "");
   const socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
   const port = socket.address().port, url = `http://127.0.0.1:${port}`;
@@ -161,7 +163,7 @@ async function run() {
       const actions = ["open", "close", "play", "pause", "seek", "viewport", "previewEdits"];
       const preferOriginal = new URLSearchParams(location.search).get("preferOriginal") === "1";
       let session = null, playing = false, time = 0, serial = 0, phase = "idle", viewportAttached = false;
-      let qualityMode = 40;
+      let qualityMode = 40, duration = 25;
       const authoredCamera = [1, 2, -5, 0, 0, 0, 1, 43];
       let cameraRequestId = 20, freeCamera = { pose: authoredCamera, active: false, completedRequestId: 0, commandResult: 0 };
       const release = (nextPhase) => {
@@ -189,7 +191,7 @@ async function run() {
         postMessage(raw) {
           const request = JSON.parse(raw);
           calls.push(request);
-          const snapshot = () => ({ available: true, phase, session, playing, time, duration: 25,
+          const snapshot = () => ({ available: true, phase, session, playing, time, duration,
             region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4, 5],
             viewportComposited: controls.compositeViewport === true,
             stockCatalogAvailable: controls.stockCatalog === true,
@@ -203,6 +205,7 @@ async function run() {
             this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok, result, error: ok ? undefined : error }) }), 0);
           if (request.command === "open" || request.command === "reload") {
             session = "native-" + ++serial;
+            duration = request.target.liveId === 93004 ? 100 : request.target.liveId === 93000 ? 90 : 25;
             phase = controls.deferStartup ? "opening" : "ready";
             controls.finishStartup = () => { phase = "ready"; };
             playing = false;
@@ -245,6 +248,8 @@ async function run() {
     });
     const packagedSong = { name: "Mahotsukai Hajimemashita! (SIFAC 0540)", region: "gl", platform: "android",
       liveId: 93000, assetId: 9300001, pickerStageId: 1000601, nativeDifficultyId: 93000301 };
+    const daringReview = process.env.SIFAC_DARING_REVIEW && JSON.parse(fs.readFileSync(process.env.SIFAC_DARING_REVIEW, "utf8"));
+    const daring = { title: "Daring!! (SIFAC 0510)", liveId: 93004, assetId: 9300401, pickerStageId: 1000601, nativeDifficultyId: 93004301 };
     let pickerStages = [0, 5], deferredCatalog, installedPackage = false;
     await page.route("**/api/mv-studio/catalog?*", async (route) => {
       const query = new URL(route.request().url()).searchParams;
@@ -260,6 +265,9 @@ async function run() {
       if (installedPackage) songs.push({ id: packagedSong.liveId, title: packagedSong.name, preferredDeckType: 1,
         variants: [{ id: packagedSong.assetId, label: "Special Stage", source: "mv", pickerStageId: packagedSong.pickerStageId,
           nativeDifficultyId: packagedSong.nativeDifficultyId }] });
+      if (daringReview) songs.push({ id: daring.liveId, title: daring.title, preferredDeckType: 1,
+        variants: [{ id: daring.assetId, label: "Special Stage", source: "mv", pickerStageId: daring.pickerStageId,
+          nativeDifficultyId: daring.nativeDifficultyId }] });
       const response = { json: { region: "gl", platform: "android", songs,
         regions: [{ id: "gl", label: "Global" }], platforms: [{ id: "android", label: "Android" }] } };
       if (optionalHold) await route.fulfill(response).catch(() => {});
@@ -284,6 +292,15 @@ async function run() {
       ...fullProject,
       assets: [{ id: "deadbeefdeadbeef", kind: "stage", label: "External stage", previewUrl: fullProject.stage.glb }],
     });
+    const localProject = {
+      ...fullProject, nativeTimeline: false, source: { kind: "mod" }, tracks: [{ id: "source-cue", kind: "stage",
+        label: "Source stage timing", sourceFormat: "sifac-stage-program", events: [
+          { id: "raw-known", label: "Raw laser", start: 10, duration: 2, values: {},
+            stageSourceCue: { name: "Raw laser", kind: 2, attachment: "laser_control", index: 1 } },
+          { id: "raw-unresolved", label: "Raw effect", start: 11, duration: 2, values: {},
+            stageSourceCue: { name: "Raw effect", kind: 5 } },
+        ] }],
+    };
     let installedImport = false, rejectStockImport = false;
     await page.route("**/api/mv-studio/game-stream?*", (route) => {
       const request = route.request().postDataJSON();
@@ -301,6 +318,15 @@ async function run() {
       const project = { ...fullProject, source,
         ...(request.timelineOnly ? { webPreviewPending: true, stage: null, soundtrack: null } : {}) };
       if (request.liveId === packagedSong.liveId) {
+        project.duration = 90;
+        project.stageReview = { schema: 1, stage: "st013", effects: [
+          { id: "efx88", name: "EFX88", kind: "particle", start: 65.5, end: 69, state: "bound",
+            source: "effect/efx88.efx", target: "Native display overlay", checkpoints: [
+              { time: 66.8, label: "Display overlay witness", evidence: "gles3" },
+            ] },
+          { id: "unresolved-laser", name: "Custom laser palette", kind: "laser", start: 72, end: 74,
+            state: "unresolved", note: "Needs palette binding." },
+        ] };
         const pinned = request.costumes?.[1];
         project.performers = [
           { id: "member-1", position: 1, memberId: 9, label: "Nico", costumeId: pinned?.suit ?? 1000930001,
@@ -318,12 +344,15 @@ async function run() {
         source.suits = project.performers.map(({ position, memberId, costumeId, viewStatus, suitSource }) =>
           ({ position, memberId, costumeId, viewStatus, suitSource }));
       }
+      if (daringReview && request.liveId === daring.liveId) {
+        Object.assign(project, { name: daring.title, duration: 100, stageReview: daringReview });
+        source.registered = true;
+      }
       return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "complete", project }) + "\n" });
     });
     await page.route("**/api/mv-studio/open?*", (route) => {
       const name = path.basename(route.request().postDataJSON().path);
-      const project = archives.get(name) || (name === "original.json" ? fullProject
-        : { ...fullProject, source: { kind: "mod" } });
+      const project = archives.get(name) || (name === "original.json" ? fullProject : localProject);
       return route.fulfill({ json: { project } });
     });
     await page.route("**/api/mv-studio/save?*", (route) => {
@@ -759,6 +788,7 @@ async function run() {
     await page.locator("#mv-native-toggle").click();
     await openDraft("original.json");
     await page.waitForFunction(() => MVStudio.getState().project?.source.kind === "game");
+    assert(await page.locator("#mv-stage-review").isHidden());
     assert.equal(await page.evaluate(() => nativeCalls.some(({ command }) => command === "open")), false);
     await page.locator("#mv-native-toggle").click();
     await page.locator("#mv-native-open").waitFor();
@@ -771,6 +801,13 @@ async function run() {
     await started;
     await openDraft("local.json");
     await page.waitForFunction(() => MVStudio.getState().project?.source.kind === "mod");
+    const stageReview = page.locator("#mv-stage-review");
+    await stageReview.locator("summary").click();
+    await stageReview.getByText("Read from source", { exact: false }).waitFor();
+    await stageReview.getByText("Binding unresolved", { exact: false }).waitFor();
+    await stageReview.getByText("Install a prepared MV package", { exact: false }).waitFor();
+    assert.equal(await stageReview.getByRole("button").count(), 0);
+    await stageReview.locator("summary").click();
     assert(await page.locator("#mv-stock-view").isHidden());
     deferredCatalog = null;
     releaseCatalog();
@@ -874,9 +911,26 @@ async function run() {
     assert.deepEqual(imports.at(-1), { region, platform, liveId, assetId, pickerStageId,
       deck: { deckType: 1 }, costumes: {}, download: true, previewOf: fullProject.token });
 
-    await page.locator("#mv-native-toggle").click();
-    await page.locator("#mv-native-open").click();
-    await page.waitForFunction(() => MVStudio.getState().native?.phase === "ready");
+    await stageReview.locator("summary").click();
+    await stageReview.getByText("Source stage st013").waitFor();
+    await stageReview.getByText("Bound for original playback", { exact: false }).waitFor();
+    await stageReview.getByText("GLES3 test draw").waitFor();
+    await stageReview.getByText("Select a cue time to open the original engine and jump to it.").waitFor();
+    const witness = stageReview.getByRole("button", { name: "Display overlay witness · Jump to 1:06.80 in the original engine" });
+    await page.evaluate(() => { nativeControls.deferStartup = true; });
+    await witness.click();
+    await page.waitForFunction(() => MVStudio.getState().native?.phase === "opening");
+    assert(await witness.isDisabled());
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command, time }) => command === "seek" && time === 66.8)), false);
+    await page.evaluate(() => { nativeControls.deferStartup = false; nativeControls.finishStartup(); });
+    await page.waitForFunction(() => MVStudio.getState().renderer === "native" && MVStudio.getState().time === 66.8);
+    assert.equal(await page.evaluate(() => MVStudio.getState().playing), false);
+    const cueSeek = (start) => page.evaluate((start) => nativeCalls.filter(({ command, time }) => command === "seek" && time === start), start);
+    assert.equal((await cueSeek(66.8)).length, 1);
+    await stageReview.getByRole("button", { name: "Jump to 1:05.50 in the original engine" }).click();
+    await page.waitForFunction(() => MVStudio.getState().time === 65.5);
+    assert.equal((await cueSeek(65.5)).length, 1);
+    await stageReview.locator("summary").click();
     if (!(await page.locator("#mv-performers[open]").count())) await page.locator("#mv-performers summary").click();
     const outfit = page.locator("#mv-performer-costume");
     assert.deepEqual(await outfit.locator("option").allTextContents(), [
@@ -967,6 +1021,45 @@ async function run() {
     assert(await confirmation.isHidden());
     assert.deepEqual(errors, []);
     console.log("PASS: .sifasmv installation, original playback and costume changes, and legacy timeline opening");
+
+    if (daringReview) {
+      const loadDaring = async () => {
+        await page.locator("#mv-import-game").click();
+        await pickerSong.selectOption(String(daring.liveId));
+        await page.locator("#mv-game-load").click();
+        await page.waitForFunction(() => MVStudio.getState().project?.stageReview?.stage === "st013");
+      };
+      await loadDaring();
+      assert.equal(await page.evaluate(() => MVStudio.getState().renderer), "web");
+      if (!(await page.locator("#mv-stage-review[open]").count())) await stageReview.locator("summary").click();
+      const markedCue = stageReview.locator('li[data-mv-review-state="bound"]').filter({ hasText: "EFX88 stars and motion streaks" })
+        .filter({ hasText: "Reported monitor pattern" });
+      await markedCue.getByText("GLES3 test draw").first().waitFor();
+      await markedCue.getByRole("button", { name: "Reported monitor pattern · Jump to 1:06.80 in the original engine" }).click();
+      await page.waitForFunction(() => MVStudio.getState().renderer === "native" && MVStudio.getState().time === 66.8);
+      const daringTarget = await page.evaluate(() => nativeCalls.filter(({ command }) => command === "open").at(-1).target);
+      assert.equal(daringTarget.liveId, daring.liveId);
+      assert.equal(daringTarget.pickerStageId, daring.pickerStageId);
+      assert.equal(daringTarget.nativeDifficultyId, daring.nativeDifficultyId);
+      archives.set("stale-review.json", await page.evaluate(() => MVStudio.getState().project));
+      await openDraft("stale-review.json");
+      await page.waitForFunction(() => MVStudio.getState().project?.source.liveId === 93004 && !MVStudio.getState().project.stageReview);
+      assert(await stageReview.isHidden());
+
+      await loadDaring();
+      await page.route("**/api/mv-studio/asset?*", (route) => route.fulfill({ json: {
+        asset: { id: "deadbeefdeadbeef", kind: "stage", label: "Replacement", previewUrl: fullProject.stage.glb },
+        stage: { ...fullProject.stage, stageSource: { kind: "sifac-pac" } },
+      } }));
+      if (!(await page.locator("#mv-assets[open]").count())) await page.locator("#mv-assets summary").click();
+      await page.locator("#mv-asset-kind").selectOption("stage");
+      await page.locator("#mv-add-asset").click();
+      await page.locator("#picker-entries li").filter({ hasText: "replacement.pac" }).click();
+      await page.waitForFunction(() => MVStudio.getState().project?.stage?.stageSource?.kind === "sifac-pac");
+      assert(await stageReview.isHidden());
+      assert.deepEqual(errors, []);
+      console.log("PASS: real Daring R13 review metadata with mocked native open and cue seek, stale drafts, and stage replacement");
+    }
 
     for (const host of ["macos", "web", "legacy", "preferred", "composited"]) await testAppleRenderer(browser, url, fullProject, host);
     console.log("PASS: Apple bundles, capability-gated native playback, and supported inline viewport composition");

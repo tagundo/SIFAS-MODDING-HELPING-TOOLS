@@ -790,6 +790,18 @@ def _finish_game_import(project, native, progress, receipts, later):
     return result
 
 
+def _installed_stage_review(repo_root, selection):
+    """Optional host data for the exact native stage and timeline being opened."""
+    try:
+        from mv_song_stage_review import read_installed
+    except ImportError:
+        return None
+    stage = selection.get("stageModel") or {}
+    timeline = selection.get("timeline") or {}
+    return read_installed(repo_root, selection["liveId"], selection["assetId"],
+                          stage.get("pack_name"), timeline.get("pack_name"))
+
+
 def _resolve_stock_mv(repo_root, progress, **selection):
     from . import mv_studio_game
     try:
@@ -895,6 +907,10 @@ def load_game(repo_root, *, region, platform, live_id, asset_id, language, downl
                   # project or a frame capture says which player state dressed the members.
                   **mv_studio_suits.provenance(selected.get("deck"), selected.get("performers"))}
         project = _blank(selected["name"], source)
+        if (region, platform) == ("gl", "android") and source["registered"] and not original_before_mod and not pack:
+            review = _installed_stage_review(repo_root, selected)
+            if review is not None:
+                project["stageReview"] = review
         project["quality"] = mv_studio_quality.read_quality(repo_root, region=source["region"], language=language,
                                                              quality_set=selected.get("qualitySet"))
         deadline = time.monotonic() + 210

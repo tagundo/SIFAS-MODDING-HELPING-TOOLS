@@ -40,6 +40,8 @@
     "Some edits need Apply edits to game.": ["일부 편집은 ‘게임에 편집 적용’으로 반영할 수 있습니다.", "一部の編集は「編集をゲームに適用」で反映できます。"],
     "The original MV engine did not respond.": ["원본 MV 엔진이 응답하지 않았습니다.", "元のMVエンジンが応答しませんでした。"],
     "The original MV session ended. Your timeline edits are still here.": ["원본 MV 세션이 종료됐습니다. 타임라인 편집은 그대로 남아 있습니다.", "元のMVセッションが終了しました。タイムラインの編集は保持されています。"],
+    "Choose a native MV stage before jumping to a cue.": ["큐로 이동하기 전에 원본 MV 무대를 선택하세요.", "キューに移動する前にオリジナルMVのステージを選択してください。"],
+    "The original engine cannot seek to this cue.": ["원본 엔진에서 이 큐로 이동할 수 없습니다.", "オリジナルエンジンでこのキューに移動できません。"],
     "The original MV engine is unavailable.": ["원본 MV 엔진을 사용할 수 없습니다.", "元のMVエンジンを利用できません。"]
   };
 
@@ -289,6 +291,40 @@
     const canChooseQuality = (mode) => status?.qualityModes.includes(mode);
     const unsupportedQuality = () => status?.qualityModes.length && selectedQuality() !== null && !canChooseQuality(selectedQuality());
 
+    function reviewMode(value) {
+      if (value !== project || value?.nativeTimeline !== true || !source || source.pack || importedMedia || !matchingProfile()) return "unavailable";
+      if (lineup === null || lineup.length && costumeLimitation()) return "unavailable";
+      if (!visible || locked || pending || closing || status?.phase === "opening") return "busy";
+      if (sameStage()) return can("seek") && status.duration > 0 ? "seek" : "unavailable";
+      return capable("open") ? "open" : "unavailable";
+    }
+
+    function canSeekCue(time) {
+      return can("seek") && status.duration > 0 && time <= status.duration;
+    }
+
+    function reviewAt(value, time) {
+      if (!Number.isFinite(time) || time < 0) return false;
+      const mode = reviewMode(value);
+      if (mode === "seek") {
+        if (canSeekCue(time)) { seek(time); return true; }
+        notice = "The original engine cannot seek to this cue.";
+        render();
+      } else if (mode === "open") {
+        if (unsupportedQuality()) {
+          notice = "Choose a supported 3D preset in MV quality settings.";
+          render();
+          return false;
+        }
+        autoOpen = { project, playback: { time, playing: false, review: true } };
+        if (!active) selectOriginalRenderer();
+        else if (!selected) prepare();
+        else render();
+        return true;
+      }
+      return false;
+    }
+
     function render() {
       if (closing || !visible || !ready() || !status.viewportComposited ||
           (status.platform === "ios" && status.viewportAttached !== true)) compositeViewport(null);
@@ -432,7 +468,13 @@
       } catch (error) {
         if (owner === generation && error.name !== "AbortError") notice = error.message;
       } finally {
-        if (owner === generation) { pending = false; catalog = null; render(); }
+        if (owner === generation) {
+          if (autoOpen?.playback?.review && !selected) {
+            autoOpen = null;
+            if (!notice && list.length) notice = "Choose a native MV stage before jumping to a cue.";
+          }
+          pending = false; catalog = null; render();
+        }
       }
     }
 
@@ -467,7 +509,7 @@
       if (open.disabled || !selected || !connect()) return;
       const playback = autoOpen?.playback;
       autoOpen = null;
-      const target = selected, owner = ++generation;
+      const target = selected, owner = ++generation, visibility = visibilityVersion;
       const session = sameStage() && capable("reload") ? status.session : null;
       const request = session ? { session, target } : { target };
       const mode = selectedQuality();
@@ -494,7 +536,9 @@
         }
         if (next.session !== status?.session) resetSession();
         opened = target;
-        if (playback) restorePlayback = { playback, owner, session: next.session };
+        if (playback && (!playback.review || visible && visibility === visibilityVersion)) {
+          restorePlayback = { playback, owner, session: next.session };
+        }
         setStatus(value, owner, order, true);
         if (!visible && can("pause")) command("pause");
       } catch (error) {
@@ -652,6 +696,11 @@
       const { playback, owner, session } = restorePlayback;
       restorePlayback = null;
       const current = () => visible && ready() && owner === generation && session === status.session;
+      if (playback.review && !canSeekCue(playback.time)) {
+        notice = "The original engine cannot seek to this cue.";
+        render();
+        return;
+      }
       if (status.playing) await command("pause");
       if (current()) await seek(playback.time);
       if (current() && playback.playing) await command("play");
@@ -731,7 +780,7 @@
     return {
       get active() { return active; }, get status() { return status; }, costumeLimitation, can, editsChanged: schedulePreviewEdits,
       qualityChanged: render,
-      seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command, setCamera,
+      seek: (time) => { if (Number.isFinite(time)) return seek(time); }, command, setCamera, reviewMode, reviewAt,
       openImported: (value, playback = null) => {
         if (value !== project || value?.nativeTimeline !== true || !active || !preferredPlatform || !matchingProfile() || source.pack) return;
         autoOpen = { project: value, playback };
@@ -770,7 +819,11 @@
           render();
           restorePosition();
           poll();
-        } else if (can("pause") && !(status?.platform === "android" && document.hidden)) command("pause");
+        } else {
+          if (autoOpen?.playback?.review) autoOpen = null;
+          if (restorePlayback?.playback.review) restorePlayback = null;
+          if (can("pause") && !(status?.platform === "android" && document.hidden)) command("pause");
+        }
         updateViewport();
       },
       updateLanguage: () => { fillChoices(); render(); }

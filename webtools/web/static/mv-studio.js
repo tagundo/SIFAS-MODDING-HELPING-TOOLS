@@ -6,8 +6,8 @@
   const STAGE_TAKES_TRACK = "stage:takes";
   const SIFAC_STAGE_RATE = 60;
   // MV-only song registration is the "register" plugin panel (mv-studio-register.js).
-  const panelKeys = ["quality", "assets", "performers", "soundtrack", "tracks", "events", "warnings"];
-  const panelNames = ["MV quality settings", "MV assets", "Performers", "Soundtrack", "Tracks", "Selected event", "Import notes"];
+  const panelKeys = ["quality", "assets", "performers", "soundtrack", "tracks", "events", "stage-review", "warnings"];
+  const panelNames = ["MV quality settings", "MV assets", "Performers", "Soundtrack", "Tracks", "Selected event", "SIFAC conversion checklist", "Import notes"];
   const assetKinds = [
     ["stage", "Stage"], ["stageTimeline", "SIFAC stage timeline"], ["background", "Background"], ["outfit", "Performer outfit"],
     ["props", "Props"], ["effect", "Effects"], ["audio", "Soundtrack"], ["camera", "SIFAC camera"],
@@ -48,6 +48,7 @@
   // depth-of-field clip whose focus target the preview cannot find). They are
   // listed with the project's import notes and never saved into the project.
   let previewWarnings = [], previewWarningsQueued = false, warningsPanelListed = false;
+  let reviewJumps = [], reviewHint, reviewJumpMode;
   // Device option of the original client (off by default): Live3DScene requests
   // the display refresh rate instead of the preset's 30/60 fps, and the swing
   // physics step once per frame at that rate.
@@ -333,6 +334,7 @@
     setText(control, t(running ? "Pause" : "Play"));
     control.setAttribute("aria-pressed", String(running));
     nativePlayback?.setLocked(!!pending || !!gameImport || previewLoading);
+    syncStageReviewJumps();
     if (nativePlayback?.active) {
       const canSeek = nativePlayback.can("seek") && nativePlayback.status.duration > 0;
       control.disabled = !nativePlayback.can(running ? "pause" : "play");
@@ -412,6 +414,8 @@
         try { return typeof panel.plugin.available !== "function" || !!panel.plugin.available(ctx); } catch (error) { console.error(error); return false; }
       }
       if (panel.key === "warnings") return warningLines().length > 0;
+      if (panel.key === "stage-review") return Boolean(preparedStageReview() || project?.tracks.some((track) =>
+        track.kind === "stage" && track.events.some((event) => event.stageSourceCue?.name)));
       return true;
     }).map((panel) => panel.key);
   }
@@ -552,6 +556,103 @@
       cue?.attachment && format("Attachment {name}", { name: cue.attachment }),
       Number.isInteger(cue?.index) && format("Source index {index}", { index: cue.index }),
     ].filter(Boolean).join(" · ");
+  }
+
+  const reviewKinds = { 1: "Stage animation", 2: "Laser", 3: "Spotlight", animation: "Stage animation", laser: "Laser",
+    spotlight: "Spotlight", monitor: "Stage display", particle: "Stage particles" };
+  const reviewStates = { parsed: "Read from source", bound: "Bound for original playback", unresolved: "Binding unresolved" };
+  const reviewEvidence = { gles3: "GLES3 test draw", native: "Recorded original-engine evidence" };
+  const reviewHints = {
+    unavailable: "Open this MV on a device that supports the original engine to jump to its cues.",
+    busy: "Wait for the original-engine controls before jumping.",
+    open: "Select a cue time to open the original engine and jump to it.",
+  };
+
+  function preparedStageReview() {
+    const source = project?.source;
+    if (!project?.nativeTimeline || source?.kind !== "game" || !source.registered || source.originalBeforeMod || source.pack) return null;
+    if (project.stage?.stageSource?.kind === "sifac-pac" || project.assets?.some((asset) => asset.kind === "stageTimeline" ||
+      asset.kind === "stage" && /^[0-9a-f]{16}$/.test(asset.id) && asset.previewUrl && asset.previewUrl === project.stage?.glb)) return null;
+    const review = project?.stageReview;
+    return review?.schema === 1 && Array.isArray(review.effects) && review.effects.length ? review : null;
+  }
+
+  function syncStageReviewJumps() {
+    if (!reviewHint) return;
+    const mode = pending || gameImport || previewLoading ? "busy" : nativePlayback?.reviewMode(project) || "unavailable";
+    if (mode === reviewJumpMode) return;
+    reviewJumpMode = mode;
+    for (const jump of reviewJumps) jump.disabled = mode !== "seek" && mode !== "open";
+    const hint = reviewHints[mode];
+    reviewHint.hidden = !hint;
+    setText(reviewHint, hint ? t(hint) : "");
+  }
+
+  function renderStageReview() {
+    const box = byId("mv-stage-review-fields");
+    reviewJumps = [];
+    reviewHint = null;
+    reviewJumpMode = null;
+    box.replaceChildren();
+    if (!byId("mv-stage-review").open) return;
+    const current = project, review = preparedStageReview();
+    const effects = review?.effects || (current?.tracks || []).filter((track) => track.kind === "stage")
+      .flatMap((track) => track.events.flatMap((event) => {
+        const cue = event.stageSourceCue;
+        if (typeof cue?.name !== "string" || !cue.name) return [];
+        return [{ name: cue.name, kind: cue.kind, start: event.start, end: event.start + event.duration,
+          state: Object.hasOwn(reviewKinds, cue.kind) ? "parsed" : "unresolved", source: stageSourceCueDetails(cue) }];
+      }));
+    if (!effects.length) return;
+    if (typeof review?.stage === "string" && review.stage) box.append(make("p", format("Source stage {name}", { name: review.stage })));
+    if (review) {
+      reviewHint = make("p", null, { class: "mv-stage-review-meta" });
+      box.append(reviewHint);
+    } else {
+      box.append(make("p", t("Source cues only. Install a prepared MV package to review them in the original engine."),
+        { class: "mv-stage-review-meta" }));
+    }
+    const list = make("ul", null, { class: "mv-stage-review-list" });
+    const addJump = (entry, seconds, label, evidence) => {
+      if (!finite(seconds) || seconds < 0 || seconds > current.duration) return;
+      const time = formatTime(seconds);
+      const row = make("div", null, { class: "mv-stage-review-jump" });
+      const jump = button(label ? `${time} · ${label}` : time, () => {
+        if (project === current && !pending && !gameImport && !previewLoading && nativePlayback?.reviewAt(current, seconds)) {
+          timelineFollow?.resume();
+        }
+      }, { "aria-label": `${label ? label + " · " : ""}${format("Jump to {time} in the original engine", { time })}` });
+      reviewJumps.push(jump);
+      row.append(jump);
+      if (Object.hasOwn(reviewEvidence, evidence)) row.append(make("small", t(reviewEvidence[evidence])));
+      entry.append(row);
+    };
+    for (const effect of effects) {
+      if (typeof effect?.name !== "string" || !effect.name || !Object.hasOwn(reviewStates, effect.state)) continue;
+      const entry = make("li", null, { "data-mv-review-state": effect.state });
+      const kind = Object.hasOwn(reviewKinds, effect.kind) ? t(reviewKinds[effect.kind]) : typeof effect.kind === "string" ? effect.kind : "";
+      const heading = make("div", null, { class: "mv-stage-review-heading" });
+      heading.append(make("strong", effect.name), make("span", [kind, t(reviewStates[effect.state])].filter(Boolean).join(" · ")));
+      entry.append(heading);
+      if (finite(effect.start) && effect.start >= 0) {
+        const end = finite(effect.end) && effect.end > effect.start ? " – " + formatTime(effect.end) : "";
+        entry.append(make("p", formatTime(effect.start) + end, { class: "mv-stage-review-meta" }));
+      }
+      if (typeof effect.source === "string" && effect.source) entry.append(make("p", review ? format("Source {name}", { name: effect.source }) : effect.source));
+      if (typeof effect.target === "string" && effect.target) entry.append(make("p", format("Target {name}", { name: effect.target })));
+      if (typeof effect.note === "string" && effect.note) entry.append(make("p", t(effect.note)));
+      if (review) {
+        const checkpoints = Array.isArray(effect.checkpoints)
+          ? effect.checkpoints.filter((checkpoint) => typeof checkpoint?.label === "string") : [];
+        if (!checkpoints.some((checkpoint) => checkpoint.time === effect.start)) addJump(entry, effect.start);
+        for (const checkpoint of checkpoints) {
+          addJump(entry, checkpoint.time, t(checkpoint.label), checkpoint.evidence);
+        }
+      }
+      list.append(entry);
+    }
+    box.append(list);
+    syncStageReviewJumps();
   }
 
   function renderStageSourceCues(box, stage, takes) {
@@ -2455,6 +2556,7 @@
     renderStockView();
     renderPreviewStatus();
     renderWarnings();
+    renderStageReview();
     byId("mv-save").disabled = !project || !!pending;
     byId("mv-export-timeline").hidden = !(project && project.nativeTimeline);
     byId("mv-export-timeline").disabled = !!pending;
@@ -2479,6 +2581,13 @@
       throw new Error("The imported MV project is invalid.");
     }
     return value;
+  }
+
+  function checkedDraft(data) {
+    const draft = checkedProject(data);
+    // A saved file cannot attest to the catalog revision currently installed.
+    delete draft.stageReview;
+    return draft;
   }
 
   function ensureScene() {
@@ -2509,6 +2618,7 @@
       setWebSoundtrack(null);
       if (scene) { scene.dispose(); scene = null; }
       renderPreviewStatus();
+      renderPerformers();
       updatePlayButton();
       return;
     }
@@ -2526,6 +2636,7 @@
         download, previewOf: project.token }, false, project);
       return;
     }
+    renderPerformers();
     try { await showWebPreview(project); } catch (error) { showError(error); }
   }
 
@@ -2551,6 +2662,7 @@
     if (!nativeTimeline || stable(source) !== stable(current.source)) {
       throw new Error("The installed MV changed. Reopen it to prepare its Web preview.");
     }
+    delete current.stageReview;
     const generatedAssets = new Set(assets.map((asset) => asset.id));
     const generatedPerformers = new Map(performers.map((actor) => [actor.id, actor]));
     Object.assign(current, previewData, {
@@ -2718,7 +2830,7 @@
             region: source?.region || "gl", platform: source?.platform || nativePlayback?.status?.platform || "android" }, signal);
           importChoice = { region, platform, liveId, assetId, pack, download: false };
         } else {
-          draft = checkedProject(value);
+          draft = checkedDraft(value);
           await commit(draft);
         }
         report("");
@@ -2782,6 +2894,7 @@
         const next = copy(project);
         next.assets = (next.assets || []).filter((asset) => asset.id !== response.asset.id);
         next.assets.push(response.asset);
+        if (response.stage || response.stageTracks) delete next.stageReview;
         if (response.stage) {
           const oldSource = next.stage?.stageSource;
           if (oldSource?.kind === "sifac-pac" && oldSource.assetId !== response.asset.id) {
@@ -2909,7 +3022,7 @@
       savedPath = (await writeProject("save", signal)).path;
       if (!savedPath) throw new Error("The MV project could not be saved.");
       if (returnPath) {
-        restored = checkedProject(await request("open", { path: returnPath }, signal));
+        restored = checkedDraft(await request("open", { path: returnPath }, signal));
         await commit(restored);
         lastGamePayload = samePayload(returnRecipe) ? returnRecipe : null;
         report("");
@@ -3772,6 +3885,7 @@
     byId("mv-import-game").addEventListener("click", showCatalog);
     byId("mv-game-close").addEventListener("click", () => byId("mv-game-picker").close());
     byId("mv-open").addEventListener("click", open);
+    byId("mv-stage-review").addEventListener("toggle", renderStageReview);
     byId("mv-save").addEventListener("click", save);
     byId("mv-stock-view").addEventListener("click", switchStockView);
     byId("mv-export-timeline").addEventListener("click", () => {

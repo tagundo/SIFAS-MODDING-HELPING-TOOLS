@@ -269,6 +269,11 @@ body.mv-composited-preview #tab-mv .mv-preview { background-color: transparent; 
 }
 .mv-panel-content :is(p, ul, fieldset) { margin: 0; }
 .mv-panel-content ul, #mv-warning-list { padding-inline-start: 1.25em; }
+#mv-stage-review-fields .mv-stage-review-list { display: grid; gap: 6px; list-style: none; padding: 0; }
+.mv-stage-review-list > li { display: grid; gap: 4px; padding-block-start: 6px; border-block-start: 1px solid var(--line); }
+.mv-stage-review-heading, .mv-stage-review-jump { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 6px; }
+.mv-stage-review-heading span, .mv-stage-review-jump small, .mv-stage-review-meta { color: var(--muted); }
+.mv-stage-review-jump button { text-align: start; white-space: normal; }
 .mv-panel-content fieldset { display: grid; gap: 6px; min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 .mv-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(5.5em, 40%); gap: 6px; align-items: center; min-width: 0; }
 .mv-field input, .mv-field select { min-width: 0; width: 100%; }
