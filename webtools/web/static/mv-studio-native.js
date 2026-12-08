@@ -5,6 +5,7 @@
   const actions = new Set(["open", "reload", "close", "play", "pause", "seek", "previewEdits", "viewport", "camera"]);
   const phases = new Set(["idle", "opening", "ready", "closed", "error"]);
   const qualityModes = new Set([10, 20, 30, 40]);
+  const commandTimeout = 6000;
   const closeTimeout = 15000;
   const byId = (id) => document.getElementById(id);
   const int = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
@@ -240,7 +241,7 @@
     }
     if (typeof bridge.addEventListener === "function") bridge.addEventListener("message", receive);
     else bridge.onmessage = receive;
-    return function send(command, values = {}, timeout = 6000) {
+    return function send(command, values = {}, timeout = commandTimeout) {
       return new Promise((resolve, reject) => {
         const id = ++next;
         const cancel = () => {
@@ -294,20 +295,20 @@
     function reviewMode(value) {
       if (value !== project || value?.nativeTimeline !== true || !source || source.pack || importedMedia || !matchingProfile()) return "unavailable";
       if (lineup === null || lineup.length && (!status?.costumeSelection || !androidSource(source))) return "unavailable";
-      if (!visible || locked || pending || closing || status?.phase === "opening") return "busy";
-      if (sameStage()) return can("seek") && status.duration > 0 ? "seek" : "unavailable";
+      if (!visible || locked || pending || closing || status?.phase === "opening" || restorePlayback?.playback.review) return "busy";
+      if (sameStage()) return seekTransportReady() ? "seek" : "unavailable";
       return capable("open") ? "open" : "unavailable";
     }
 
-    function canSeekCue(time) {
-      return can("seek") && status.duration > 0 && time <= status.duration;
+    function seekTransportReady() {
+      return can("seek") && status.duration > 0;
     }
 
     function reviewAt(value, time) {
       if (!Number.isFinite(time) || time < 0) return false;
       const mode = reviewMode(value);
       if (mode === "seek") {
-        if (canSeekCue(time)) { seek(time); return true; }
+        if (time <= status.duration) { seek(time); return true; }
         notice = "The original engine cannot seek to this cue.";
         render();
       } else if (mode === "open") {
@@ -694,9 +695,15 @@
     async function restorePosition() {
       if (!restorePlayback || !visible || !ready() || restorePlayback.session !== status.session) return;
       const { playback, owner, session } = restorePlayback;
+      // Android can present the first frame before its snapshot exposes a playback clock.
+      if (playback.review && !seekTransportReady()) {
+        const now = global.performance.now();
+        restorePlayback.seekDeadline ??= now + commandTimeout;
+        if (now < restorePlayback.seekDeadline) return;
+      }
       restorePlayback = null;
       const current = () => visible && ready() && owner === generation && session === status.session;
-      if (playback.review && !canSeekCue(playback.time)) {
+      if (playback.review && (!seekTransportReady() || playback.time > status.duration)) {
         notice = "The original engine cannot seek to this cue.";
         render();
         return;

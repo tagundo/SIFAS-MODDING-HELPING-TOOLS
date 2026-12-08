@@ -191,7 +191,8 @@ async function run() {
         postMessage(raw) {
           const request = JSON.parse(raw);
           calls.push(request);
-          const snapshot = () => ({ available: true, phase, session, playing, time, duration,
+          const snapshot = () => ({ available: true, phase, session, playing, time,
+            duration: controls.deferSeekReadiness ? 0 : duration,
             region: "gl", platform: "android", viewportAttached, previewEdits: [1, 2, 3, 4, 5],
             viewportComposited: controls.compositeViewport === true,
             stockCatalogAvailable: controls.stockCatalog === true,
@@ -200,7 +201,8 @@ async function run() {
             ...(controls.reportQuality ? { qualityModes: [10, 20, 30, 40, "20", 20, 50], qualityMode,
               stageControl: qualityMode !== 40 } : {}),
             ...(controls.reportCamera ? { freeCamera } : {}),
-            actions: [...actions, ...(window.nativeUseReload ? ["reload"] : []), ...(controls.reportCamera ? ["camera"] : [])] });
+            actions: [...actions.filter((action) => !controls.deferSeekReadiness || action !== "seek"),
+              ...(window.nativeUseReload ? ["reload"] : []), ...(controls.reportCamera ? ["camera"] : [])] });
           const reply = (result, ok = true, error = "Native bridge could not acknowledge close") => setTimeout(() =>
             this.onmessage({ data: JSON.stringify({ version: 1, id: request.id, ok, result, error: ok ? undefined : error }) }), 0);
           if (request.command === "open" || request.command === "reload") {
@@ -922,14 +924,32 @@ async function run() {
     await page.waitForFunction(() => MVStudio.getState().native?.phase === "opening");
     assert(await witness.isDisabled());
     assert.equal(await page.evaluate(() => nativeCalls.some(({ command, time }) => command === "seek" && time === 66.8)), false);
-    await page.evaluate(() => { nativeControls.deferStartup = false; nativeControls.finishStartup(); });
+    await page.evaluate(() => {
+      nativeControls.deferSeekReadiness = true;
+      nativeControls.deferStartup = false;
+      nativeControls.finishStartup();
+    });
+    await page.waitForFunction(() => {
+      const { native } = MVStudio.getState();
+      return native?.phase === "ready" && native.duration === 0 && !native.actions.includes("seek");
+    });
+    await stageReview.getByText("Wait for the original-engine controls before jumping.").waitFor();
+    assert(await witness.isDisabled());
+    assert.equal(await page.evaluate(() => nativeCalls.some(({ command, time }) => command === "seek" && time === 66.8)), false);
+    await page.evaluate(() => { nativeControls.deferSeekReadiness = false; });
     await page.waitForFunction(() => MVStudio.getState().renderer === "native" && MVStudio.getState().time === 66.8);
     assert.equal(await page.evaluate(() => MVStudio.getState().playing), false);
     const cueSeek = (start) => page.evaluate((start) => nativeCalls.filter(({ command, time }) => command === "seek" && time === start), start);
     assert.equal((await cueSeek(66.8)).length, 1);
+    const playingSession = await page.evaluate(() => MVStudio.getState().native.session);
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => MVStudio.getState().playing);
     await stageReview.getByRole("button", { name: "Jump to 1:05.50 in the original engine" }).click();
-    await page.waitForFunction(() => MVStudio.getState().time === 65.5);
+    await page.waitForFunction(() => MVStudio.getState().playing && MVStudio.getState().time === 65.5);
     assert.equal((await cueSeek(65.5)).length, 1);
+    assert.equal(await page.evaluate(() => MVStudio.getState().native.session), playingSession);
+    await page.locator("#mv-play").click();
+    await page.waitForFunction(() => !MVStudio.getState().playing);
     await stageReview.locator("summary").click();
     if (!(await page.locator("#mv-performers[open]").count())) await page.locator("#mv-performers summary").click();
     const outfit = page.locator("#mv-performer-costume");
