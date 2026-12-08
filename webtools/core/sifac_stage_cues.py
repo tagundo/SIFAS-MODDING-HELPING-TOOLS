@@ -64,6 +64,9 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
         }
         if kind == 1:
             effect["materialPalette"] = {"selectorMode": selector, "applyMode": apply}
+        elif kind == 2:
+            effect["laserPalette"] = {"selectorMode": selector, "applyMode": apply,
+                                      "controllerSlot": int(id_a != 0)}
         elif kind == 3:
             start = ordinal * _GIMMICK.size
             effect["spotlight"] = decode_spotlight_fields(table[start:start + _GIMMICK.size])

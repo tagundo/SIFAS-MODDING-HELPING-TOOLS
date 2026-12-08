@@ -80,6 +80,56 @@ class NativeLaserTests(unittest.TestCase):
         self.assertAlmostEqual(math.sqrt(sum(lane ** 2 for lane in first_tip)), 50)
         self.assertAlmostEqual(math.degrees(math.atan2(first_tip[1], first_tip[0])), 139)
 
+    def test_source_palette_resolves_each_controller_slot_and_both_endpoint_alphas(self):
+        timeline, gimmicks, lsb, rig = _sources()
+        gimmicks = bytearray(gimmicks)
+        struct.pack_into("<BB", gimmicks, 64 + 0x30, 1, 2)
+        struct.pack_into("<iii", gimmicks, 176 + 4, 0, 0, -1)
+        struct.pack_into("<I", gimmicks, 176 + 0x20, 2)
+        struct.pack_into("<BB", gimmicks, 176 + 0x30, 1, 2)
+        struct.pack_into("<Qi", gimmicks, 176 + 0x38, 319, 0)
+        rig["nodes"].append({"name": "fixture_move", "parent": 1})
+        neutral, selected = (255, 255, 255, 255), (230, 0, 0, 111)
+        palette, _ = _blbn({"s_imageColorLaserbeam": bytes(neutral + (0, 0, 0, 0) * 5 + selected) + bytes(64)})
+        sources = (timeline, bytes(gimmicks), lsb, rig)
+        options = {"audio_lead": 2400, "tempos": [(0, 300000)], "duration": 10}
+
+        authored = laser.compile_schedule(*sources, **options)
+        compiled = laser.compile_schedule(*sources, **options, character_params=bytes(palette),
+                                          controller_palette=(6, -1))
+        neutral_emitter, selected_emitter = compiled["emitters"]
+        self.assertEqual([row["sourcePreset"] for row in compiled["emitters"]], [0, 0])
+        self.assertEqual([row["sourcePaletteIndex"] for row in compiled["emitters"]], [0, 6])
+        for emitter, baseline, rgba in zip(compiled["emitters"], authored["emitters"], (neutral, selected), strict=True):
+            self.assertEqual(emitter["path"], baseline["path"])
+            self.assertEqual(emitter["spans"], baseline["spans"])
+            preset = compiled["presets"][emitter["preset"]]
+            self.assertEqual((preset["color"], preset["farAlpha"]), (list(rgba), rgba[3]))
+            sample = laser.sample_preset(preset, 4)[0]
+            original = laser.sample_preset(authored["presets"][baseline["preset"]], 4)[0]
+            self.assertEqual(sample["positions"], original["positions"])
+            self.assertEqual(sample["indices"], original["indices"])
+            self.assertEqual(sample["uv0"], original["uv0"])
+            self.assertEqual(sample["colors"], [list(rgba)] * 18)
+        self.assertNotEqual(neutral_emitter["preset"], selected_emitter["preset"])
+
+    def test_rejects_incomplete_or_unverified_source_palette_input(self):
+        valid, _ = _blbn({"s_imageColorLaserbeam": bytes(23 * 4)})
+        invalid, _ = _blbn({"s_imageColorLaserbeam": bytes(22 * 4)})
+        options = {"audio_lead": 2400, "tempos": [(0, 300000)], "duration": 10}
+        with self.assertRaisesRegex(ValueError, "two laser palette indices"):
+            laser.compile_schedule(*_sources(), **options, character_params=bytes(valid))
+        with self.assertRaisesRegex(ValueError, "verified source palette selector"):
+            laser.compile_schedule(*_sources(), **options, character_params=bytes(valid), controller_palette=(0, 0))
+        timeline, gimmicks, lsb, rig = _sources()
+        gimmicks = bytearray(gimmicks)
+        struct.pack_into("<BB", gimmicks, 64 + 0x30, 1, 3)
+        with self.assertRaisesRegex(ValueError, "verified source palette selector and apply mode"):
+            laser.compile_schedule(timeline, bytes(gimmicks), lsb, rig, **options,
+                                   character_params=bytes(valid), controller_palette=(0, 0))
+        with self.assertRaisesRegex(ValueError, "Invalid SIFAC character laser color palette"):
+            laser.parse_laser_color_palette(bytes(invalid))
+
     def test_rejects_ambiguous_emitter_or_nonstandard_lsb(self):
         timeline, gimmicks, lsb, rig = _sources()
         repeated = deepcopy(rig)

@@ -16,6 +16,9 @@ _TEXTURE = "laserbeam1.btx"
 _GRID_INDICES = (1, 0, 4, 4, 0, 3, 3, 0, 5, 5, 0, 2, 4, 3, 7, 7, 3, 6, 6, 3, 8, 8, 3, 5)
 _RAY_INDICES = _GRID_INDICES + tuple(index + 9 for index in _GRID_INDICES)
 _FPS = 60
+_LASER_PALETTE = "s_imageColorLaserbeam"
+_RGBA = struct.Struct("4B")
+_PALETTE_LENGTH = 23
 
 
 def read_texture(archive):
@@ -58,19 +61,38 @@ def _joint_paths(hierarchy):
     return names
 
 
-def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempos, duration):
+def parse_laser_color_palette(character_params):
+    """Decode the original laser-specific RGBA8 palette, in source index order."""
+    section = sifac_stage_lighting._sections(character_params, (_LASER_PALETTE,)).get(_LASER_PALETTE)
+    if section is None or len(section) != _PALETTE_LENGTH * _RGBA.size:
+        raise ValueError("Invalid SIFAC character laser color palette.")
+    return [list(rgba) for rgba in _RGBA.iter_unpack(section)]
+
+
+def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempos, duration,
+                     character_params=None, controller_palette=None):
     """Resolve the ordinary BTL cue spans onto their named Unity stage rig paths.
 
     Load the stage mesh and its held transforms first. Each emitter's disjoint
     half-open spans are seconds on the soundtrack clock. ``phase`` restores
     elapsed time across a retrigger, including an editor seek into that span.
+    Supply original character parameters and both controller indices to resolve
+    selector-1, apply-mode-2 laser colors. Calls without them retain the
+    authored LSB colors.
     """
+    palette = None
+    if character_params is not None or controller_palette is not None:
+        if character_params is None or not isinstance(controller_palette, (list, tuple)) or (
+                len(controller_palette) != 2 or any(type(index) is not int for index in controller_palette)):
+            raise ValueError("Supply original SIFAC character parameters and two laser palette indices.")
+        palette = parse_laser_color_palette(character_params)
     source = sifac_stage_cues.parse_gimmick_data(gimmicks)
     records = {row["index"]: row for row in sifac_stage_lighting.parse_stage_laser_data(lasers)["records"]}
     lanes = sifac_stage_program.compile_cues(timeline, source, audio_lead=audio_lead, tempos=tempos,
                                             source_id="laser", duration=duration)
     paths = _joint_paths(hierarchy)
-    emitters, presets = [], {}
+    emitters, presets, palette_presets = [], {}, {}
+    next_preset = max(records, default=-1) + 1
     for lane in lanes:
         events = [row for row in lane["events"] if "laserIndex" in row["values"] and row["duration"] > 0]
         if not events:
@@ -80,7 +102,28 @@ def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempo
         matches = paths.get(attachment, [])
         if len(matches) != 1:
             raise ValueError(f"The stage needs one laser emitter named {attachment}.")
-        if identity not in presets:
+        target = identity
+        color_source = {}
+        if palette is not None:
+            selector = events[0]["stageSourceCue"]["laserPalette"]
+            if any(event["stageSourceCue"]["laserPalette"] != selector for event in events[1:]):
+                raise ValueError(f"Laser {lane['label']} changes its source palette within a single lane.")
+            if (selector["selectorMode"], selector["applyMode"]) != (1, 2):
+                raise ValueError(f"Laser {lane['label']} needs a verified source palette selector and apply mode.")
+            slot = selector["controllerSlot"]
+            index = controller_palette[slot]
+            if not 0 <= index < len(palette):
+                index = 0  # The source getter falls back to the first palette entry.
+            rgba = palette[index]
+            key = identity, tuple(rgba)
+            if key not in palette_presets:
+                if identity in presets:
+                    target = next_preset
+                    next_preset += 1
+                palette_presets[key] = target
+            target = palette_presets[key]
+            color_source = {"sourcePreset": identity, "sourcePaletteIndex": index}
+        if target not in presets:
             record = records.get(identity, {})
             if ("beam" not in record or record["words"][13:16] != [0, 0, 0x42B40000]
                     or record["words"][18] != 0x43B40000):
@@ -88,8 +131,11 @@ def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempo
             midpoint, = struct.unpack("<f", struct.pack("<I", record["words"][12]))
             if not 0 < midpoint < 1:
                 raise ValueError(f"The stage uses an unsupported laser midpoint in preset {identity}.")
-            presets[identity] = {**record["beam"], "midpoint": midpoint}
-        emitters.append({"name": lane["label"], "path": matches[0], "preset": identity,
+            preset = {**record["beam"], "midpoint": midpoint}
+            if palette is not None:
+                preset.update(color=rgba, farAlpha=rgba[3])
+            presets[target] = preset
+        emitters.append({"name": lane["label"], "path": matches[0], "preset": target, **color_source,
                          "spans": [{"start": event["start"], "end": event["start"] + event["duration"],
                                     "phase": event["values"]["clipIn"]} for event in events]})
     return {"fps": _FPS, "presets": presets, "emitters": emitters}

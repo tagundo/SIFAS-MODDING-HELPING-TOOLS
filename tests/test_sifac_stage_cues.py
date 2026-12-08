@@ -29,7 +29,8 @@ class StageCueTests(unittest.TestCase):
     def test_reads_names_and_keeps_unknown_values_and_duplicate_ids(self):
         self.assertEqual(parse_gimmick_data(bytes(_gimmicks())), [
             {"id": 7, "name": "fixture_effect", "kind": 2, "clip": "fixture_move",
-             "attachment": "fixture_anchor", "index": 6, "loopMode": 3, "unknownIds": [-1, 0, 13]},
+             "attachment": "fixture_anchor", "index": 6, "loopMode": 3, "unknownIds": [-1, 0, 13],
+             "laserPalette": {"selectorMode": 0, "applyMode": 0, "controllerSlot": 1}},
             {"id": 7, "name": "unknown_kind", "kind": 200, "clip": None, "attachment": None,
              "index": None, "loopMode": 0, "unknownIds": [4, 3, -1]},
         ])
@@ -40,6 +41,13 @@ class StageCueTests(unittest.TestCase):
         pack_into("<BBH", data, 64 + 0x30, 11, 2, 0x3456)
         self.assertEqual(parse_gimmick_data(bytes(data))[0]["materialPalette"],
                          {"selectorMode": 11, "applyMode": 2})
+
+    def test_reads_laser_palette_modes_and_controller_slot(self):
+        data = _gimmicks()
+        pack_into("<i", data, 64 + 4, 0)
+        pack_into("<BBH", data, 64 + 0x30, 1, 2, 0x3456)
+        self.assertEqual(parse_gimmick_data(bytes(data))[0]["laserPalette"],
+                         {"selectorMode": 1, "applyMode": 2, "controllerSlot": 0})
 
     def test_rejects_a_partial_table(self):
         data = _gimmicks()
