@@ -51,14 +51,26 @@ def _descriptors(value):
             yield from _descriptors(child)
 
 
+def _unity_section(table, row):
+    name, head, size, key1, key2 = row
+    return {"table": table, "pack_name": name, "head": head, "size": size, "key1": key1, "key2": key2, "format": "unity"}
+
+
 def _section(catalog, table, asset):
     # Table names come exclusively from the stock clients' asset tables.
     row = catalog.execute(f"SELECT pack_name,head,size,key1,key2 FROM {table} WHERE asset_path=?",
                           (asset,)).fetchone()
-    if row is None:
-        return None
-    name, head, size, key1, key2 = row
-    return {"table": table, "pack_name": name, "head": head, "size": size, "key1": key1, "key2": key2, "format": "unity"}
+    return _unity_section(table, row) if row is not None else None
+
+
+def _main_shader_sections(catalog):
+    # The native scene loads shared shaders even when the selected song does not list them.
+    rows = studio._rows(catalog, "SELECT DISTINCT s.pack_name,s.head,s.size,s.key1,s.key2 FROM shader s "
+                        "JOIN m_asset_package_mapping m ON m.package_key='main' AND m.pack_name=s.pack_name LIMIT ?",
+                        (studio.MAX_ASSETS + 1,))
+    if len(rows) > studio.MAX_ASSETS:
+        raise ValueError("The original MV has too many shared shader sections.")
+    return [_unity_section("shader", row) for row in rows]
 
 
 def _loading_sections(master, catalog, live_id):
@@ -172,7 +184,8 @@ def _catalogue_packs(repo_root, live_id, asset_id, stage_id, master_path, catalo
         raise ValueError("The selected original MV lineup no longer matches the installed catalog.")
 
     with closing(game._readonly(master_path)) as master, closing(game._readonly(catalog_path)) as catalog:
-        sections = [*_descriptors(chosen), *_loading_sections(master, catalog, live_id), *_cutin_sections(master, catalog)]
+        sections = [*_descriptors(chosen), *_loading_sections(master, catalog, live_id), *_cutin_sections(master, catalog),
+                    *_main_shader_sections(catalog)]
         if selected:
             sections.extend(_lineup_sections(master, catalog, selected, live_id))
         names = {section["pack_name"] for section in sections}

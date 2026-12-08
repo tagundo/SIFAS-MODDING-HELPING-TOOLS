@@ -81,7 +81,12 @@ class NativeMVPackPlanTests(unittest.TestCase):
                 INSERT INTO member_facial_animation_dependency VALUES ('face', 'shader');
                 INSERT INTO m_asset_package_mapping VALUES
                     ('suit:51', 'costume', 10, NULL, 0), ('suit:51', 'shared', 20, NULL, 0),
-                    ('custom:face', 'facepack', 10, NULL, 0);
+                    ('custom:face', 'facepack', 10, NULL, 0),
+                    ('main', 'shared', 20, NULL, 0), ('main', 'stockshader', 36, NULL, 0),
+                    ('main', 'nonshader', 10, NULL, 0), ('suit:99', 'othershader', 10, NULL, 0);
+                INSERT INTO shader VALUES
+                    ('stock-a', 'stockshader', 4, 10, 21, 22), ('stock-b', 'stockshader', 20, 16, 23, 24),
+                    ('stock-alias', 'stockshader', 4, 10, 21, 22), ('other', 'othershader', 0, 10, 25, 26);
             """)
             model = cache.studio._resource(catalog, "member_model", "selected", "costume")
         selection = {
@@ -94,8 +99,14 @@ class NativeMVPackPlanTests(unittest.TestCase):
               patch.object(cache, "_loading_sections", return_value=()),
               patch.object(cache, "_cutin_sections", return_value=())):
             plan = cache._catalogue_packs(root, 1, 2, 3, master_path, catalog_path, lineup=lineup)
-            self.assertEqual(plan.keys(), {"costume", "facepack", "shared"})
+            self.assertEqual(plan.keys(), {"costume", "facepack", "shared", "stockshader"})
             self.assertEqual(plan["shared"]["probes"], {(0, (b"UnityFS\0",), 0, 0), (10, (b"UnityFS\0",), 0, 0)})
+            self.assertEqual(plan["stockshader"]["probes"],
+                             {(4, (b"UnityFS\0",), 21, 22), (20, (b"UnityFS\0",), 23, 24)})
+            with closing(sqlite3.connect(catalog_path)) as catalog, catalog:
+                catalog.execute("UPDATE shader SET size=17 WHERE asset_path='stock-b'")
+            with self.assertRaisesRegex(ValueError, "asset section differs from its pack catalog"):
+                cache._catalogue_packs(root, 1, 2, 3, master_path, catalog_path, lineup=lineup)
             with closing(sqlite3.connect(catalog_path)) as catalog, catalog:
                 catalog.execute("DELETE FROM shader")
             with self.assertRaisesRegex(ValueError, "missing model or facial dependencies"):
