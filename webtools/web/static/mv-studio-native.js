@@ -293,7 +293,7 @@
 
     function reviewMode(value) {
       if (value !== project || value?.nativeTimeline !== true || !source || source.pack || importedMedia || !matchingProfile()) return "unavailable";
-      if (lineup === null || lineup.length && costumeLimitation()) return "unavailable";
+      if (lineup === null || lineup.length && (!status?.costumeSelection || !androidSource(source))) return "unavailable";
       if (!visible || locked || pending || closing || status?.phase === "opening") return "busy";
       if (sameStage()) return can("seek") && status.duration > 0 ? "seek" : "unavailable";
       return capable("open") ? "open" : "unavailable";
