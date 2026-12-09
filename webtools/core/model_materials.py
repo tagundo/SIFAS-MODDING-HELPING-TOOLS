@@ -226,6 +226,22 @@ def authored_rimlight(metadata):
     return metadata["floats"]["_RimglightIntensity"] > 0 and metadata["colors"]["_RimlightColor"][3] > 0
 
 
+def member_inputs(keywords):
+    """AS/Member texture slots that the variant for these keywords samples.
+
+    A _CheekTex holding a Texture2DArray is read even without _CHEEK_ON; the
+    caller checks that slot's type itself. No other slot name is ever read.
+    """
+    wanted = ["_MainTex", "_RimlightTex"]
+    if "_MATCAP_ON" in keywords:
+        wanted.extend(("_MatcapTex", "_MatcapMaskTex"))
+    if "_EMISSIVE_ON" in keywords:
+        wanted.extend(("_EmissiveTex", "_EmissiveScrollTex"))
+    if "_CHEEK_ON" in keywords:
+        wanted.append("_CheekTex")
+    return wanted
+
+
 def attach_member_metadata(scene, obj, tree, material, texture_resolver, *, mip_resolver=None):
     """Attach JSON-safe inputs; caller invokes only for verified AS/Member.
 
@@ -263,12 +279,8 @@ def attach_member_metadata(scene, obj, tree, material, texture_resolver, *, mip_
                 "outline": True}
     metadata["features"] = features
 
-    wanted = ["_MainTex", "_RimlightTex"]
-    if features["matcap"]:
-        wanted.extend(("_MatcapTex", "_MatcapMaskTex"))
-    if features["emissive"]:
-        wanted.extend(("_EmissiveTex", "_EmissiveScrollTex"))
-    if features["cheek"] or cheek_array:
+    wanted = member_inputs(keywords)
+    if cheek_array and not features["cheek"]:
         wanted.append("_CheekTex")
 
     for name in wanted:
