@@ -140,11 +140,12 @@ def _read_mad_materials(data):
 def read_mad_render_states(data: bytes) -> dict:
     """Return each MAD material row's stored render words and its shader program count.
 
-    Rows are 0x60 bytes. +0x08 holds the flag word (w2) and +0x0c the render bits (w3). +0x1c (w7) is
-    the draw descriptor; its byte 0 is reported as ``priority`` and byte 1 as ``blendPreset``, the
-    row index of the renderer's blend table. +0x24/+0x26 is the shader program range; a material
-    whose range is empty binds no program. The words are reported exactly as stored: the flag and
-    render bits are not interpreted here.
+    Rows are 0x60 bytes. +0x08 holds the flag word (w2), +0x0c the render-bit mask (w3) and +0x10 the
+    render-bit values (w4, ``renderValues``). +0x1c (w7) is the draw descriptor; its byte 0 is reported
+    as ``priority`` and byte 1 as ``blendPreset`` exactly as stored (``decode_mad_render_state`` applies
+    the w2 gates). +0x24/+0x26 is the shader program range; a material whose range is empty binds no
+    program. +0x28 is the draw-group byte (``group``). The words are reported exactly as stored: the
+    flag and render bits are not interpreted here.
     """
     if not 60 <= len(data) <= _MAX_MAD_BYTES or data[:8] != b"mad\x00200\0":
         raise ValueError("Invalid SIFAC stage MAD material source.")
@@ -159,15 +160,100 @@ def read_mad_render_states(data: bytes) -> dict:
     for index in range(material_count):
         row = material_offset + index * 0x60
         name = _name(data, unpack_from("<I", data, row + 4)[0])
-        flags, render_bits, _, _, _, descriptor = unpack_from("<6I", data, row + 8)
+        flags, render_bits, render_values, _, _, descriptor = unpack_from("<6I", data, row + 8)
         first, count = unpack_from("<HB", data, row + 0x24)
         if (count and first + count > shader_count) or name in states:
             raise ValueError("Invalid SIFAC stage MAD material shader range.")
         descriptor_bytes = list(descriptor.to_bytes(4, "little"))
         states[name] = {"index": index, "programs": count, "flags": flags, "renderBits": render_bits,
+                        "renderValues": render_values, "group": data[row + 0x28],
                         "descriptor": descriptor_bytes, "priority": descriptor_bytes[0],
                         "blendPreset": descriptor_bytes[1]}
     return states
+
+
+# Fixed-function render state of a MAD material row, as the PS4 renderer applies it (eboot.bin sha256
+# 4a4205fe...3c92; the anchors below are its virtual addresses, recorded in the R18 D1 DECISIONS sections 1 and 5).
+# Blend table at 0x92d180 (reader 0x47b140): (colour combine, source, destination, alpha combine, source,
+# destination, blending enabled), in the GCN CB_BLEND encodings named by MAD_BLEND_COMBINE/MAD_BLEND_FACTOR.
+# Row 1 disables blending (0x3e8f90: ENABLE = preset != 1).
+MAD_BLEND_PRESETS = (
+    (0, 4, 5, 0, 7, 1, True),
+    (0, 1, 0, 0, 1, 0, False),
+    (0, 4, 1, 0, 7, 1, True),
+    (4, 4, 1, 0, 7, 1, True),
+    (0, 8, 0, 0, 7, 1, True),
+    (0, 1, 4, 0, 7, 1, True),
+    (4, 1, 4, 0, 7, 1, True),
+    (0, 1, 1, 0, 7, 1, True),
+    (4, 1, 1, 0, 7, 1, True),
+    (0, 4, 5, 0, 7, 1, True),
+    (0, 1, 1, 0, 1, 1, True),
+    (0, 9, 1, 0, 7, 1, True),
+    (0, 1, 5, 0, 7, 1, True),
+    (0, 1, 0, 0, 7, 1, True),
+)
+MAD_BLEND_COMBINE = {0: "add", 1: "subtract", 2: "min", 3: "max", 4: "reverseSubtract"}
+MAD_BLEND_FACTOR = {0: "zero", 1: "one", 2: "srcColor", 3: "oneMinusSrcColor", 4: "srcAlpha",
+                    5: "oneMinusSrcAlpha", 6: "dstAlpha", 7: "oneMinusDstAlpha", 8: "dstColor",
+                    9: "oneMinusDstColor"}
+# Alpha-test function codes of the builtin fragment program (fsh key 0x100): keep the fragment when
+# int(saturate(alpha) * 255.5) <compare> reference.
+MAD_ALPHA_TEST_COMPARE = ("never", "always", "equal", "notEqual", "less", "lessEqual", "greater", "greaterEqual")
+# Render flag word: model default 0x1a (0x45d48c, mask 0 at 0x45d55d; the node default is the same with mask 0).
+_DEFAULT_RENDER_FLAGS = 0x1a
+# w3/w4 bit -> render flag (0x461ca9, 0x461cdc, 0x461d0f, 0x461bce, 0x461c02).
+_RENDER_BITS = ((0x01, 0x04), (0x02, 0x08), (0x04, 0x10), (0x08, 0x20), (0x10, 0x02))
+_DECODED_FLAGS = 0x01 | 0x02 | 0x04 | 0x08 | 0x20
+_DEFAULT_PRIORITY = 0x80
+
+
+def decode_mad_render_state(state: dict) -> dict:
+    """Decode a ``read_mad_render_states`` row into the renderer's fixed-function state.
+
+    - Render flags F = (0x1a & ~mask) | (value & mask), mask/value from the w3/w4 bits (merge 0x46c22c):
+      0x04 fog, 0x08 depth test (ZFUNC LEQUAL, 0x46cad2), 0x10 depth write, 0x02 lighting.
+    - Blend preset = w7 byte 1 only when w2 & 0x02 (0x461d59); otherwise row 1 (blending off, 0x460827).
+      ``blend`` is None for a preset outside the 14-row table.
+    - Alpha test enabled = (w4 >> 3) & 1 when w3 & 0x08 (0x461c3b); compare/reference = w7 bytes 3/2 when
+      w2 & 0x0c, else 6 (greater) / 127 (0x461d36). The test also enables alpha-to-mask (0x46ca3b).
+    - Draw list = the group byte (+0x28) when w2 & 0x01 and it is 2 or 3, else list 1 (0x461b49..0x461b7b).
+    - Sort priority = w7 byte 0 when w2 & 0x20, else 0x80 (0x461c1c, 0x4608af). The list-1 sort key is
+      (priority << 8) | node byte, ascending and stable (0x4ec02c).
+    - Shadow receive = !(w4 & 0x40) when w3 & 0x40, else None (not set by the row; 0x461dc8).
+    ``undecodedFlags`` lists the w2 bits these rules do not cover (for example 0x200 and 0x400).
+    """
+    flags, bits, values = state["flags"], state["renderBits"], state["renderValues"]
+    priority, preset, reference, compare = state["descriptor"]
+    mask = value = 0
+    for word_bit, flag in _RENDER_BITS:
+        if bits & word_bit:
+            mask |= flag
+            if values & word_bit:
+                value |= flag
+    if flags & 0x02:
+        mask |= 0x40
+        if preset != 1:
+            value |= 0x40
+    else:
+        preset = 1
+    render = (_DEFAULT_RENDER_FLAGS & ~mask) | (value & mask)
+    row = MAD_BLEND_PRESETS[preset] if preset < len(MAD_BLEND_PRESETS) else None
+    blend = None if row is None else {
+        "enabled": row[6],
+        "colour": [MAD_BLEND_COMBINE[row[0]], MAD_BLEND_FACTOR[row[1]], MAD_BLEND_FACTOR[row[2]]],
+        "alpha": [MAD_BLEND_COMBINE[row[3]], MAD_BLEND_FACTOR[row[4]], MAD_BLEND_FACTOR[row[5]]]}
+    test = bool(values & 0x08) if bits & 0x08 else False
+    if not flags & 0x0c:
+        compare, reference = 6, 127
+    group = state["group"]
+    return {"list": group if flags & 0x01 and group in (2, 3) else 1, "programLess": not state["programs"],
+            "blendPreset": preset, "blend": blend, "renderFlags": render, "fog": bool(render & 0x04),
+            "lit": bool(render & 0x02), "depthTest": bool(render & 0x08), "depthWrite": bool(render & 0x10),
+            "alphaTest": {"enabled": test, "compare": compare, "reference": reference}, "alphaToMask": test,
+            "priority": priority if flags & 0x20 else _DEFAULT_PRIORITY,
+            "shadowReceive": None if not bits & 0x40 else not values & 0x40,
+            "undecodedFlags": flags & ~_DECODED_FLAGS}
 
 
 def read_model_materials(bml_bytes: bytes, mad_bytes: bytes | None = None) -> dict:
