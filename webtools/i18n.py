@@ -3892,6 +3892,9 @@ _MV_REGISTER_TRANSLATIONS = {
         "譜面テンプレートのステージ効果が、MVスタジオでコピーできる数より多いです。"),
     "The song's placeholder chart ID is already in use.": (
         "이 곡의 자리 표시용 채보 ID를 이미 쓰고 있습니다.", "この曲の仮の譜面IDはすでに使われています。"),
+    "The difficulty aliases require the song's Advanced chart.": (
+        "초급·중급 대체 항목을 만들려면 이 곡의 상급 채보가 필요합니다.",
+        "初級・中級の代わりの項目を作るには、この曲の上級の譜面が必要です。"),
     "No playable Advanced chart was found to use as this song's placeholder.": (
         "이 곡의 자리 표시용으로 쓸 수 있는 상급 채보를 찾지 못했습니다.", "この曲の仮の譜面として使える上級の譜面が見つかりませんでした。"),
     "The placeholder chart template could not be read.": ("자리 표시용 채보 템플릿을 읽지 못했습니다.", "仮の譜面テンプレートを読み込めませんでした。"),
