@@ -1,5 +1,6 @@
 """Compile verified PS4 SIFAC stage group commands on the soundtrack clock."""
 from bisect import bisect_right
+from fractions import Fraction
 import re
 from struct import Struct
 
@@ -18,6 +19,15 @@ _FPS = 60
 FADE_OUT_FRAMES = 8
 _PARAMETER_OPCODE = 212
 LOOP0_RULES = ("window", "clip_end")
+LOOP2_RULES = ("lane", "finish_cycle_hold")
+L2_FINISH_RULE = (
+    "loop mode 2 lanes (eboot 0x22d2b5..0x22d48c, DECISIONS 2.1/2.2, D3): the take loops while the window is open "
+    "(start() keeps the anim time for loop mode != 0); at window expiry the loop flag is cleared and the current "
+    "cycle finishes (state 2 until t >= take length), then the take detaches without a rest reset and its end pose "
+    "holds until the next activation. The anim time carries across activations: a re-trigger while attached "
+    "(stop(1), then play) continues the phase and re-arms the window; an activation after a finished cycle starts at "
+    "the cycle start. values.clipIn is the phase in seconds, values.cycleFinish the uncut lane end and "
+    "values.windowStop / windowMilliseconds the window expiry")
 L0_CLIP_END_RULE = (
     "loop mode 0 lanes (eboot 0x22d2b5..0x22d48c, DECISIONS 2.3): the take plays from t = 0 until max(window expiry, "
     "onset + take length), capped at the duration and cut by the next activation of the same cue (stop(1), then "
@@ -67,23 +77,30 @@ def score_clock(path):
 
 
 def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_names=(), loop0="window",
-                 take_lengths=None):
+                 loop2="lane", take_lengths=None):
     """Return group activations for a linear replay of the ordinary PS4 stage track.
 
     ``loop0`` (default ``"window"`` = the previous behaviour, where a loop-mode 0 lane ends at its window):
     ``"clip_end"`` applies ``L0_CLIP_END_RULE`` to loop-mode 0 take activations and needs ``take_lengths``
     ({take name: seconds}). Their values gain ``laneEnd``, ``windowStop``, ``windowMilliseconds`` and
     ``fadeOutFrames``; nothing else changes.
+
+    ``loop2`` (default ``"lane"`` = the previous behaviour, where a loop-mode 2 cue gets no take):
+    ``"finish_cycle_hold"`` applies ``L2_FINISH_RULE`` to loop-mode 2 take cues (exact arithmetic on the score
+    clock) and also needs ``take_lengths``. Their values gain ``animationTake``, ``repeat`` (True), ``clipIn``,
+    ``loop2``, ``cycleFinish``, ``windowStop``, ``windowMilliseconds`` and ``fadeOutFrames``.
     """
     if not 0 < duration <= 3600 or not tempos:
         raise ValueError("Import the SIFAC soundtrack before building its stage cue program.")
     if loop0 not in LOOP0_RULES:
         raise ValueError("Choose a supported SIFAC loop-mode 0 lane rule.")
+    if loop2 not in LOOP2_RULES:
+        raise ValueError("Choose a supported SIFAC loop-mode 2 lane rule.")
     timeline = sifac_stage_timeline.read_timeline(raw)
     programs = [track for track in timeline if track["kind"] == 3 and track["id"] == 1]
     if len(programs) != 1:
         raise ValueError("The selected SIFAC timeline does not contain one ordinary stage cue track.")
-    if loop0 != "window":
+    if loop0 != "window" or loop2 != "lane":
         if take_lengths is None:
             raise ValueError("The source lane rules need the length of every stage take.")
         if any(event["opcode"] == _PARAMETER_OPCODE for track in timeline for event in track["events"]):
@@ -96,7 +113,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
         if identifiers[2] == -1 and 0 <= identifiers[1] <= 6:
             groups.setdefault(identifiers[1], []).append((ordinal, cue))
 
-    lanes, active, phases = {}, {}, {}
+    lanes, active, phases, anim = {}, {}, {}, {}
     take_names = set(take_names)
     tempo_times = [time for time, _ in tempos]
     for event in sorted(programs[0]["events"], key=lambda event: (event["sourceFrame"], event["index"])):
@@ -106,6 +123,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
         frame = event["sourceFrame"]
         source_duration = event["sourceDuration"]
         onset = (audio_lead / 1000 + frame / _FPS) if frame else 0
+        exact_onset = Fraction(audio_lead) / 1000 + Fraction(frame, _FPS) if frame else Fraction(0)
         if onset >= duration:
             break
         beat = tempos[bisect_right(tempo_times, frame * 1_000_000 / _FPS) - 1][1]
@@ -135,6 +153,25 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
                     lane_stop = min(duration, max(window_stop, onset + length))
                     values.update(laneEnd="clip_end", windowStop=window_stop, windowMilliseconds=active_ms + 34,
                                   fadeOutFrames=FADE_OUT_FRAMES)
+            elif cue["kind"] == 1 and cue["clip"] in take_names and mode == 2 and loop2 == "finish_cycle_hold":
+                length = take_lengths.get(cue["clip"])
+                if type(length) not in (int, float, Fraction) or not 0 < length <= 3600:
+                    raise ValueError("The source lane rules need the length of every stage take.")
+                length = Fraction(length)
+                window = Fraction(active_ms + 34, 1000)
+                state = anim.get(ordinal)  # (onset, phase, uncut finish) of the previous activation, exact
+                phase = (state[1] + min(exact_onset, state[2]) - state[0]) % length if state else Fraction(0)
+                cycles, rest = divmod(phase + window, length)
+                if not rest:
+                    raise ValueError("A loop-mode 2 stage cue window ends exactly on a take cycle boundary, which "
+                                     "the source lane rule does not settle.")
+                finish = exact_onset + (cycles + 1) * length - phase
+                anim[ordinal] = exact_onset, phase, finish
+                lane_stop = min(duration, onset + float(finish - exact_onset))
+                values.update(animationTake=cue["clip"], repeat=True, clipIn=float(phase), loop2="finish_cycle_hold",
+                              cycleFinish=onset + float(finish - exact_onset),
+                              windowStop=onset + (active_ms + 34) / 1000, windowMilliseconds=active_ms + 34,
+                              fadeOutFrames=FADE_OUT_FRAMES)
             elif cue["kind"] == 2 and cue["attachment"] and cue["index"] is not None:
                 values.update(laserIndex=cue["index"], clipIn=phases.get(ordinal, 0))
             activation = {"id": f"{lane['id']}:{event['index']}", "label": cue["name"], "start": onset,

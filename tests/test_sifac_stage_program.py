@@ -94,6 +94,59 @@ class SifacStageProgramTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "op 212"):
             compile_cues(speed, cues, **common, loop0="clip_end", take_lengths={"Ray take": 5.})
 
+    def test_loop_mode_2_finish_cycle_hold_lanes(self):
+        """DECISIONS 2.2 (D3) on the 0510 group 3/4 cells: loop in the window, finish the cycle, hold; the anim time
+        carries across activations (a re-trigger continues it, a finished cycle restarts at the cycle start)."""
+        source = _timeline([[(225, 1012, 3), (3318, 900, 3), (4218, 2588, 3), (4218, 2588, 4)]])
+        cues = [{"name": "Min", "kind": 1, "index": None, "attachment": None, "clip": "min",
+                 "unknownIds": [-1, 3, -1], "loopMode": 2},
+                {"name": "Max", "kind": 1, "index": None, "attachment": None, "clip": "max",
+                 "unknownIds": [-1, 4, -1], "loopMode": 2}]
+        common = {"audio_lead": 3750, "tempos": [(0, 468750)], "source_id": "fixture", "duration": 97.5,
+                  "take_names": ["min", "max"]}
+        default = compile_cues(source, cues, **common)
+        self.assertFalse(any("animationTake" in row["values"] for lane in default for row in lane["events"]))
+        self.assertEqual(compile_cues(source, cues, **common, loop2="lane"), default)
+        lanes = compile_cues(source, cues, **common, loop2="finish_cycle_hold", take_lengths={"min": 12.5, "max": 10.})
+        table = [[(round(row["start"], 9), round(row["start"] + row["duration"], 9), row["values"]["clipIn"],
+                   round(row["values"]["cycleFinish"], 9), round(row["values"]["windowStop"], 9))
+                  for row in lane["events"]] for lane in lanes]
+        self.assertEqual(table, [[(7.5, 32.5, 0., 32.5, 24.4), (59.05, 74.05, 0., 84.05, 74.084),
+                                  (74.05, 97.5, 2.5, 121.55, 117.217)],
+                                 [(74.05, 97.5, 0., 124.05, 117.217)]])
+        for lane, old in zip(lanes, default):
+            for row, before in zip(lane["events"], old["events"]):
+                values = row["values"]
+                self.assertEqual((values["animationTake"], values["repeat"], values["loop2"], values["fadeOutFrames"]),
+                                 (row["stageSourceCue"]["clip"], True, "finish_cycle_hold", 8))
+                added = ("animationTake", "repeat", "clipIn", "loop2", "cycleFinish", "windowStop",
+                         "windowMilliseconds", "fadeOutFrames")
+                self.assertEqual({key: value for key, value in values.items() if key not in added}, before["values"])
+
+    def test_loop_mode_2_retrigger_while_finishing_and_after_finish(self):
+        # 1 s take; lead 2400 ms. A: onset 3.4, window 1.534 -> finishes at 5.4 (t = 2.0 s).
+        # B: 5.2 (still finishing) -> phase 1.8 mod 1 = 0.8. C: after B finished -> cycle start.
+        source = _timeline([[(60, 90, 2), (168, 30, 2), (600, 30, 2)]])
+        cues = [{"name": "Flag", "kind": 1, "index": None, "attachment": None, "clip": "flag",
+                 "unknownIds": [0, 2, -1], "loopMode": 2}]
+        lane, = compile_cues(source, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
+                             take_names=["flag"], loop2="finish_cycle_hold", take_lengths={"flag": 1.})
+        rows = [(round(row["start"], 9), round(row["start"] + row["duration"], 9), round(row["values"]["clipIn"], 9))
+                for row in lane["events"]]
+        # B: phase 0.8, window 0.534 -> t 1.334 -> finishes at 5.2 + 1.2 = 6.4; C at 12.4 starts at the cycle start
+        self.assertEqual(rows, [(3.4, 5.2, 0.), (5.2, 6.4, .8), (12.4, 13.4, 0.)])
+        self.assertEqual(round(lane["events"][0]["values"]["cycleFinish"], 9), 5.4)
+        boundary = _timeline([[(60, 88, 2)]])  # window 1466 + 34 ms on a 0.75 s take: expiry on a cycle boundary
+        with self.assertRaisesRegex(ValueError, "cycle boundary"):
+            compile_cues(boundary, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
+                         take_names=["flag"], loop2="finish_cycle_hold", take_lengths={"flag": .75})
+        with self.assertRaisesRegex(ValueError, "loop-mode 2 lane rule"):
+            compile_cues(boundary, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
+                         take_names=["flag"], loop2="repeat", take_lengths={"flag": 1.})
+        with self.assertRaisesRegex(ValueError, "length of every stage take"):
+            compile_cues(boundary, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
+                         take_names=["flag"], loop2="finish_cycle_hold")
+
     def test_source_score_uses_channel_one_lead_and_integrated_tempo(self):
         data = bytes(32) + struct.pack("<HH7I", 1, 2, 0, 300000, 0, 0, 0, 0, 0)
         data += struct.pack("<HH7I", 2, 2, 480, 600000, 0, 0, 0, 0, 0)
