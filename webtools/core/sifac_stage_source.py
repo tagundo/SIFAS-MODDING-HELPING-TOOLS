@@ -376,6 +376,29 @@ def read_material_render_states(path, *, expected_sha256=None):
         raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
 
 
+def read_model_members(path, *, expected_sha256=None):
+    """Return the decoded BML and MAD members of the PAC's visible stage model (MAD None when absent)."""
+    raw, digest = _read_pac(path, expected_sha256)
+    native, bmarc, *_ = decoder_modules()
+    try:
+        packs = _arc(raw, native)
+        if "model.pac" not in packs:
+            raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
+        models = []
+        for name, data in _arc(packs["model.pac"], native).items():
+            if not name.endswith(".bmarc"):
+                continue
+            model = _parse_bmarc(data, name, bmarc, native=native).model
+            if model is not None and model.has_geometry():
+                models.append((name, _bmarc_member(data, native, b"BML\0"), _bmarc_member(data, native, b"mad\0")))
+        if len(models) != 1 or models[0][1] is None:
+            raise ValueError("The SIFAC stage PAC must contain one visible stage model.")
+        name, bml, mad = models[0]
+        return {"sha256": digest, "model": name, "bml": bml, "mad": mad}
+    except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
+
+
 def _motion_files(packs, native):
     entries = _arc(packs["motion.pac"], native) if "motion.pac" in packs else {}
     return {name: data for name, data in entries.items() if name.endswith(".bmarc")}
