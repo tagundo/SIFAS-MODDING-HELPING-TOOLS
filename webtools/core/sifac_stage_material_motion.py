@@ -1,6 +1,8 @@
 """Project an ordinary SIFAC stage color program onto native material curves."""
 
+from bisect import bisect_right
 from collections import defaultdict
+from fractions import Fraction
 from math import ceil, floor, isclose, isfinite, trunc
 from struct import Struct
 
@@ -9,6 +11,9 @@ _FLOAT = Struct("<f")
 _WORD = Struct("<I")
 _KEY_LIMIT = 100_000
 _SEGMENT_LIMIT = 100_000
+_LANE_FRAME_RATE = 60  # A byte ramp is evaluated once per 60 fps lane frame.
+BYTE_RAMP_RULE = ("per 60 fps lane frame k: (trunc(lerp(source keys at clipIn + k/60 s)) & 255) / 255, "
+                   "held (step) until frame k + 1; a frame repeating the previous value adds no key")
 _PROPERTIES = {
     4: ("_MainTex.offset.x",),
     5: ("_MainTex.offset.y",),
@@ -64,7 +69,8 @@ def _channel_values(material, name, channel, event):
     return [value * palette[axis] + shader[axis] * shader[3] / 10 for value in values]
 
 
-def _local_segments(channel, values, fps, duration):
+def _local_segments(channel, values, fps, duration, *, byte_ramps=False):
+    """Return the take-local rows, or None for a packed byte ramp when ``byte_ramps`` allows lane frames."""
     times = [frame / fps for frame in channel["frames"]]
     extras = channel.get("frameExtras")
     modes = [word & 255 for _, word in extras] if extras else [0] * len(times)
@@ -77,6 +83,8 @@ def _local_segments(channel, values, fps, duration):
     for index, (start, stop) in enumerate(zip(times, times[1:])):
         first, last = values[index:index + 2]
         if channel["code"] in (6, 9) and modes[index] != 2 and first != last:
+            if byte_ramps:
+                return None
             raise ValueError("SIFAC stage uses an animated packed-color ramp requiring byte quantization.")
         rows.append((start, stop, first, first if modes[index] == 2 else last))
     rows.append((times[-1], duration, values[-1], values[-1]))
@@ -105,6 +113,72 @@ def _placed_segments(local, event, take_duration, duration):
                 continue
             slope = (last - first) / (local_last - local_first)
             yield (begin, end, first + slope * (begin - origin - local_first), slope)
+
+
+def _packed_byte(frames, values, modes, position):
+    """The stored byte of a packed channel at a take frame position, in exact arithmetic."""
+    index = bisect_right(frames, position) - 1
+    if index < 0:
+        value = values[0]
+    elif index + 1 == len(frames) or modes[index] == 2:
+        value = values[index]
+    else:
+        first, last = values[index:index + 2]
+        value = first + (last - first) * (position - frames[index]) / (frames[index + 1] - frames[index])
+    return trunc(value) & 255
+
+
+def _byte_ramp_pieces(channel, axis, event, take, duration):
+    """Hold the byte of every 60 fps lane frame of one cue (see ``BYTE_RAMP_RULE``)."""
+    start, phase = event["start"], event["clipIn"]
+    stop = min(duration, start + event["duration"])
+    take_duration = take["endFrame"] / take["fps"]
+    if not 0 <= phase <= 3600 or not isfinite(take_duration) or take_duration <= 0:
+        raise ValueError("Invalid SIFAC native material clip phase.")
+    frames = [Fraction(frame) for frame in channel["frames"]]
+    values = [Fraction(row[axis]) for row in channel["values"]]
+    extras = channel.get("frameExtras")
+    modes = [word & 255 for _, word in extras] if extras else [0] * len(frames)
+    rate = Fraction(take["fps"])
+    period = Fraction(take["endFrame"]) / rate
+    pieces = []
+    for frame in range(ceil(max(0., stop - start) * _LANE_FRAME_RATE) + 1):
+        begin = start + frame / _LANE_FRAME_RATE
+        if begin >= stop:
+            break
+        local = Fraction(phase) + Fraction(frame, _LANE_FRAME_RATE)
+        if event["repeat"]:
+            local %= period
+        elif local >= period:
+            break
+        value = _packed_byte(frames, values, modes, local * rate) / 255
+        end = min(stop, start + (frame + 1) / _LANE_FRAME_RATE)
+        if pieces and pieces[-1][2] == value:
+            pieces[-1] = (pieces[-1][0], end, value, 0.)
+        else:
+            pieces.append((begin, end, value, 0.))
+    return pieces
+
+
+def byte_ramp_channels(program):
+    """List the cued packed-colour channels (code 6/9) that ramp between two distinct stored bytes."""
+    rows = []
+    for name, take in sorted(program["takes"].items()):
+        for material, binding in sorted(take["bindings"].items()):
+            events = [event["id"] for event in program["events"]
+                      if event["take"] == name and material not in event["replaceModifier"]]
+            for channel in binding["curves"]:
+                if channel["code"] not in (6, 9):
+                    continue
+                extras = channel.get("frameExtras")
+                modes = [word & 255 for _, word in extras] if extras else [0] * len(channel["frames"])
+                for axis, prop in enumerate(_PROPERTIES[channel["code"]]):
+                    stored = [trunc(row[axis]) & 255 for row in channel["values"]]
+                    ramps = sum(mode != 2 and first != last for mode, first, last in zip(modes, stored, stored[1:]))
+                    if ramps:
+                        rows.append({"take": name, "material": material, "code": channel["code"], "property": prop,
+                                     "sourceKeys": len(stored), "rampSegments": ramps, "events": events})
+    return rows
 
 
 def _event_properties(event, take):
@@ -179,8 +253,14 @@ def _native_keys(intervals):
     return keys
 
 
-def compile_native_material_curves(program, *, duration):
-    """Return score-clock keys for the verified Unity stage material adapter."""
+def compile_native_material_curves(program, *, duration, byte_quantized_ramps=False):
+    """Return score-clock keys for the verified Unity stage material adapter.
+
+    ``byte_quantized_ramps`` (default off = the previous behaviour, which rejects such a ramp): a packed colour
+    channel (code 6/9) that interpolates between two distinct stored bytes is evaluated at every 60 fps lane
+    frame as ``(trunc(lerp(source)) & 255) / 255`` and held (step) until the next frame. Every other channel,
+    and every channel without such a ramp, compiles exactly as before.
+    """
     if not 0 < duration <= 3600:
         raise ValueError("Invalid SIFAC native material program duration.")
     materials = program["materials"]
@@ -199,8 +279,15 @@ def compile_native_material_curves(program, *, duration):
                 pieces = [(event["start"], min(duration, event["start"] + event["duration"]), constant, 0.)]
             else:
                 values = _channel_values(materials[name], prop, channel, event)
-                local = _local_segments(channel, values, fps, take_duration)
-                pieces = _placed_segments(local, event, take_duration, duration)
+                if byte_quantized_ramps:
+                    local = _local_segments(channel, values, fps, take_duration, byte_ramps=True)
+                else:  # the previous call, unchanged (callers may wrap _local_segments)
+                    local = _local_segments(channel, values, fps, take_duration)
+                if local is None:
+                    pieces = _byte_ramp_pieces(channel, _PROPERTIES[channel["code"]].index(prop), event, take,
+                                               duration)
+                else:
+                    pieces = _placed_segments(local, event, take_duration, duration)
             target = curves[name, prop]
             for piece in pieces:
                 segment_count += 1
