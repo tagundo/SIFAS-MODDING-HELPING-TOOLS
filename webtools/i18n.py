@@ -3908,6 +3908,9 @@ _MV_REGISTER_TRANSLATIONS = {
     "A profile showcase or ranking uses this song. Change it to another song in the game, then try again.": (
         "프로필 쇼케이스나 랭킹이 이 곡을 쓰고 있습니다. 게임에서 다른 곡으로 바꾼 뒤 다시 시도하세요.",
         "プロフィールの展示またはランキングがこの曲を使っています。ゲームでほかの曲に変えてから、もう一度お試しください。"),
+    "A deck for another song uses this song's costume. Change that costume in the game, then try again.": (
+        "다른 곡의 덱이 이 곡의 의상을 쓰고 있습니다. 게임에서 그 의상을 바꾼 뒤 다시 시도하세요.",
+        "ほかの曲のデッキがこの曲の衣装を使っています。ゲームでその衣装を変えてから、もう一度お試しください。"),
     ("The song was removed, but players' records for it could not be cleaned. The game ignores records of songs it no "
      "longer has."): (
         "곡은 지웠지만 플레이어 기록을 정리하지 못했습니다. 게임은 없는 곡의 기록을 무시합니다.",
