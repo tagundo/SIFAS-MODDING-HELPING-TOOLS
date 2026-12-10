@@ -418,12 +418,15 @@ def _stage_controls(packs, native, pending):
     return controls, cues, lighting
 
 
-def load_native(path, *, expected_sha256=None, skinned_draws=False):
+def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved="pillow"):
     """Read the original PAC into a rigid Unity hierarchy and source take data.
 
     ``skinned_draws`` (default off = the previous behaviour): also read the authored MTXP palettes and return
     draws bound to several joints with one full-weight joint per vertex as ``skinnedDraws``
     (``sifac_native_stage.build_hierarchy``, A1).
+
+    ``bc7_reserved`` (default ``"pillow"`` = the previous behaviour; A12b): the reserved-mode BC7 block rule of the
+    returned ``cubeTextures`` (``sifac_stage_cube``: ``"zero"`` decodes such blocks to RGBA (0, 0, 0, 0)).
     """
     from . import sifac_native_stage, sifac_stage_cube
 
@@ -450,7 +453,9 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False):
         for name in sorted({_texture_name(material.env_tex) for material in model.materials if material.env_tex}):
             if name in files:
                 try:
-                    cubes[name] = sifac_stage_cube.decode_btx_cube(files[name], expected_name=name)
+                    cubes[name] = sifac_stage_cube.decode_btx_cube(
+                        files[name], expected_name=name,
+                        **({"bc7_reserved": bc7_reserved} if bc7_reserved != "pillow" else {}))
                 except ValueError as error:
                     notes.append(str(error))
         spotlight_clips = {cue["clip"] for cue in cues if cue["kind"] == 3 and cue["clip"]}
