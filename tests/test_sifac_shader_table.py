@@ -1,0 +1,437 @@
+"""Code-derived SIFAC shader table and per-material feature gate (sifac_shader_table).
+
+Synthetic tests assemble a tiny PS4 pixel program and shader archive byte by byte. The st011 tests use the
+fixture tests/fixtures/sifac_shader_table_st011.json (the table rows of the eight st011 programs and the decoded
+st011 MAD, made by tests/fixtures/make_sifac_shader_table_st011.py). With SIFAC_TEST_SH_CUSTOM_PAC,
+SIFAC_TEST_COMMON_SHADER_TEX_PAC and SIFAC_TEST_STAGE_PAC_DIR (plus SIFAC_TOOLS_DIR) the fixture is rebuilt from
+the original files and must match.
+"""
+import copy
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from webtools.core import sifac_shader_archive
+from webtools.core import sifac_shader_gcn as gcn
+from webtools.core import sifac_shader_table as T
+
+FIXTURE = Path(__file__).parent / "fixtures" / "sifac_shader_table_st011.json"
+
+
+# ---------------------------------------------------------------------- tiny assembler (GCN gen2 encodings)
+def _s_mov_vcc_hi(literal=0):  # PS4 prologue s_mov_b32 vcc_hi, literal
+    return struct.pack("<II", 0xBEEB03FF, literal)
+
+
+def _v_interp_mov(vdst, attr, chan):
+    return struct.pack("<I", (0b110010 << 26) | (vdst << 18) | (2 << 16) | (attr << 10) | (chan << 8) | 2)
+
+
+def _s_buffer_load(op, sdst, sbase, dword_offset):
+    return struct.pack("<I", (0b11000 << 27) | (op << 22) | (sdst << 15) | ((sbase // 2) << 9) | (1 << 8) | dword_offset)
+
+
+def _image_sample(vdata, vaddr, srsrc, ssamp, dmask=0xF):
+    return struct.pack("<II", (0b111100 << 26) | (0x20 << 18) | (dmask << 8),
+                       vaddr | (vdata << 8) | ((srsrc // 4) << 16) | ((ssamp // 4) << 21))
+
+
+def _vop2(op, vdst, src0, vsrc1):
+    return struct.pack("<I", (op << 25) | (vdst << 17) | (vsrc1 << 9) | src0)
+
+
+def _v_cmpx_gt(src0, vsrc1):
+    return struct.pack("<I", (0x3E << 25) | (0x14 << 17) | (vsrc1 << 9) | src0)
+
+
+def _exp_mrt0(regs):
+    return struct.pack("<II", (0b111110 << 26) | (1 << 12) | (1 << 11) | 0xF,
+                       regs[0] | regs[1] << 8 | regs[2] << 16 | regs[3] << 24)
+
+
+_S_ENDPGM = struct.pack("<I", 0xBF810000)
+
+
+def _orbshdr(buffers, constants, samplers, inputs):
+    """OrbShdr block: records from +0x38, then the strings; relative pointers count from the pointer field."""
+    head = bytearray(b"OrbShdr".ljust(0x38, b"\0"))
+    struct.pack_into("<I", head, 0x1c, len(buffers))
+    struct.pack_into("<II", head, 0x24, len(constants), len(samplers))
+    head[0x2c], head[0x2d] = len(inputs), 0
+    records, fixups = bytearray(), []
+    for slot, size, nconst, first, name in buffers:
+        at = len(head) + len(records)
+        records += struct.pack("<6I", slot, size, 0, nconst, first, 0)
+        fixups.append((at + 0x14, name))
+    for offset, size, name in constants:
+        at = len(head) + len(records)
+        records += struct.pack("<4I", 0, offset, size, 0) + bytes(0x14)
+        fixups += [(at + 0x1c, name), (at + 0x20, "")]
+    for slot, name in samplers:
+        at = len(head) + len(records)
+        records += struct.pack("<4I", 0, 0, slot, 0)
+        fixups.append((at + 0xc, name))
+    for semid, name, semantic in inputs:
+        at = len(head) + len(records)
+        records += bytes((0, 0, 0, semid)) + bytes(12)
+        fixups += [(at + 8, name), (at + 0xc, semantic)]
+    block = head + records
+    for at, text in fixups:
+        struct.pack_into("<I", block, at, len(block) - at)
+        block += text.encode() + b"\0"
+    return bytes(block)
+
+
+def pixel_program(key, alpha_test):
+    """A pixel program: colour = tColorMap0(uv) * v2f.Color.x + vEmissionColor.x (red), tColorMap0.gba; with
+    alpha_test it also kills where vAtest.x > tColorMap0.a."""
+    usage = [(0, 0, 0, 0), (1, 0, 8, 0), (2, 0, 12, 0)]           # T#0 s[0:7], S#0 s[8:11], CB#0 s[12:15]
+    header = bytearray(0x78)
+    struct.pack_into("<I", header, 0, key)
+    header[0x2c:0x30] = b"Shdr"
+    header[0x34] = 2                                               # pixel shader
+    header[0x3f] = len(usage)
+    struct.pack_into("<I", header, 0x50, 16 << 1)                  # 16 user SGPRs
+    header[0x74] = 2                                               # two interpolated inputs
+    header += b"".join(bytes(u) for u in usage) + struct.pack("<HH", 0, 1)
+    code = (_s_mov_vcc_hi()
+            + _v_interp_mov(0, 0, 0) + _v_interp_mov(1, 0, 1)      # v0, v1 = v2f.TexCoord0.xy
+            + _v_interp_mov(2, 1, 0)                               # v2 = v2f.Color.x
+            + _s_buffer_load(10, 16, 12, 0)                        # s[16:19] = vEmissionColor
+            + _s_buffer_load(8, 20, 12, 4)                         # s20 = vAtest.x
+            + _image_sample(4, 0, 0, 8)                            # v[4:7] = tColorMap0(v0, v1)
+            + _vop2(8, 8, 256 + 4, 2)                              # v_mul_f32 v8, v4, v2
+            + _vop2(3, 8, 16, 8)                                   # v_add_f32 v8, s16, v8
+            + (_v_cmpx_gt(20, 7) if alpha_test else b"")           # kill: vAtest.x > alpha
+            + _exp_mrt0((8, 5, 6, 7)) + _S_ENDPGM)
+    meta = _orbshdr(buffers=[(0, 32, 2, 0, "__GLOBAL_CB__")],
+                    constants=[(0, 16, "vEmissionColor"), (16, 16, "vAtest")],
+                    samplers=[(0, "tColorMap0")],
+                    inputs=[(0, "v2f.TexCoord0", "TEXCOORD"), (1, "v2f.Color", "COLOR")])
+    blob = bytes(header) + code + meta
+    return blob[:4] + struct.pack("<I", len(blob)) + blob[8:]
+
+
+# ---------------------------------------------------------------------- tiny ARC writer
+def _pad(buf):
+    buf += bytes(T._align(len(buf)) - len(buf))
+
+
+def arc(name, entries):
+    """ARC level: entries are (type, name, hash, payload)."""
+    out = bytearray(b"ARC\0" + struct.pack("<HHII", 0x100, len(entries), len(entries), 0) + name.encode().ljust(0x20, b"\0"))
+    out += bytes(4 * len(entries))
+    _pad(out)
+    for i, (tag, entry, digest, _) in enumerate(entries):
+        out += tag.encode().ljust(4, b"\0") + struct.pack("<HHIHHI", 0, i, digest, 0, len(entry), 0) + entry.encode()
+        _pad(out)
+    for i, (_, _, _, payload) in enumerate(entries):
+        struct.pack_into("<I", out, 0x30 + 4 * i, len(out))
+        out += struct.pack("<II", len(payload), 0x20) + bytes(0x18) + payload
+        _pad(out)
+    return bytes(out)
+
+
+def shader_archive():
+    sarc = bytearray(0x108)
+    struct.pack_into("<II", sarc, 0x100, 2, 0x100)                 # two variants, key mask = alpha-test bit 8
+    group = arc("BlShaderGroup", [("SARC", "", 0, bytes(sarc)), ("SHP", "", 0, pixel_program(0, False)),
+                                  ("SHP", "", 0, pixel_program(0x100, True))])
+    archive = arc("BlShaderArchive", [("SHG", "testfx-01", 0x1234abcd, group)])
+    pack = arc("testfx.pac", [("bin", "testfx", 0x99, archive)])
+    return arc("sh_custom", [("bin", "testfx", 0x99, pack)])
+
+
+# ---------------------------------------------------------------------- tiny MAD writer
+def mad(materials, shaders):
+    """materials: (name, w2, w3, w4, w7 bytes, [shader index]); shaders: (name, hash, kind, [(slot, file)])."""
+    strings, names = bytearray(), {}
+
+    def ptr(text):
+        if text not in names:
+            names[text] = len(strings)
+            strings.extend(text.encode() + b"\0")
+        return names[text]
+
+    textures = [t for _, _, _, texs in shaders for t in texs]
+    mo, so = 60, 60 + 0x60 * len(materials)
+    to = so + 0x30 * len(shaders)
+    base = to + 0x30 * len(textures)
+    out = bytearray(base)
+    out[:8] = T._MAD_MAGIC
+    struct.pack_into("<H", out, 10, len(materials))
+    struct.pack_into("<I", out, 24, mo)
+    struct.pack_into("<HHH", out, 40, len(textures), len(shaders), 0)
+    struct.pack_into("<III", out, 48, to, so, base)
+    first_tex = 0
+    for i, (name, digest, kind, texs) in enumerate(shaders):
+        r = so + 0x30 * i
+        struct.pack_into("<II", out, r, digest, base + ptr(name))
+        struct.pack_into("<hhBBB", out, r + 0x10, -1, first_tex if texs else -1, kind, 0, len(texs))
+        for j, (slot, file) in enumerate(texs):
+            q = to + 0x30 * (first_tex + j)
+            struct.pack_into("<4I", out, q, 0x5eed if file else 0, base + ptr(file) if file else 0, 0, base + ptr(slot))
+        first_tex += len(texs)
+    for i, (name, w2, w3, w4, w7, used) in enumerate(materials):
+        r = mo + 0x60 * i
+        struct.pack_into("<IIIII", out, r, 0x1000 + i, base + ptr(name), w2, w3, w4)
+        out[r + 0x1c:r + 0x20] = bytes(w7)
+        struct.pack_into("<HB", out, r + 0x24, used[0] if used else 0, len(used))
+    return bytes(out + strings)
+
+
+def _assert_same_program(test, prog, inputs):
+    """A table program and sifac_shader_archive.read_program_inputs read the same SHG and declared names."""
+    test.assertEqual((int(prog["nameHash"], 16), int(prog["shgData"], 16), prog["variantCount"]),
+                     (inputs["hash"], inputs["data"], inputs["variants"]))
+    test.assertEqual(sorted(prog["samplers"]), sorted(inputs["samplers"]))
+    test.assertEqual(sorted(prog["constants"]), sorted(inputs["constants"]))
+
+
+def _quiet(fn, *args):
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return fn(*args)
+
+
+class SyntheticProgram(unittest.TestCase):
+    def test_decoder_reads_the_assembled_program(self):
+        blob = pixel_program(0x100, True)
+        ins = gcn.decode(blob, gcn.find_start(blob))
+        self.assertEqual([i.op for i in ins], ["s_mov_b32", "v_interp_mov_f32", "v_interp_mov_f32", "v_interp_mov_f32",
+                                               "s_buffer_load_dwordx4", "s_buffer_load_dword", "image_sample", "v_mul_f32",
+                                               "v_add_f32", "v_cmpx_gt_f32", "exp", "s_endpgm"])
+        self.assertEqual(ins[-2].text, "exp mrt0, v8, v5, v6, v7 done vm")
+
+    def test_variant_record_traces_every_output_to_its_leaves(self):
+        rec, _ = T.variant_record(pixel_program(0x100, True), 0x1000)
+        self.assertEqual(rec["key"], "0x100")
+        self.assertEqual(rec["type"], "fragment")
+        self.assertEqual(rec["declared"]["samplers"], {"tColorMap0": 0})
+        red = rec["exports"]["mrt0"]["channels"]["r"]
+        self.assertEqual(red, {"I:v2f.Color": "x", "T:tColorMap0": "r", "U:vEmissionColor": "x"})
+        self.assertEqual(rec["exports"]["mrt0"]["channels"]["a"], {"T:tColorMap0": "a"})
+        self.assertEqual([(s["tex"], s["chans"], s["kind"], s["addr"]) for s in rec["samples"]],
+                         [("tColorMap0", "rgba", "2d", ["I:v2f.TexCoord0"])])
+        self.assertEqual(rec["killDeps"], {"T:tColorMap0": "a", "U:vAtest": "x"})
+        self.assertEqual(sorted(T.variant_features(rec)), ["alpha_test", "diffuse_texture", "emission", "interpolated_color"])
+        plain, _ = T.variant_record(pixel_program(0, False), 0)
+        self.assertNotIn("alpha_test", T.variant_features(plain))
+
+    def test_build_table_gates_features_by_key_bits(self):
+        pac = shader_archive()
+        table = T.build_table(pac, coverage=T.load_coverage())
+        self.assertEqual(table["schema"], T.SCHEMA)
+        self.assertEqual(table["counts"]["programs"], 1)
+        self.assertEqual(table["counts"]["variants"], 2)
+        self.assertEqual(table["counts"]["decodeErrors"], [])
+        prog = table["programs"]["testfx-01"]
+        self.assertEqual((prog["pack"], prog["stage"], prog["nameHash"], prog["sarcMask"]),
+                         ("testfx", "fragment", "0x1234abcd", "0x100"))
+        self.assertEqual(int(prog["shgData"], 16), pac.index(b"ARC\0" + struct.pack("<HHII", 0x100, 3, 3, 0) + b"BlShaderGroup"))
+        self.assertEqual(prog["features"]["alpha_test"]["gate"], "iff key bit 8 (0x100)")
+        self.assertEqual(prog["features"]["diffuse_texture"]["gate"], "all variants")
+        self.assertEqual(prog["variantBits"]["0x100"]["adds"], {"alpha_test": 1})
+        shp = int(prog["variants"][1]["shp"], 16)
+        self.assertEqual(pac[shp:shp + 4], struct.pack("<I", 0x100))
+        self.assertEqual(prog["samplers"]["tColorMap0"]["source"]["from"], "MATE texture stage 0")
+        self.assertEqual(prog["constants"]["vAtest"]["source"]["registry"]["field"], "ctx+0x8ec (lea@0x48e9f6)")
+        self.assertEqual(table["featureCatalogue"]["alpha_test"]["coverage"], "handled")
+        self.assertEqual(table["validation"], [])
+        only = T.build_table(pac, programs={"other"})
+        self.assertEqual(only["programs"], {})
+
+    def test_agrees_with_the_shader_archive_reader(self):
+        pac = shader_archive()
+        prog = T.build_table(pac)["programs"]["testfx-01"]
+        _assert_same_program(self, prog, sifac_shader_archive.read_program_inputs(pac, ["testfx-01"])["testfx-01"])
+
+    def test_truncated_archive_is_refused(self):
+        pac = shader_archive()
+        with self.assertRaises(ValueError):
+            T.build_table(pac[:0x40])
+        with self.assertRaises(ValueError):
+            T.build_table(b"")
+
+
+class SyntheticGate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.table = T.build_table(shader_archive())
+        cls.mad = T.read_mad(mad(
+            [("plain_mt", 0, 0, 0, (0, 1, 0, 0), [0]),
+             ("cutout_mt", 0, 0x08, 0x08, (0, 1, 0, 0), [0]),
+             ("blended_mt", 2, 0, 0, (0, 4, 0, 0), [0]),
+             ("unlit_mt", 0, 0, 0, (0, 1, 0, 0), []),
+             ("env_mt", 0, 0, 0, (0, 1, 0, 0), [1])],
+            [("testfx-01", 0x1234abcd, 2, [("tColorMap0", "a.dds")]),
+             ("testfx-01", 0x1234abcd, 2, [("tColorMap0", "a.dds"), ("tEnvMap", "cubemap.dds"), ("tMaskMap", None)])]))
+
+    def report(self, mad_=None, cov=None):
+        return T.gate(mad_ or self.mad, self.table, cov or T.load_coverage())
+
+    def test_read_mad(self):
+        self.assertEqual([m["name"] for m in self.mad["materials"]], ["plain_mt", "cutout_mt", "blended_mt", "unlit_mt", "env_mt"])
+        self.assertEqual(self.mad["shaders"][1]["textures"][2], {"i": 3, "hash": "00000000", "file": None, "slot": "tMaskMap",
+                                                                 "rest": "00" * 32})
+        self.assertEqual(T.stage_inputs(self.mad), {"programs": {"testfx-01"}, "properties": set(),
+                                                    "slots": {"tColorMap0", "tEnvMap", "tMaskMap"},
+                                                    "filledSlots": {"tColorMap0", "tEnvMap"}})
+        with self.assertRaises(ValueError):
+            T.read_mad(b"mad\x00200\0" + bytes(10))
+
+    def test_render_state_picks_the_reachable_variants(self):
+        mats = {m["material"]: m for m in self.report()["materials"]}
+        self.assertNotIn("alpha_test", mats["plain_mt"]["features"])
+        self.assertEqual(mats["plain_mt"]["programs"][0]["reachableVariants"], 1)
+        self.assertEqual(mats["cutout_mt"]["features"]["alpha_test"]["when"], "always")
+        self.assertTrue(mats["blended_mt"]["renderState"]["blend"])
+        self.assertEqual(mats["unlit_mt"]["features"], {"builtin_unlit": {"status": "handled", "new": False, "when": "always",
+                                                                          "program": "eboot builtin unlit (0 shader entries; DECISIONS 1.1)"}})
+        self.assertEqual(T.gate_exit_code(self.report()), 0)
+
+    def test_mad_slot_the_program_never_samples(self):
+        env = {m["material"]: m for m in self.report()["materials"]}["env_mt"]
+        self.assertEqual([(s["slot"], s["file"]) for s in env["madSlotsNotUsedByProgram"]], [("tEnvMap", "cubemap.dds")])
+        self.assertTrue(env["madSlotsNotUsedByProgram"][0]["converter"].startswith("program-gated"))
+        cov = copy.deepcopy(T.load_coverage())
+        del cov["features"]["env_cube_reflection"]["programGatedBy"]
+        rep = self.report(cov=cov)
+        self.assertEqual(rep["problems"], ["MAD tEnvMap would be drawn by the converter but testfx-01 never samples it"])
+        self.assertEqual(T.gate_exit_code(rep), 1)
+
+    def test_unknown_program_and_hash_mismatch_are_errors(self):
+        bad = copy.deepcopy(self.mad)
+        bad["shaders"][0]["name"] = "testfx-99"
+        bad["shaders"][1]["raw"] = "00000000" + bad["shaders"][1]["raw"][8:]
+        rep = self.report(bad)
+        self.assertEqual(len(rep["errors"]), 4)                     # three materials use the unknown name
+        self.assertEqual(T.gate_exit_code(rep), 2)
+
+
+@unittest.skipUnless(FIXTURE.exists(), "st011 shader table fixture missing")
+class St011(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with FIXTURE.open(encoding="utf-8") as f:
+            cls.fixture = json.load(f)
+        cls.table, cls.mad = cls.fixture["table"], cls.fixture["mad"]
+        cls.rep = T.gate(cls.mad, cls.table, T.load_coverage())
+        cls.mats = {m["material"]: m for m in cls.rep["materials"]}
+
+    def prog(self, mat, kind):
+        return [p["program"] for p in self.mats[mat]["programs"] if p["kind"] == kind]
+
+    def test_programs_bound_by_name_and_hash(self):
+        self.assertEqual(self.prog("syanderia_mt", "fragment"), ["ll3model-10000000"])
+        self.assertEqual(self.prog("kaidan_mt", "fragment"), ["ll3model-00000100"])
+        self.assertEqual(self.prog("sakudark_mt", "fragment"), ["ll3model-00000100"])
+        self.assertEqual(self.prog("saku_A_mt", "fragment"), ["ll3model-10000100"])
+        self.assertEqual(self.prog("stndgrass_mt", "fragment"), ["ll3model-00000010"])
+        self.assertEqual(self.prog("dairiseki_mt", "fragment"), ["ll3model-00003000"])
+        self.assertEqual(self.rep["errors"], [])
+
+    def test_syanderia_draws_no_environment_cube(self):
+        f = self.mats["syanderia_mt"]["features"]
+        self.assertNotIn("env_cube_reflection", f)
+        self.assertNotIn("env_2d_reflection", f)
+        self.assertNotIn("tEnvMap", self.table["programs"]["ll3model-10000000"]["samplers"])
+        slots = {s["slot"]: s for s in self.mats["syanderia_mt"]["madSlotsNotUsedByProgram"]}
+        self.assertEqual(slots["tEnvMap"]["file"], "cubemap.dds")
+        self.assertTrue(slots["tEnvMap"]["converter"].startswith("program-gated"))
+        self.assertIn("env_cube_reflection", self.mats["dairiseki_mt"]["features"])
+
+    def test_rim_light_is_always_in_the_three_materials(self):
+        for m in ("kaidan_mt", "sakudark_mt", "saku_A_mt"):
+            r = self.mats[m]["features"]["rim_light"]
+            self.assertEqual((r["when"], r["status"]), ("always", "ledgered"), m)
+        self.assertNotIn("rim_light", self.mats["syanderia_mt"]["features"])
+        rim = self.table["programs"]["ll3model-00000100"]["features"]["rim_light"]
+        self.assertEqual((rim["gate"], rim["variants"]), ("all variants", 32))
+        self.assertEqual(rim["evidence"]["codeStart"], "0x13ad9c")
+
+    def test_stndgrass_mask_map_and_alpha_test(self):
+        f = self.mats["stndgrass_mt"]["features"]
+        self.assertEqual((f["mask_map"]["when"], f["mask_map"]["status"]), ("always", "ledgered"))
+        self.assertEqual(f["alpha_test"]["when"], "always")
+        self.assertTrue(self.mats["stndgrass_mt"]["renderState"]["alphaTest"])
+        mask = self.table["programs"]["ll3model-00000010"]["features"]["mask_map"]["evidence"]
+        self.assertEqual([(s["at"], s["chans"]) for s in mask["samples"]], [("0x68", "gb")])
+
+    def test_program_less_materials_draw_unlit(self):
+        for m in ("candleflare_mt", "godray01_mt", "shadow_mt", "stendgrass_ray_mt"):
+            self.assertEqual(list(self.mats[m]["features"]), ["builtin_unlit"], m)
+            self.assertEqual(self.mats[m]["verdict"], "ok", m)
+
+    def test_exit_code_and_engine_bit_assumptions(self):
+        self.assertEqual(T.gate_exit_code(self.rep), 1)
+        self.assertIn("shadow_receive", self.rep["unhandled"])
+        self.assertEqual(self.rep["unhandledAlways"], [])            # every unhandled feature hangs on engine key bits
+        assumed = T.gate(self.mad, self.table, T.load_coverage(), 0, 0xe08)
+        self.assertEqual((T.gate_exit_code(assumed), assumed["unhandled"]), (0, []))
+
+    def test_ledgered_coverage_passes(self):
+        cov = copy.deepcopy(T.load_coverage())
+        for f in cov["features"].values():
+            if f["status"] == "unhandled":
+                f["status"] = "ledgered"
+        cov["default"]["status"] = "ledgered"
+        self.assertEqual(T.gate_exit_code(T.gate(self.mad, self.table, cov)), 0)
+
+    def test_command_line_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table, mad_json, out = (Path(tmp) / n for n in ("table.json", "mad.json", "report.json"))
+            T.dump_table(self.table, table)
+            mad_json.write_text(json.dumps(self.mad), encoding="utf-8")
+            code = _quiet(T.main, ["gate", "--mad-json", str(mad_json), "--table", str(table), "--json", str(out)])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["materials"], self.rep["materials"])
+            self.assertEqual(_quiet(T.main, ["gate", "--mad-json", str(mad_json), "--table", str(table),
+                                             "--assume-clear", "0xe08", "-q"]), 0)
+            bad = copy.deepcopy(self.mad)
+            bad["shaders"][bad["materials"][0]["shaders"][-1]]["name"] = "ll3model-99999999"
+            mad_json.write_text(json.dumps(bad), encoding="utf-8")
+            self.assertEqual(_quiet(T.main, ["gate", "--mad-json", str(mad_json), "--table", str(table), "-q"]), 2)
+            self.assertEqual(_quiet(T.main, ["gate", "--mad-json", str(mad_json), "--table", str(Path(tmp) / "none.json")]), 2)
+
+    def test_coverage_map_names_every_feature_the_programs_have(self):
+        cov = T.load_coverage()
+        known = set(cov["features"])
+        self.assertLessEqual(set(T.FEATURES) | {"builtin_unlit"}, known)
+        for p in self.table["programs"].values():
+            self.assertLessEqual(set(p["features"]), known, p["name"])
+
+
+_ORIGINALS = [os.environ.get(n) for n in ("SIFAC_TEST_SH_CUSTOM_PAC", "SIFAC_TEST_COMMON_SHADER_TEX_PAC",
+                                          "SIFAC_TEST_STAGE_PAC_DIR")]
+
+
+@unittest.skipUnless(all(_ORIGINALS) and os.environ.get("SIFAC_TOOLS_DIR"),
+                     "Set SIFAC_TEST_SH_CUSTOM_PAC, SIFAC_TEST_COMMON_SHADER_TEX_PAC, SIFAC_TEST_STAGE_PAC_DIR and "
+                     "SIFAC_TOOLS_DIR to rebuild the st011 fixture from the original files.")
+class OriginalFiles(unittest.TestCase):
+    def test_fixture_rebuilds_from_the_original_files(self):
+        spec = importlib.util.spec_from_file_location("make_fixture", FIXTURE.with_name("make_sifac_shader_table_st011.py"))
+        make = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(make)
+        sh_custom, common_tex, stage_dir = _ORIGINALS
+        rebuilt = json.loads(json.dumps(make.build(Path(sh_custom), Path(common_tex), Path(stage_dir) / "st011.pac"),
+                                        default=lambda o: sorted(o) if isinstance(o, set) else str(o)))
+        with FIXTURE.open(encoding="utf-8") as f:
+            self.assertEqual(rebuilt, json.load(f))
+        self.assertEqual(rebuilt["table"]["inputs"]["sh_custom.pac"]["sha256"], T.SH_CUSTOM_SHA256)
+        self.assertEqual(rebuilt["table"]["inputs"]["common_shader_tex.pac"]["sha256"], T.COMMON_SHADER_TEX_SHA256)
+        programs = rebuilt["table"]["programs"]
+        inputs = sifac_shader_archive.read_program_inputs(Path(sh_custom).read_bytes(), list(programs))
+        for name, prog in programs.items():
+            with self.subTest(program=name):
+                _assert_same_program(self, prog, inputs[name])
+
+
+if __name__ == "__main__":
+    unittest.main()

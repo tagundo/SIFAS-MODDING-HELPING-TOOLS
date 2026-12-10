@@ -1,0 +1,338 @@
+{
+ "schema": "sifac-shader-coverage-map/1",
+ "about": "Converter coverage per code-derived shader feature, read (not changed) from port-pilot/PLAN.txt (written 2026-12-10 01:42Z), the R18 ledger st011/build/a10b/st011-ledger/ledger.json (sha256 d4c12b36..., the ledger R18b uses per RESULTS-R18b-compose.txt:44/148/155) and a snapshot of the R18c draft ledger st011/build/r18c/st011-ledger/ledger.json (sha256 6f686207d37353c1..., read at 2026-12-10 03:4xZ while R18c was still editing it). status: handled = realized by the converter; ledgered = not realized but recorded in PLAN or a ledger (deferred / missing / not consumed / not traced); unhandled = neither. new = true when none of PLAN.txt, the R18 ledger and the R18c draft snapshot names the feature.",
+ "features": {
+  "diffuse_texture": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "PLAN.txt B10 (stage materials and textures, G/P per stage)",
+    "ledger mad/* rows 'realized'",
+    "overlay optics/stage_shader_emission.py _REFLECTION_COLOR: stageDiffuse = texture(_MainTex, ...)"
+   ]
+  },
+  "interpolated_color": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "overlay stage_shader_emission.py: stageDiffuse *= vs_COLOR0.rgb * _TintColor.rgb",
+    "ledger gap C1 open: 'vertex colour white is claimed, not decoded for every mesh'"
+   ]
+  },
+  "vertex_color": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "ledger gap C1 (open item: vertex colour white claimed)"
+   ]
+  },
+  "modifier_color": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "st011/d1/DECISIONS.txt 1.2 (Mod = pass x node N+0x44 x MATE+0x18)",
+    "ledger gap C1"
+   ]
+  },
+  "diffuse_color_vs": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "ledger gap C1 open: 'vDiffuseColor <= 1 (setter 0x482670), white inferred from callers'"
+   ]
+  },
+  "uv_transform": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "ledger gap C19 closed (A10b, prepare_stage uv_transform=mate)",
+    "PLAN.txt B10 (A10b)"
+   ]
+  },
+  "env_cube_reflection": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "PLAN.txt B16 (A12b cube + Z fix)",
+    "ledger texture/cube/cubemap, layer/R5-cube-orientation (source lookup)",
+    "R18c draft ledger gap C23 (closed): MAD tEnvMap/gEnvironmentColor used only when the pixel program declares tEnvMap (prepare_stage env_programs); rows mad/syanderia_mt/environment and mad/stndgrass_mt/environment 'dropped'"
+   ],
+   "realizesFromMadSlot": "tEnvMap",
+   "note": "The R18 converter bound _Cube/_BlendColor from the MAD tEnvMap slot and gEnvironmentColor, not from the program (R18b verify:2 (A), syanderia_mt). The R18c draft (C23) binds them only when the program declares tEnvMap.",
+   "programGatedBy": "R18c draft C23 (prepare_stage env_programs)"
+  },
+  "env_2d_reflection": {
+   "status": "ledgered",
+   "new": false,
+   "refs": [
+    "PLAN.txt 'NOT in the base tier': texture.envNotCube (7 stages) deferred"
+   ]
+  },
+  "emission": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "R18b verify:2 check (9): _EmissiveColor = (10*vEmission + gEmission.rgb*gEmission.w)/10 from source bytes",
+    "ledger layer/R5-cube-orientation note: gProgramParam.x factor not traced"
+   ]
+  },
+  "emission_vs": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "st011/d1/DECISIONS.txt 1.2 (vsh main.EmissionColor = vEmissionColor)"
+   ]
+  },
+  "program_param": {
+   "status": "ledgered",
+   "new": false,
+   "refs": [
+    "ledger records[551] layer/R5-cube-orientation note: 'Not traced: ... gProgramParam.x/.y'"
+   ]
+  },
+  "ambient": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "PLAN.txt B13 (stage lights overlay, G)",
+    "ledger lgt/light* 'approximated'",
+    "ledger layer/R5 note: CPU packing into vAmbientColor not traced"
+   ]
+  },
+  "directional_lights": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "PLAN.txt B13",
+    "ledger lgt/light0..7 'approximated'"
+   ]
+  },
+  "point_lights": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "PLAN.txt B13",
+    "ledger lgt/light0..7 'approximated'"
+   ]
+  },
+  "specular_highlight": {
+   "status": "handled",
+   "new": true,
+   "refs": [
+    "overlay stage_shader_emission.py stage_light_source: stageSpecularLight ... pow(..., _AmbientColor.a) with vSpecularParamFs (sifac_stage_emission madSpecularByShader)"
+   ],
+   "note": "realized by the overlay code but named in neither PLAN.txt nor the ledger"
+  },
+  "specular_map": {
+   "status": "handled",
+   "new": true,
+   "refs": [
+    "overlay stage_shader_emission.py: stageSpecular *= texture(_EmissiveTex) bound to the MAD tSpecularMap (sifac_stage_emission specularMapByShader)"
+   ],
+   "note": "realized by the overlay code but named in neither PLAN.txt nor the ledger"
+  },
+  "fog": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "PLAN.txt B13",
+    "ledger lgt/fogData realized"
+   ]
+  },
+  "fog_vs": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "PLAN.txt B13 (fog through the overlay)"
+   ]
+  },
+  "alpha_test": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "st011/d1/DECISIONS.txt 1.3 (alpha test compare/ref)",
+    "ledger mad/*_mark_mt, stndgrass_mt 'clip exact'; gap C4 open item (ll3model honours the alpha test) is answered by this table"
+   ]
+  },
+  "ssao": {
+   "status": "ledgered",
+   "new": false,
+   "refs": [
+    "ledger records[551] layer/R5-cube-orientation note: 'Not traced: the SSAO multiply (tSsaoMap)'"
+   ]
+  },
+  "rim_light": {
+   "status": "ledgered",
+   "new": false,
+   "refs": [
+    "PLAN.txt B10 ledger item: 'each MAD property not consumed (gRimLight*, ...)'",
+    "R18c draft ledger gap C21 (open): rows mad/kaidan_mt/rim-light, mad/sakudark_mt/rim-light, mad/saku_A_mt/rim-light status 'missing', deferred to R19"
+   ],
+   "note": "the R18 ledger has no rim row (R18b verify:2 (B)); PLAN.txt B10 and the R18c draft gap C21 name it",
+   "gap": "C21 (R18c draft, open)"
+  },
+  "normal_map": {
+   "status": "ledgered",
+   "new": false,
+   "refs": [
+    "PLAN.txt B10: 'each MAD property not consumed (..., tNormalMap, ...)'"
+   ]
+  },
+  "light_map": {
+   "status": "ledgered",
+   "new": false,
+   "refs": [
+    "PLAN.txt B10: 'each MAD property not consumed (..., tLightMap, ...)'"
+   ]
+  },
+  "mask_map": {
+   "status": "ledgered",
+   "new": false,
+   "refs": [
+    "R18c draft ledger gap C22 (open): row mad/stndgrass_mt/tMaskMap status 'missing', deferred to R19"
+   ],
+   "note": "named in neither PLAN.txt nor the R18 ledger (R18b verify:2 (C)); only the R18c draft ledger (C22) names it",
+   "gap": "C22 (R18c draft, open)"
+  },
+  "shadow_receive": {
+   "status": "unhandled",
+   "new": true,
+   "refs": []
+  },
+  "shadow_coords": {
+   "status": "unhandled",
+   "new": true,
+   "refs": []
+  },
+  "light_prepass": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "engine light pre-pass buffers; named in no document"
+  },
+  "sss": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "cell_shading": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "time": {
+   "status": "unhandled",
+   "new": true,
+   "refs": []
+  },
+  "uv_time_scroll": {
+   "status": "unhandled",
+   "new": true,
+   "refs": []
+  },
+  "test_param": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "fur": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "morph": {
+   "status": "unhandled",
+   "new": true,
+   "refs": []
+  },
+  "texcoord1": {
+   "status": "unhandled",
+   "new": true,
+   "refs": []
+  },
+  "extra_render_targets": {
+   "status": "unhandled",
+   "new": true,
+   "refs": []
+  },
+  "skinning": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "ledger BML NODE kind 4 skinned draw (load_native skinned_draws=True)",
+    "PLAN.txt G5b: multi-influence skinning refused on st003, st014, st015, st105"
+   ]
+  },
+  "builtin_unlit": {
+   "status": "handled",
+   "new": false,
+   "refs": [
+    "st011/d1/DECISIONS.txt 1.1/1.2 (0 shader entries -> eboot builtin unlit)",
+    "R18 ledger gap C1 (closed): colour equation of the program-less cards",
+    "R18 ledger mad/shadow_mt, mad/candleflare_mt, mad/godray01_mt, mad/stendgrass_ray_mt 'realized' (programs 0)"
+   ]
+  },
+  "uv_time_scroll_fs": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "pixel-side texture scroll with vTimeCount (sea/water programs)"
+  },
+  "map_scroll": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "env_box_projection": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "anisotropic_specular": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "water_base_color": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt B10's generic rule ('each MAD property not consumed (gRimLight*, tNormalMap, tLightMap, ...)') would ledger it, but no document names it"
+  },
+  "monitor_emission_param": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "PLAN.txt defers 'EFX kind6 monitors (12 stages)'; whether those effects are the materials bound to ll3monitor is not traced, so not counted as ledgered"
+  },
+  "mesh_dir": {
+   "status": "unhandled",
+   "new": true,
+   "refs": [],
+   "note": "engine uniform gMeshDir (eboot string ref 0x2f3ee, model material loop); value source UNRESOLVED"
+  }
+ },
+ "default": {
+  "status": "unhandled",
+  "new": true,
+  "refs": []
+ },
+ "ledgers": {
+  "r18": {
+   "path": "st011/build/a10b/st011-ledger/ledger.json",
+   "sha256_16": "d4c12b36c238d0fd"
+  },
+  "r18cDraft": {
+   "path": "st011/build/r18c/st011-ledger/ledger.json",
+   "sha256_16": "6f686207d37353c1",
+   "note": "being edited by R18c; re-check before relying"
+  }
+ }
+}
