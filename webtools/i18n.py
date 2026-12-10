@@ -3911,9 +3911,10 @@ _MV_REGISTER_TRANSLATIONS = {
     "A deck for another song uses this song's costume. Change that costume in the game, then try again.": (
         "다른 곡의 덱이 이 곡의 의상을 쓰고 있습니다. 게임에서 그 의상을 바꾼 뒤 다시 시도하세요.",
         "ほかの曲のデッキがこの曲の衣装を使っています。ゲームでその衣装を変えてから、もう一度お試しください。"),
-    "This MV was installed from an MV file. Remove it with Remove MV in the Server content tab.": (
-        "MV 파일로 설치한 MV입니다. ‘서버 콘텐츠’ 탭의 ‘MV 삭제’에서 삭제하세요.",
-        "MVファイルでインストールしたMVです。「サーバーコンテンツ」タブの「MVを削除」で削除してください。"),
+    ("This MV was installed from an MV file. Remove it with Remove MV in Elichika (the Server content tab in the "
+     "app, or the Database Admin page)."): (
+        "MV 파일로 설치한 MV입니다. Elichika의 ‘MV 삭제’에서 삭제하세요(앱에서는 ‘서버 콘텐츠’ 탭, 그 밖에는 ‘데이터베이스 관리’ 페이지).",
+        "MVファイルでインストールしたMVです。Elichikaの「MVを削除」で削除してください（アプリでは「サーバーコンテンツ」タブ、それ以外では「データベース管理」ページ）。"),
     ("The song was removed, but players' records for it could not be cleaned. The game ignores records of songs it no "
      "longer has."): (
         "곡은 지웠지만 플레이어 기록을 정리하지 못했습니다. 게임은 없는 곡의 기록을 무시합니다.",
