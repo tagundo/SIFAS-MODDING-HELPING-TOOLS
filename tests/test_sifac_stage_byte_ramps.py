@@ -9,7 +9,8 @@ import unittest
 
 from webtools.core import sifac_stage_source as source
 from webtools.core.sifac_stage_emission import compile_program
-from webtools.core.sifac_stage_material_motion import byte_ramp_channels, compile_native_material_curves
+from webtools.core.sifac_stage_material_motion import (byte_ramp_channels, compile_native_material_curves,
+                                                       source_lane_fades)
 
 
 _MATERIALS = {"ray": {"vEmissionRgba": [0., 0., 0., 1.], "vModifierRgba": [1., 1., 1., 1.],
@@ -191,6 +192,118 @@ class ByteRampTests(unittest.TestCase):
         self.assertEqual(byte_ramp_channels(program), [
             {"take": "ray", "material": "ray", "code": 6, "property": "_TintColor.a", "sourceKeys": 6,
              "rampSegments": 4, "events": ["ray:0"]}])
+
+
+def _clip_end(event, window_ms):
+    """A compile_cues(loop0="clip_end") event: ``duration`` is the lane end, ``window_ms`` the uncut window."""
+    return {**event, "values": {**event["values"], "laneEnd": "clip_end", "windowMilliseconds": window_ms,
+                                "windowStop": event["start"] + window_ms / 1000, "fadeOutFrames": 8}}
+
+
+def _fade(byte, step, count=8):
+    """Independent float32 evaluation of the eboot cue fade multiply (0x22dd5a..0x22dd78)."""
+    import numpy as np
+
+    weight = np.float32(1) - np.float32(step) / np.float32(count)
+    return math.trunc(float(np.float32(np.float32(np.float32(byte) / np.float32(255.)) * weight) * np.float32(255.)))
+
+
+_LONG_RAMP = {"code": 6, "frames": [0., 30., 90., 120.], "values": [[255.], [100.3], [240.9], [17.]]}
+_UV = {"code": 4, "frames": [0., 120.], "values": [[0.], [-1.]]}
+_ONE_KEY = {"code": 6, "frames": [0.], "values": [[255.]]}
+
+
+class SourceLaneEndTests(unittest.TestCase):
+    """A3-lanes: material channels follow the DECISIONS 2.3 lane ends and the B1 cue fade (60 Hz frames)."""
+
+    def lane_bytes(self, keys, start, frames):
+        return [round(_unity(keys, f32(start + frame / 60)) * 255) for frame in range(frames)]
+
+    def test_the_eboot_fade_bytes(self):
+        self.assertEqual([_fade(255, step) for step in range(9)], [255, 223, 191, 159, 127, 95, 63, 31, 0])
+        current, compounded = 255, []
+        for step in range(9):
+            current = _fade(current, step)
+            compounded.append(current)
+        self.assertEqual(compounded, [255, 223, 167, 104, 52, 19, 4, 0, 0])
+
+    def test_clip_end_plays_to_the_take_end_and_holds_the_last_frame(self):
+        # 2 s take, lane 1.0 -> 4.0 s (window 3.5 s: no fade inside the lane).
+        event = _clip_end(_event("ray", 1., 3., 0), 3534)
+        curves = _curves([_take("ray", [_LONG_RAMP, _UV], end_frame=120.)], [event], 6., byte_quantized_ramps=True,
+                         source_lane_ends=True)
+        alpha = self.lane_bytes(curves["_TintColor.a"], 1., 180)
+        self.assertEqual(alpha[:120], [_reference_byte(_LONG_RAMP, 0, 60., Fraction(frame, 60)) for frame in range(120)])
+        self.assertEqual(set(alpha[120:]), {17})  # the take-end byte, held to the lane end
+        self.assertEqual(_unity(curves["_TintColor.a"], f32(4.)), 1.)  # then the material rests
+        uv = curves["_MainTex.offset.x"]
+        self.assertEqual([round(key[0], 9) for key in uv], [0., 1., 3., 4., 6.])
+        self.assertEqual([key[1] for key in uv], [0., 0., -1., 0., 0.])  # play to -1.0, hold to 4.0, rest
+        self.assertEqual(uv[2][3], 0.)
+        default = _curves([_take("ray", [_LONG_RAMP, _UV], end_frame=120.)], [_event("ray", 1., 3., 0)], 6.,
+                          byte_quantized_ramps=True)
+        self.assertEqual(self.lane_bytes(default["_TintColor.a"], 1., 180)[120:], [255] * 60)  # before: rest
+
+    def test_a_keyed_mod_alpha_is_multiplied_then_returns_to_the_clip(self):
+        # Window 1034 ms: k_exp = ceil(62.04) = 63; j = 0..8 at lane frames 63..71, the clip byte from frame 72.
+        event = _clip_end(_event("ray", 1., 2., 0), 1034)
+        keys = _curves([_take("ray", [_LONG_RAMP], end_frame=120.)], [event], 4., byte_quantized_ramps=True,
+                       source_lane_ends=True)["_TintColor.a"]
+        clip = [_reference_byte(_LONG_RAMP, 0, 60., Fraction(frame, 60)) for frame in range(120)]
+        expected = [_fade(byte, frame - 63) if 63 <= frame <= 71 else byte for frame, byte in enumerate(clip)]
+        self.assertEqual(self.lane_bytes(keys, 1., 120), expected)
+        self.assertEqual(expected[71], 0)
+        self.assertNotEqual(expected[63:72], clip[63:72])
+        self.assertEqual(expected[72:], clip[72:])
+
+    def test_a_one_key_mod_alpha_compounds_to_zero_and_holds(self):
+        uv = {"code": 4, "frames": [0., 120.], "values": [[0.], [-1.]]}
+        event = _clip_end(_event("ray", 1., 2., 0), 1034)
+        curves = _curves([_take("ray", [_ONE_KEY, uv], end_frame=120.)], [event], 4., byte_quantized_ramps=True,
+                         source_lane_ends=True)
+        alpha = self.lane_bytes(curves["_TintColor.a"], 1., 120)
+        self.assertEqual(alpha, [255] * 63 + [255, 223, 167, 104, 52, 19, 4, 0, 0] + [0] * 48)
+        self.assertEqual(_unity(curves["_TintColor.a"], f32(3.)), 1.)  # stop(1) restores the material
+        self.assertEqual(_unity(curves["_TintColor.a"], f32(.5)), 1.)
+        without = _curves([_take("ray", [_ONE_KEY, uv], end_frame=120.)], [_event("ray", 1., 2., 0)], 4.,
+                          byte_quantized_ramps=True)
+        self.assertNotIn("_TintColor.a", without)  # a rest-valued constant: no curve before
+        cut = _clip_end(_event("ray", 1., 1., 0), 1034)  # lane cut (re-trigger) before expiry: no fade
+        self.assertNotIn("_TintColor.a", _curves([_take("ray", [_ONE_KEY], end_frame=120.)], [cut], 4.,
+                                                 byte_quantized_ramps=True, source_lane_ends=True))
+
+    def test_lists_the_fades(self):
+        program = _program([_take("ray", [_ONE_KEY], end_frame=120.)], [_clip_end(_event("ray", 1., 2., 0), 1034)])
+        row, = source_lane_fades(program, duration=4.)
+        self.assertEqual({key: row[key] for key in ("event", "material", "fadeOutFrames", "sourceKeys", "form")},
+                         {"event": "ray:0", "material": "ray", "fadeOutFrames": 8, "sourceKeys": 1,
+                          "form": "compounding, then held"})
+        self.assertEqual((row["fadeStart"], row["laneStop"]), (1. + 63 / 60, 3.))
+
+    def test_refusals_and_the_unchanged_default(self):
+        takes = [_take("ray", [_LONG_RAMP], end_frame=120.)]
+        lanes = [_clip_end(_event("ray", 1., 2., 0), 1034)]
+        with self.assertRaisesRegex(ValueError, "need byte-quantized ramps"):
+            _curves(takes, lanes, 4., source_lane_ends=True)
+        with self.assertRaisesRegex(ValueError, "compile its material curves with source_lane_ends"):
+            _curves(takes, lanes, 4., byte_quantized_ramps=True)
+        looped = [{**_event("ray", 1., 2., 0, repeat=True), "values": {
+            **_event("ray", 1., 2., 0, repeat=True)["values"], "loop2": "finish_cycle_hold", "windowStop": 2.,
+            "windowMilliseconds": 1000, "cycleFinish": 3., "fadeOutFrames": 8}}]
+        with self.assertRaisesRegex(ValueError, "only loop-mode 0"):
+            _curves(takes, looped, 4., byte_quantized_ramps=True, source_lane_ends=True)
+        dim = {"code": 6, "frames": [0.], "values": [[128.]]}
+        with self.assertRaisesRegex(ValueError, "fade start is ambiguous"):
+            _curves([_take("ray", [dim], end_frame=120.)], lanes, 4., byte_quantized_ramps=True, source_lane_ends=True)
+        replaced = {**lanes[0], "stageSourceCue": {**lanes[0]["stageSourceCue"],
+                                                   "materialPalette": {"selectorMode": 1, "applyMode": 1}}}
+        with self.assertRaisesRegex(ValueError, "palette-replaced modifier"):
+            _curves(takes, [replaced], 4., byte_quantized_ramps=True, source_lane_ends=True)
+        plain = [_event("ray", 1., 2., 0), _event("ray", 3., .5, 1, clip_in=.2, repeat=True)]
+        self.assertEqual(_curves(takes, plain, 4., byte_quantized_ramps=True),
+                         _curves(takes, plain, 4., byte_quantized_ramps=True, source_lane_ends=True))
+        self.assertEqual(_program(takes, plain), _program(takes, plain))
+        self.assertFalse(any("laneEnd" in event for event in _program(takes, plain)["events"]))
 
 
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")

@@ -319,6 +319,10 @@ def _emission_takes(materials, takes):
     return result
 
 
+# compile_cues source lane rule values (loop0="clip_end" / loop2="finish_cycle_hold"), passed through unchanged.
+_SOURCE_LANE_VALUES = ("laneEnd", "loop2", "windowStop", "windowMilliseconds", "fadeOutFrames", "cycleFinish")
+
+
 def compile_program(materials, material_takes, cue_tracks, *, palette=(), controller_palette=None, scene_mode=None):
     """Attach authored color curves and exact per-material GMK operations to score events.
 
@@ -361,7 +365,8 @@ def compile_program(materials, material_takes, cue_tracks, *, palette=(), contro
                            "paletteSelectorMode": selector, "paletteApplyMode": mode,
                            "paletteControllerSlot": controller_slot, "paletteIndex": index, "paletteRgba": rgba,
                            "multiplyEmission": animated if mode in (0, 2) else [],
-                           "replaceModifier": replace, "paletteModifierRgba8": packed})
+                           "replaceModifier": replace, "paletteModifierRgba8": packed,
+                           **{key: values[key] for key in _SOURCE_LANE_VALUES if key in values}})
     active = {event["take"] for event in events}
     return {"materials": materials, "takes": {name: take for name, take in takes.items() if name in active},
             "events": sorted(events, key=lambda event: (event["start"], event["sourceOrder"]))}

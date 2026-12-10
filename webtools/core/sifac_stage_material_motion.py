@@ -14,6 +14,14 @@ _SEGMENT_LIMIT = 100_000
 _LANE_FRAME_RATE = 60  # A byte ramp is evaluated once per 60 fps lane frame.
 BYTE_RAMP_RULE = ("per 60 fps lane frame k: (trunc(lerp(source keys at clipIn + k/60 s)) & 255) / 255, "
                    "held (step) until frame k + 1; a frame repeating the previous value adds no key")
+SOURCE_LANE_RULE = (
+    "source_lane_ends (DECISIONS 2.3, B1: 60 Hz frames): a compile_cues(loop0='clip_end') loop-mode 0 event plays "
+    "every channel to the take end and holds its last frame to the lane end, after which the material rests "
+    "(stop(1)); if the window expires inside the lane, Mod.a (code 6) at lane frame k_exp + j (k_exp = the first "
+    "lane frame at or after expiry, j = 0..F, F = fadeOutFrames) becomes trunc(f32(f32(f32(b)/255)*w)*255) with "
+    "w = f32(1 - f32(j/F)) (eboot 0x22d2fa..0x22d45b, 0x22dd5a..0x22dd78): b is the clip byte of that frame for a "
+    "track with >= 2 keys (which returns to the clip byte from j = F + 1), and the previous result for a track with "
+    "fewer keys (compounding from the material byte, then held to the lane end)")
 _PROPERTIES = {
     4: ("_MainTex.offset.x",),
     5: ("_MainTex.offset.y",),
@@ -128,8 +136,9 @@ def _packed_byte(frames, values, modes, position):
     return trunc(value) & 255
 
 
-def _byte_ramp_pieces(channel, axis, event, take, duration):
-    """Hold the byte of every 60 fps lane frame of one cue (see ``BYTE_RAMP_RULE``)."""
+def _byte_ramp_pieces(channel, axis, event, take, duration, *, hold_end=False):
+    """Hold the byte of every 60 fps lane frame of one cue (see ``BYTE_RAMP_RULE``); ``hold_end`` keeps the take-end
+    byte of a one-shot event to its lane end instead of ending with the take."""
     start, phase = event["start"], event["clipIn"]
     stop = min(duration, start + event["duration"])
     take_duration = take["endFrame"] / take["fps"]
@@ -150,7 +159,9 @@ def _byte_ramp_pieces(channel, axis, event, take, duration):
         if event["repeat"]:
             local %= period
         elif local >= period:
-            break
+            if not hold_end:
+                break
+            local = period
         value = _packed_byte(frames, values, modes, local * rate) / 255
         end = min(stop, start + (frame + 1) / _LANE_FRAME_RATE)
         if pieces and pieces[-1][2] == value:
@@ -158,6 +169,87 @@ def _byte_ramp_pieces(channel, axis, event, take, duration):
         else:
             pieces.append((begin, end, value, 0.))
     return pieces
+
+
+def _fade_byte(byte, step, count):
+    """The eboot cue fade of one Mod.a byte (0x22dd5a..0x22dd78) at fade frame ``step`` of ``count``."""
+    weight = _float32(1. - _float32(_float32(step) / _float32(count)))
+    return trunc(_float32(_float32(_float32(byte / 255.) * weight) * 255.))
+
+
+def _end_hold(channel, values, fps, event, take_duration, duration):
+    """The last-frame hold of a one-shot clip_end event from its take end to its lane end."""
+    stop = min(duration, event["start"] + event["duration"])
+    begin = event["start"] + take_duration
+    if channel["frames"][-1] / fps > take_duration:
+        raise ValueError("SIFAC stage material keys run past the take end.")
+    return [(begin, stop, values[-1], 0.)] if stop > begin else []
+
+
+def _faded_alpha_pieces(channel, event, take, duration, rest):
+    """Mod.a (code 6) of one clip_end event whose window expires inside its lane (see ``SOURCE_LANE_RULE``)."""
+    start = event["start"]
+    stop = min(duration, start + event["duration"])
+    count = event["fadeOutFrames"]
+    if type(count) is not int or not 0 < count <= 255:
+        raise ValueError("Invalid SIFAC cue fade length.")
+    first_fade = ceil(Fraction(event["windowMilliseconds"] * _LANE_FRAME_RATE, 1000))
+    frames = [Fraction(frame) for frame in channel["frames"]]
+    values = [Fraction(row[0]) for row in channel["values"]]
+    extras = channel.get("frameExtras")
+    modes = [word & 255 for _, word in extras] if extras else [0] * len(frames)
+    rate = Fraction(take["fps"])
+    period = Fraction(take["endFrame"]) / rate
+    keyed = len(frames) >= 2
+    if not keyed and abs(_packed_byte(frames, values, modes, 0) / 255 - rest) > 1e-7:
+        raise ValueError("A one-key SIFAC Mod.a track differs from its material byte, so the cue fade start is "
+                         "ambiguous.")
+    pieces, current = [], None
+    for frame in range(ceil(max(0., stop - start) * _LANE_FRAME_RATE) + 1):
+        begin = start + frame / _LANE_FRAME_RATE
+        if begin >= stop:
+            break
+        byte = _packed_byte(frames, values, modes, min(Fraction(frame, _LANE_FRAME_RATE), period) * rate)
+        step = frame - first_fade
+        if keyed and 0 <= step <= count:
+            byte = _fade_byte(byte, step, count)
+        elif not keyed and step >= 0:
+            if step <= count:
+                current = _fade_byte(byte if current is None else current, step, count)
+            byte = current
+        value = byte / 255
+        end = min(stop, start + (frame + 1) / _LANE_FRAME_RATE)
+        if pieces and pieces[-1][2] == value:
+            pieces[-1] = (pieces[-1][0], end, value, 0.)
+        else:
+            pieces.append((begin, end, value, 0.))
+    return pieces
+
+
+def _fades(event, duration):
+    """True when a clip_end event's window expires inside its lane (the cue fade runs)."""
+    return (event.get("laneEnd") == "clip_end"
+            and event["windowStop"] < min(duration, event["start"] + event["duration"]))
+
+
+def source_lane_fades(program, *, duration):
+    """List the cue fades of Mod.a (code 6) that ``source_lane_ends`` applies (receipt and ledger)."""
+    rows = []
+    for event in program["events"]:
+        if not _fades(event, duration):
+            continue
+        first_fade = ceil(Fraction(event["windowMilliseconds"] * _LANE_FRAME_RATE, 1000))
+        for material, binding in sorted(program["takes"][event["take"]]["bindings"].items()):
+            for channel in binding["curves"]:
+                if channel["code"] == 6:
+                    rows.append({"event": event["id"], "take": event["take"], "material": material,
+                                 "windowStop": event["windowStop"],
+                                 "fadeStart": event["start"] + first_fade / _LANE_FRAME_RATE,
+                                 "laneStop": min(duration, event["start"] + event["duration"]),
+                                 "fadeOutFrames": event["fadeOutFrames"],
+                                 "sourceKeys": len(channel["frames"]),
+                                 "form": "clip byte x w" if len(channel["frames"]) >= 2 else "compounding, then held"})
+    return rows
 
 
 def byte_ramp_channels(program):
@@ -253,16 +345,23 @@ def _native_keys(intervals):
     return keys
 
 
-def compile_native_material_curves(program, *, duration, byte_quantized_ramps=False):
+def compile_native_material_curves(program, *, duration, byte_quantized_ramps=False, source_lane_ends=False):
     """Return score-clock keys for the verified Unity stage material adapter.
 
     ``byte_quantized_ramps`` (default off = the previous behaviour, which rejects such a ramp): a packed colour
     channel (code 6/9) that interpolates between two distinct stored bytes is evaluated at every 60 fps lane
     frame as ``(trunc(lerp(source)) & 255) / 255`` and held (step) until the next frame. Every other channel,
     and every channel without such a ramp, compiles exactly as before.
+
+    ``source_lane_ends`` (default off = the previous behaviour, which refuses events of the source lane rules;
+    only with ``byte_quantized_ramps``): ``SOURCE_LANE_RULE`` for the loop-mode 0 events of
+    ``compile_cues(loop0="clip_end")`` lanes. Other events compile exactly as before; loop-mode 2 material takes
+    are refused.
     """
     if not 0 < duration <= 3600:
         raise ValueError("Invalid SIFAC native material program duration.")
+    if source_lane_ends and not byte_quantized_ramps:
+        raise ValueError("The SIFAC source lane ends need byte-quantized ramps.")
     materials = program["materials"]
     curves = defaultdict(list)
     segment_count = 0
@@ -274,9 +373,21 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
         if not 0 < fps <= 1000:
             raise ValueError("Invalid SIFAC material take frame rate.")
         take_duration = take["endFrame"] / fps
+        clip_end = event.get("laneEnd") == "clip_end"
+        if "laneEnd" in event or "loop2" in event:
+            if not source_lane_ends:
+                raise ValueError("The SIFAC stage program uses source lane rules; compile its material curves with "
+                                 "source_lane_ends.")
+            if not clip_end or "loop2" in event or event["repeat"] or event["clipIn"]:
+                raise ValueError("The source lane rules support only loop-mode 0 SIFAC material takes.")
+        fading = _fades(event, duration)
+        if fading and event["replaceModifier"]:
+            raise ValueError("A SIFAC cue fade over a palette-replaced modifier is not supported.")
         for name, prop, channel, constant in _event_properties(event, take):
             if channel is None:
                 pieces = [(event["start"], min(duration, event["start"] + event["duration"]), constant, 0.)]
+            elif fading and channel["code"] == 6:
+                pieces = _faded_alpha_pieces(channel, event, take, duration, _rest_value(materials[name], prop))
             else:
                 values = _channel_values(materials[name], prop, channel, event)
                 if byte_quantized_ramps:
@@ -285,9 +396,11 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
                     local = _local_segments(channel, values, fps, take_duration)
                 if local is None:
                     pieces = _byte_ramp_pieces(channel, _PROPERTIES[channel["code"]].index(prop), event, take,
-                                               duration)
+                                               duration, **({"hold_end": True} if clip_end else {}))
                 else:
                     pieces = _placed_segments(local, event, take_duration, duration)
+                    if clip_end:
+                        pieces = [*pieces, *_end_hold(channel, values, fps, event, take_duration, duration)]
             target = curves[name, prop]
             for piece in pieces:
                 segment_count += 1
