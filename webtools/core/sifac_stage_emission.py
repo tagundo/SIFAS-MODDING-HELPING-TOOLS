@@ -137,6 +137,39 @@ def _read_mad_materials(data):
     return materials
 
 
+def read_mad_render_states(data: bytes) -> dict:
+    """Return each MAD material row's stored render words and its shader program count.
+
+    Rows are 0x60 bytes. +0x08 holds the flag word (w2) and +0x0c the render bits (w3). +0x1c (w7) is
+    the draw descriptor; its byte 0 is reported as ``priority`` and byte 1 as ``blendPreset``, the
+    row index of the renderer's blend table. +0x24/+0x26 is the shader program range; a material
+    whose range is empty binds no program. The words are reported exactly as stored: the flag and
+    render bits are not interpreted here.
+    """
+    if not 60 <= len(data) <= _MAX_MAD_BYTES or data[:8] != b"mad\x00200\0":
+        raise ValueError("Invalid SIFAC stage MAD material source.")
+    material_count, = unpack_from("<H", data, 10)
+    material_offset, = unpack_from("<I", data, 24)
+    shader_count, = unpack_from("<H", data, 42)
+    if material_count > _MAX_MATERIALS:
+        raise ValueError("Too many SIFAC stage MAD materials.")
+    if material_count and (material_offset < 60 or material_offset + material_count * 0x60 > len(data)):
+        raise ValueError("Invalid SIFAC stage MAD table bounds.")
+    states = {}
+    for index in range(material_count):
+        row = material_offset + index * 0x60
+        name = _name(data, unpack_from("<I", data, row + 4)[0])
+        flags, render_bits, _, _, _, descriptor = unpack_from("<6I", data, row + 8)
+        first, count = unpack_from("<HB", data, row + 0x24)
+        if (count and first + count > shader_count) or name in states:
+            raise ValueError("Invalid SIFAC stage MAD material shader range.")
+        descriptor_bytes = list(descriptor.to_bytes(4, "little"))
+        states[name] = {"index": index, "programs": count, "flags": flags, "renderBits": render_bits,
+                        "descriptor": descriptor_bytes, "priority": descriptor_bytes[0],
+                        "blendPreset": descriptor_bytes[1]}
+    return states
+
+
 def read_model_materials(bml_bytes: bytes, mad_bytes: bytes | None = None) -> dict:
     """Map exact BML material names to authored material inputs and shader slots."""
     materials = _read_bml_materials(bml_bytes)
