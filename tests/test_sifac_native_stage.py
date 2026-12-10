@@ -1,13 +1,16 @@
 """Native stage adapter regression tests using authored geometry only."""
 
 from io import BytesIO
+import os
+from pathlib import Path
+import struct
 from types import SimpleNamespace as NS
 import unittest
 
 import numpy as np
 from PIL import Image
 
-from webtools.core import model_edits, sifac_native_stage
+from webtools.core import model_edits, sifac_native_stage, sifac_stage_source
 
 
 def _transform(translation, rotation, scale=(1, 1, 1)):
@@ -117,3 +120,193 @@ class NativeSifacStageTests(unittest.TestCase):
         self.assertEqual(motions, [{"path": "Root/MovingPanel", "property": "localPosition.z",
                                     "keys": [[0., -3., 0., 0., True], [1., -5., 0., 0., True],
                                              [2., -4., 0., 0., True], [2.034, -3., 0., 0., True]]}])
+
+
+_AXIS = np.diag([1., 1., -1., 1.])
+
+
+def _affine(seed):
+    """A non-orthogonal affine source MTXP matrix (column convention)."""
+    rng = np.random.default_rng(seed)
+    matrix = np.eye(4)
+    matrix[:3, :3] = _transform((0, 0, 0), _unit(rng.normal(size=4)))[:3, :3] * [1.3, .8, 1.1]
+    matrix[:3, 3] = rng.normal(size=3)
+    return matrix
+
+
+def _unit(values):
+    return values / np.linalg.norm(values)
+
+
+def _skinned_fixture():
+    """Root -> A -> B and a flag-like draw: two vertices on A, two on B, one-hot weights in any lane.
+
+    Like the BML MTXP, each joint k stores F_k with world_k(t) = W_k(t) F_k v_raw; Noesis bakes the vertices
+    with P = W_k0 F_k0 of vertex 0's joint. The F_k here are arbitrary affine matrices, so the test checks
+    the formula rather than the st011 identity F_k W_k = A.
+    """
+    root = _transform((2, 3, -4), (0, .7071067811865476, 0, .7071067811865476), (2, .8, 1))
+    a = _transform((1, 2, 3), (0, 0, .7071067811865476, .7071067811865476), (.7, 1.2, 2))
+    b = _transform((0, 1.5, 0), _unit(np.asarray((.2, .1, 0, 1.))))
+    bones = [NS(index=2, parent_index=-1, name="Root", local_matrix=NS(m=root.T)),
+             NS(index=8, parent_index=2, name="A", local_matrix=NS(m=a.T)),
+             NS(index=9, parent_index=8, name="B", local_matrix=NS(m=b.T))]
+    worlds = {2: root, 8: root @ a, 9: root @ a @ b}
+    files = {8: _affine(1), 9: _affine(2)}
+    raw = np.asarray([[.1, .2, .3], [1., .2, -.4], [.3, 1.1, .2], [-.5, .4, .9]])
+    pre = worlds[8] @ files[8]
+    baked = raw @ pre[:3, :3].T + pre[:3, 3]
+    draw = NS(positions=baked, triangles=[(0, 1, 2), (1, 3, 2)],
+              skin=[[(8, 1.)], [(9, 0.), (8, 1.)], [(9, 1.)], [(8, 0.), (9, 1.)]], material_name="Flag",
+              normals=[(0., 1., 0.)] * 4, tangents=[], binormals=[], colors=[(255, 255, 255, 255)] * 4,
+              uvs=[(0, 0), (1, 0), (0, 1), (1, 1)], uvs2=[], bind_transform=NS(m=pre.T))
+    source = NS(name="Flag", diffuse_tex="", ambient=(1., 1., 1., 1.))
+    model = NS(bones=bones, materials=[source], submeshes=[draw])
+    palettes = {id(draw): (draw, {joint: NS(m=matrix.T) for joint, matrix in files.items()})}
+    return model, palettes, raw, worlds, files
+
+
+class NativeSifacStageSkinnedDrawTests(unittest.TestCase):
+    """A1: a multi-joint draw with one full-weight joint per vertex, behind ``skinned_draws`` (default off)."""
+
+    def test_default_still_rejects_the_multi_joint_draw(self):
+        model, palettes, *_ = _skinned_fixture()
+        with self.assertRaisesRegex(ValueError, "rigidly bound"):
+            sifac_native_stage.build_hierarchy(model, {})
+        with self.assertRaisesRegex(ValueError, "rigidly bound"):
+            sifac_native_stage.build_hierarchy(model, {}, bind_palettes=palettes)
+
+    def test_rigid_and_static_draws_are_unchanged_with_the_option(self):
+        model, png, *_ = _fixture()
+        original = model.submeshes[0]
+        model.submeshes.append(NS(**{**vars(original), "skin": []}))
+        default = sifac_native_stage.build_hierarchy(model, {"Paint": png})
+        skinned = sifac_native_stage.build_hierarchy(model, {"Paint": png}, skinned_draws=True)
+        self.assertEqual(skinned["hierarchy"], default["hierarchy"])
+        self.assertEqual(skinned["skinnedDraws"], [])
+        self.assertEqual(skinned["coverage"], {**default["coverage"], "skinnedDraws": 0})
+        self.assertNotIn("skinnedDraws", default)
+        model.submeshes[0].skin[1] = [(8, .5), (2, .5)]  # blended, still one draw: the rigid check is unchanged
+        with self.assertRaisesRegex(ValueError, "one full-weight joint per vertex"):
+            sifac_native_stage.build_hierarchy(model, {"Paint": png}, skinned_draws=True)
+
+    def test_skinned_row_reproduces_the_engine_skin_at_rest_and_in_motion(self):
+        model, palettes, raw, worlds, files = _skinned_fixture()
+        result = sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
+        nodes = result["hierarchy"]["nodes"]
+        self.assertEqual([(node["name"], node["parent"]) for node in nodes],
+                         [("Root", None), ("A", 0), ("B", 1), ("StageSkin0", None)])
+        self.assertNotIn("submeshes", nodes[3])
+        self.assertEqual((nodes[3]["translation"], nodes[3]["rotation"], nodes[3]["scale"]),
+                         ([0., 0., 0.], [0., 0., 0., 1.], [1., 1., 1.]))
+        row, = result["skinnedDraws"]
+        self.assertEqual(set(row), {"node", "submesh", "bones", "bindPoses", "joints", "weights"})
+        self.assertEqual((row["node"], row["bones"], row["submesh"]["material"]), (3, [1, 2], 0))
+        self.assertEqual(row["joints"], [[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]])
+        self.assertEqual(row["weights"], [[1., 0., 0., 0.]] * 4)
+        self.assertEqual(row["submesh"]["triangles"], [[0, 2, 1], [1, 2, 3]])
+        self.assertEqual(result["coverage"]["skinnedDraws"], 1)
+        unity = [_transform(node["translation"], node["rotation"], node["scale"]) for node in nodes]
+        np.testing.assert_allclose(unity[0] @ unity[1] @ unity[2], _AXIS @ worlds[9] @ _AXIS, atol=1e-12)
+        binds = [np.asarray([[bind[f"e{r}{c}"] for c in range(4)] for r in range(4)]) for bind in row["bindPoses"]]
+        positions = np.column_stack((row["submesh"]["positions"], np.ones(4)))
+        joints = [8, 8, 9, 9]
+        for moved in (False, True):
+            pose = dict(worlds)
+            if moved:
+                bend = _transform((.1, -.2, .3), _unit(np.asarray((.3, -.2, .1, 1.))), (1., 1.1, .9))
+                pose[8] = worlds[8] @ bend
+                pose[9] = pose[8] @ np.linalg.inv(worlds[8]) @ worlds[9] @ bend
+            for vertex, joint in enumerate(joints):
+                skinned = (_AXIS @ pose[joint] @ _AXIS) @ binds[[8, 9].index(joint)] @ positions[vertex]
+                engine = pose[joint] @ files[joint] @ np.append(raw[vertex], 1.)
+                np.testing.assert_allclose(skinned, _AXIS @ engine, atol=1e-12)
+
+    def test_skinned_draws_need_one_full_weight_joint_and_an_authored_palette(self):
+        model, palettes, *_ = _skinned_fixture()
+        draw = model.submeshes[0]
+        with self.assertRaisesRegex(ValueError, "unambiguous authored MTXP palette"):
+            sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True)
+        with self.assertRaisesRegex(ValueError, "unambiguous authored MTXP palette"):
+            sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True,
+                                               bind_palettes={id(draw): (draw, None)})
+        with self.assertRaisesRegex(ValueError, "missing a weighted joint"):
+            sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes={
+                id(draw): (draw, {8: palettes[id(draw)][1][8]})})
+        for influences in ([(8, .5), (9, .5)], [(9, .5)], [], [(8, 1.), (8, 1.)]):
+            draw.skin[1] = influences
+            with self.assertRaisesRegex(ValueError, "one full-weight joint per vertex"):
+                sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
+        draw.skin[1] = [(8, float("nan"))]  # invalid weights keep the rigid path's own error
+        with self.assertRaisesRegex(ValueError, "invalid joint weights"):
+            sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
+
+
+class _Arc:
+    def __init__(self, name, result):
+        self.name, self.result, self.has_model, self.animations = name, result, True, []
+
+    def read(self, reader):
+        self.bone_maps = [[8, 9], [8, 8], [5]]
+        self.mtx_palettes = [["m8", "m9"], ["m8", "m8"], []]
+        self.drawn = [self._build_submesh(NS(buff_flag=1, bone_map_idx=index), 0, 0) for index in range(4)]
+        self.drawn.append(self._build_submesh(NS(buff_flag=0, bone_map_idx=0), 0, 0))
+
+    def _build_submesh(self, mesh, node_index, material_index):
+        return NS(slot=mesh.bone_map_idx)
+
+    def build_model(self):
+        return NS(submeshes=self.drawn)
+
+
+class SourceBindPaletteTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.bmarc = NS(_Arc=_Arc, ParsedArchive=lambda name: NS(name=name), BinaryReader=bytes,
+                        is_bmarc=lambda data: data.startswith(b"BMAR104\0"),
+                        parse_bmarc=lambda data, name: self.calls.append(name) or NS(model="plain"))
+        self.data = b"BMAR104\0ARC\0" + bytes(4) + struct.pack("<I", 0) + bytes(36)
+
+    def test_default_parse_is_unchanged_and_the_option_keeps_each_skinned_palette(self):
+        self.assertEqual(sifac_stage_source._parse_bmarc(self.data, "m.bmarc", self.bmarc).model, "plain")
+        self.assertEqual(self.calls, ["m.bmarc"])
+        palettes = {}
+        result = sifac_stage_source._parse_bmarc(self.data, "m.bmarc", self.bmarc, bind_palettes=palettes)
+        self.assertEqual(self.calls, ["m.bmarc"])
+        draws = result.model.submeshes
+        self.assertEqual(set(palettes), {id(draw) for draw in draws[:4]})
+        self.assertEqual([palettes[id(draw)] for draw in draws[:4]],
+                         [(draws[0], {8: "m8", 9: "m9"}), (draws[1], None), (draws[2], None), (draws[3], None)])
+
+
+_PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+
+
+@unittest.skipUnless(_PACS, "Set SIFAC_TEST_STAGE_PAC_DIR (and SIFAC_TOOLS_DIR) to the original stage PAC folder.")
+class SourceSkinnedFlagTests(unittest.TestCase):
+    """st011 BML ``flag``: 350 vertices, 448 triangles, 9 weighted joints, one influence per vertex."""
+
+    def test_st011_flag_is_one_skinned_draw_with_its_authored_binds(self):
+        with self.assertRaisesRegex(ValueError, "rigidly bound"):
+            sifac_stage_source.load_native(Path(_PACS) / "st011.pac")
+        stage = sifac_stage_source.load_native(Path(_PACS) / "st011.pac", skinned_draws=True)
+        nodes = stage["hierarchy"]["nodes"]
+        row, = stage["skinnedDraws"]
+        self.assertEqual((nodes[row["node"]]["name"], row["node"], len(nodes)), ("StageSkin0", 82, 83))
+        material = stage["hierarchy"]["materials"][row["submesh"]["material"]]["name"]
+        self.assertEqual((material, len(row["submesh"]["positions"]), len(row["submesh"]["triangles"])),
+                         ("flag_mt", 350, 448))
+        self.assertEqual([nodes[bone]["name"] for bone in row["bones"]],
+                         ["Bone001", "Bone006", "Bone008", "Bone002", "Bone009", "Bone003", "Bone010", "Bone004",
+                          "Bone011"])
+        self.assertEqual(np.bincount(np.asarray(row["joints"])[:, 0]).tolist(), [5, 310, 5, 5, 5, 5, 5, 5, 5])
+        self.assertEqual(stage["coverage"]["skinnedDraws"], 1)
+        # The authored MTXP binds equal the inverse rest worlds of the joints (F_k W_k = the BML axis node A)
+        # to the source's own float precision; they are used as authored, never replaced.
+        worlds = []
+        for node in nodes:
+            local = _transform(node["translation"], node["rotation"], node["scale"])
+            worlds.append(local if node["parent"] is None else worlds[node["parent"]] @ local)
+        for bone, bind in zip(row["bones"], row["bindPoses"]):
+            matrix = np.asarray([[bind[f"e{r}{c}"] for c in range(4)] for r in range(4)])
+            self.assertLess(np.abs(matrix @ worlds[bone] - np.eye(4)).max(), 2e-5)

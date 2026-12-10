@@ -72,6 +72,51 @@ def _owner(mesh, joint_indices):
     return owner
 
 
+def _skinned_joints(mesh, joint_indices):
+    """Each vertex's joint for a draw that binds several joints with one full-weight influence per vertex.
+
+    None for static and rigid draws, and for invalid weights, which keep the unchanged rigid path
+    (``_owner``) and its errors.
+    """
+    if not len(mesh.skin) or len(mesh.skin) != len(mesh.positions):
+        return None
+    rows = []
+    for influences in mesh.skin:
+        positive = []
+        for joint, weight in influences:
+            if joint not in joint_indices or not math.isfinite(weight) or weight < 0:
+                return None
+            if weight > 0:
+                positive.append((joint, weight))
+        rows.append(positive)
+    if len({joint for row in rows for joint, _ in row}) < 2:
+        return None
+    if any(len(row) != 1 or row[0][1] != 1. for row in rows):
+        raise ValueError("The native stage skinned-draw adapter needs one full-weight joint per vertex.")
+    return [row[0][0] for row in rows]
+
+
+def _skinned_draw(mesh, joints, joint_indices, palette, material, node):
+    """A skinned draw on an identity carrier node: bind-space geometry, the BML inverse binds and 1-weight joints.
+
+    Noesis stores the vertices after its pre-transform P (``bind_transform``). The authored MTXP matrix M of
+    each joint acts on the unbaked vertices, so the Unity bind pose is M * inverse(P) in the Unity basis.
+    """
+    bones = sorted(set(joints), key=joint_indices.__getitem__)
+    if set(bones) - palette.keys():
+        raise ValueError("A native stage skinned draw's MTXP palette is missing a weighted joint.")
+    unbake = geometry._inverse(geometry._matrix(mesh.bind_transform))
+    binds = [_TO_UNITY @ (geometry._matrix(palette[bone]) @ unbake) @ _TO_UNITY for bone in bones]
+    if not all(np.isfinite(bind).all() and np.allclose(bind[3], [0, 0, 0, 1], atol=1e-6, rtol=0) for bind in binds):
+        raise ValueError("A native stage skinned draw has an invalid MTXP bind matrix.")
+    offsets = {bone: index for index, bone in enumerate(bones)}
+    return {"node": node, "submesh": _draw(mesh, np.eye(4), material),
+            "bones": [joint_indices[bone] for bone in bones],
+            "bindPoses": [{f"e{r}{c}": float(bind[r, c]) for r in range(4) for c in range(4)} for bind in binds],
+            "joints": [[offsets[joint], 0, 0, 0] for joint in joints],
+            "weights": [[1., 0., 0., 0.] for _ in joints]}
+
+
 def _unit(vectors):
     return vectors / np.linalg.norm(vectors, axis=1)[:, None]
 
@@ -152,12 +197,18 @@ def _materials(meshes, materials, images):
     return indices, table, textures, sorted(unresolved)
 
 
-def build_hierarchy(model, images):
+def build_hierarchy(model, images, *, skinned_draws=False, bind_palettes=None):
     """Return a native hierarchy and ordered PNG bytes from an already decoded model.
 
     Rigid draws attach to their real transform, with original joint and material
     identity. Static geometry without weights stays on a stage root. Images are
     already decoded by the source reader and stay in memory.
+
+    ``skinned_draws`` (default off = the previous behaviour, which rejects a draw bound to several joints):
+    a draw whose vertices each have one full-weight joint, over several joints, becomes a ``skinnedDraws``
+    row on its own identity root node (A1): bind-space geometry, its weighted joints, the authored MTXP
+    inverse binds from ``bind_palettes`` ({id(draw): (draw, {joint: MTXP matrix})}) and 1-weight joints.
+    Rigid and static draws keep the unchanged path, including its rigid-binding check.
     """
     meshes = [mesh for mesh in model.submeshes if len(mesh.positions) and len(mesh.triangles)]
     if not meshes:
@@ -167,8 +218,15 @@ def build_hierarchy(model, images):
         raise ValueError("The native stage exceeds the geometry limit.")
     nodes, joint_indices, world = _joints(model.bones)
     material_indices, materials, textures, unresolved = _materials(meshes, model.materials, images)
-    static = []
+    static, skinned = [], []
     for mesh in meshes:
+        joints = _skinned_joints(mesh, joint_indices) if skinned_draws else None
+        if joints is not None:
+            entry = (bind_palettes or {}).get(id(mesh))
+            if entry is None or entry[0] is not mesh or entry[1] is None:
+                raise ValueError("A native stage skinned draw needs one unambiguous authored MTXP palette.")
+            skinned.append((mesh, joints, entry[1]))
+            continue
         owner = _owner(mesh, joint_indices)
         draw = _draw(mesh, world[owner] if owner is not None else np.eye(4), material_indices[mesh.material_name])
         if owner is None:
@@ -182,11 +240,24 @@ def build_hierarchy(model, images):
         if name is None or len(nodes) >= _MAX_NODES:
             raise ValueError("The native stage exceeds the joint limit.")
         nodes.append({"name": name, "parent": None, **geometry._trs(np.eye(4)), "submeshes": static})
+    rows = []
+    for index, (mesh, joints, palette) in enumerate(skinned):
+        names = {node["name"] for node in nodes}
+        name = next((name for name in (f"StageSkin{index}", *(f"StageSkin{index}_{i}" for i in range(1, _MAX_NODES)))
+                     if name not in names), None)
+        if name is None or len(nodes) >= _MAX_NODES:
+            raise ValueError("The native stage exceeds the joint limit.")
+        rows.append(_skinned_draw(mesh, joints, joint_indices, palette, material_indices[mesh.material_name],
+                                  len(nodes)))
+        nodes.append({"name": name, "parent": None, **geometry._trs(np.eye(4))})
     hierarchy = {"nodes": nodes, "materials": materials}
     coverage = {"joints": len(model.bones), "draws": len(meshes), "vertices": count,
                 "triangles": sum(len(mesh.triangles) for mesh in meshes), "diffuseTextures": len(textures),
                 "unresolvedDiffuseTextures": unresolved}
-    return {"hierarchy": hierarchy, "textures": textures, "coverage": coverage}
+    if not skinned_draws:
+        return {"hierarchy": hierarchy, "textures": textures, "coverage": coverage}
+    coverage["skinnedDraws"] = len(rows)
+    return {"hierarchy": hierarchy, "textures": textures, "coverage": coverage, "skinnedDraws": rows}
 
 
 _NATIVE_PROPERTIES = {

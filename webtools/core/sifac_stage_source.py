@@ -100,8 +100,37 @@ def _texture_name(name):
     return Path(name.replace("\\", "/")).stem.casefold()
 
 
+def _parse_with_palettes(data, name, bmarc, palettes):
+    """``bmarc.parse_bmarc`` that also keeps each skinned draw's authored MTXP palette.
+
+    ``palettes[id(draw)] = (draw, {joint: MTXP matrix})``; None in place of the mapping when the draw's
+    bone map and palette are absent or ambiguous.
+    """
+    class Archive(bmarc._Arc):
+        def _build_submesh(self, mesh, node_index, material_index):
+            draw = super()._build_submesh(mesh, node_index, material_index)
+            if draw is not None and getattr(mesh, "buff_flag", 0) & 1:
+                slot, mapping = mesh.bone_map_idx, None
+                if 0 <= slot < min(len(self.bone_maps), len(self.mtx_palettes)):
+                    bones, matrices = self.bone_maps[slot], self.mtx_palettes[slot]
+                    if bones and len(bones) == len(matrices) and len(set(bones)) == len(bones):
+                        mapping = dict(zip(bones, matrices))
+                palettes[id(draw)] = draw, mapping
+            return draw
+
+    if not bmarc.is_bmarc(data):
+        raise ValueError("Invalid SIFAC model or motion archive.")
+    result = bmarc.ParsedArchive(name=name)
+    parser = Archive(name, result)
+    parser.read(bmarc.BinaryReader(data[0x08:]))
+    if parser.has_model:
+        result.model = parser.build_model()
+    result.animations = parser.animations
+    return result
+
+
 def _parse_bmarc(data, name, bmarc, material_curves=None, native=None, *, material_colors=None,
-                 spotlight_rotations=None):
+                 spotlight_rotations=None, bind_palettes=None):
     if len(data) < 56 or not data.startswith(b"BMAR104\0ARC\0"):
         raise ValueError("Invalid SIFAC model or motion archive.")
     count = struct.unpack_from("<I", data, 16)[0]
@@ -140,6 +169,8 @@ def _parse_bmarc(data, name, bmarc, material_curves=None, native=None, *, materi
     if b"BML\0" in color_members:
         material_colors.update(sifac_stage_emission.read_model_materials(
             color_members[b"BML\0"], color_members.get(b"mad\0")))
+    if bind_palettes is not None:
+        return _parse_with_palettes(data, name, bmarc, bind_palettes)
     return bmarc.parse_bmarc(data, name)
 
 
@@ -270,7 +301,7 @@ def read_common_material_palette(path):
         raise ValueError("The SIFAC common PAC is missing its character image color palette.") from error
 
 
-def _stage_model(packs, native, bmarc, *, material_colors=None):
+def _stage_model(packs, native, bmarc, *, material_colors=None, bind_palettes=None):
     if "model.pac" not in packs:
         raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
     models = []
@@ -278,12 +309,15 @@ def _stage_model(packs, native, bmarc, *, material_colors=None):
         if not name.endswith(".bmarc"):
             continue
         colors = {} if material_colors is not None else None
-        model = _parse_bmarc(data, name, bmarc, native=native, material_colors=colors).model
+        palettes = {} if bind_palettes is not None else None
+        model = _parse_bmarc(data, name, bmarc, native=native, material_colors=colors, bind_palettes=palettes).model
         if model is not None and model.has_geometry():
-            models.append((model, colors))
+            models.append((model, colors, palettes))
     if len(models) != 1:
         raise ValueError("The SIFAC stage PAC must contain one visible stage model.")
-    model, colors = models[0]
+    model, colors, palettes = models[0]
+    if bind_palettes is not None:
+        bind_palettes.update(palettes)
     if material_colors is not None:
         for material in model.materials:
             if material.name not in colors:
@@ -361,8 +395,13 @@ def _stage_controls(packs, native, pending):
     return controls, cues, lighting
 
 
-def load_native(path, *, expected_sha256=None):
-    """Read the original PAC into a rigid Unity hierarchy and source take data."""
+def load_native(path, *, expected_sha256=None, skinned_draws=False):
+    """Read the original PAC into a rigid Unity hierarchy and source take data.
+
+    ``skinned_draws`` (default off = the previous behaviour): also read the authored MTXP palettes and return
+    draws bound to several joints with one full-weight joint per vertex as ``skinnedDraws``
+    (``sifac_native_stage.build_hierarchy``, A1).
+    """
     from . import sifac_native_stage, sifac_stage_cube
 
     raw, digest = _read_pac(path, expected_sha256)
@@ -372,7 +411,9 @@ def load_native(path, *, expected_sha256=None):
         notes = []
         _, cues, lighting = _stage_controls(packs, native, notes)
         material_colors = {}
-        model = _stage_model(packs, native, bmarc, material_colors=material_colors)
+        palettes = {} if skinned_draws else None
+        model = _stage_model(packs, native, bmarc, material_colors=material_colors,
+                             **({"bind_palettes": palettes} if skinned_draws else {}))
         files = _texture_files(packs, native)
         spotlight_slots = ("spotlight",) if "spotlight" in files and any(cue["kind"] == 3 for cue in cues) else ()
         specular_slots = {material.specular_tex for material in model.materials if material.specular_tex}
@@ -392,7 +433,8 @@ def load_native(path, *, expected_sha256=None):
         spotlight_clips = {cue["clip"] for cue in cues if cue["kind"] == 3 and cue["clip"]}
         motions, material_takes, spotlight_rotations = _stage_motions(
             _motion_files(packs, native), native, bmarc, spotlight_clips=spotlight_clips)
-        stage = sifac_native_stage.build_hierarchy(model, images)
+        stage = sifac_native_stage.build_hierarchy(
+            model, images, **({"skinned_draws": True, "bind_palettes": palettes} if skinned_draws else {}))
         node_names = [bone.name for bone in model.bones]
         spotlights = [{"sourceOrdinal": index, "id": cue["id"],
                        "bindings": sifac_stage_special_controls.spotlight_bindings(cue, node_names, material_colors)}
