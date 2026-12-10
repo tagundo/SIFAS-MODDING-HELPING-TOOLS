@@ -157,7 +157,9 @@ async function start() {
         const targetHint = panel.locator('#viewer-part-transplant-target-mesh-help');
         assert.equal(await panel.locator('label:has(#viewer-part-transplant-target-mesh) > span').innerText(), 'Receiving mesh');
         assert.equal(await targetHint.getAttribute('data-target-kind'), 'body', 'Body stays the default receiving mesh');
-        assert((await targetHint.innerText()).includes('the blush is not affected'));
+        const bodyHint = await targetHint.innerText();
+        assert(bodyHint.includes('support an atlas'), 'Body hint says Body meshes support an atlas: ' + bodyHint);
+        assert(bodyHint.includes('fixed to the Head bone'), 'Body hint says head-group vertices follow the Head bone: ' + bodyHint);
         assert.equal(await panel.locator('#viewer-part-transplant-target-mesh').getAttribute('aria-describedby'), 'viewer-part-transplant-target-mesh-help');
         const placement = panel.locator('#viewer-part-transplant-uv-placement');
         assert.equal(await placement.inputValue(), 'same_position', 'Original UV position reuse is the default');
