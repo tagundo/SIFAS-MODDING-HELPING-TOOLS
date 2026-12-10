@@ -1031,6 +1031,11 @@
         badges.push(song.platforms.ios === "stock" ? "Original MV on iOS" : "Original MV on Android");
       }
       for (const badge of badges) row.append(make("span", "⚠ " + t(badge), { class: "mv-register-badge" }));
+      // Installed from an MV file (.sifasmv): Elichika's Remove MV takes it out with everything it added.
+      if (song.source === "pack") {
+        row.append(make("p", t("This MV was installed from an MV file. Remove it with Remove MV in the Server content tab."),
+          { class: "mv-field-note", "data-mv-song-note": "pack" }));
+      }
       const controls = make("div", null, { class: "mv-controls" });
       const names = { open: "Open", fix: "Fix", remove: "Delete" };
       for (const action of song.actions || []) {
@@ -1236,6 +1241,7 @@
     "Restart the game server to apply it.", "In game: Live → song list → {title} → MV", "Registered MV-only songs ({count})",
     "Loading…", "No MV-only songs are registered in this region.", "Updated {date}",
     "Not visible in the game (no Advanced chart)", "Base MV unknown", "Original MV on iOS", "Original MV on Android", "Open", "Fix",
+    "This MV was installed from an MV file. Remove it with Remove MV in the Server content tab.",
     "Delete", "Delete '{title}'?",
     "This deletes the song, its jacket, audio and timeline files, and every player's MV deck, play records and playlist entries for it. A backup is made first, and the game server stops for a moment.",
     "Player records to delete: {count}", "Advanced: replace charts", "Load chart templates", "Chart template",
