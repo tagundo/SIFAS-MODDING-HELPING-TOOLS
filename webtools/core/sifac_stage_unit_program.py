@@ -32,7 +32,7 @@ DISPATCH_BOUND_MILLISECONDS = 17
 TRACKS = ("success_latch_off", "success_latch_on")
 COLOUR_CLAMPS = (None, 19, 21)
 STAGE_GROUPS = (0, 1, 2)
-FIRST_UPDATES = ("dispatch_frame", "next_frame")
+FIRST_UPDATES = ("next_frame", "dispatch_frame")
 SUB_ANIMATION_RULES = ("unresolved", "engine")
 
 DISPATCH_RULE = (
@@ -54,28 +54,61 @@ WINDOW_RULE = (
     "equal to the eboot 0x38df00/0xc39f0 value for all 56 op 2xx songs; a tempo change inside the first 16th note is "
     "refused). effMs = trunc(f32(f32(dur) / 60) * 1000) (0xc3a70) when dur > threshold, else 0 (a short cue still "
     "gets the 34 ms pad; it is not 'no expiry'); startMs is the same conversion of the frame and now the song clock "
-    "in ms at dispatch ([[r15+0x30]+8], written by the time object update 0xc3967). If startMs >= now the window is "
-    "effMs, otherwise (late dispatch, 0xbc3e4..0xbc40b) max(1, startMs + effMs - now); the gimmick window is "
-    "window * 1000 + 34000 us from now (imul 0x3e8; add 0x84d0). So it ends at startMs + effMs + 34 ms when the "
-    "command is dispatched at startMs, at that same absolute end for a long cue dispatched late by less than effMs, "
-    "and at now + 1 + 34 ms for a late short cue. BTL end references are ignored: 0x99f50 acts on op 70 only (C14)")
+    "in ms at dispatch ([[r12+0x30]+8] at 0xbc3ed/0xbc3f2 in 0xbc2e0; the op299 twin reads [[r15+0x30]+8] at "
+    "0xbc21c), written by the time object update 0xc3967. If startMs >= now the window is effMs, otherwise (late "
+    "dispatch, 0xbc3e4..0xbc40b) max(1, startMs + effMs - now); the gimmick window is window * 1000 + 34000 us from "
+    "now (imul 0x3e8; add 0x84d0). So it ends at startMs + effMs + 34 ms when the command is dispatched at startMs, "
+    "at that same absolute end for a long cue dispatched late by less than effMs, and at now + 1 + 34 ms for a late "
+    "short cue, provided the hold flag is 0 (HOLD_RULE). BTL end references are ignored: 0x99f50 acts on op 70 only "
+    "(C14)")
 DISPATCH_MODEL_RULE = (
     "dispatch model (offline): now is not known offline. dispatch_delay_ms = now - startMs is a parameter (default "
     "0, the previous output: every window ends at audio_lead + startMs + effMs + 34 ms); values.dispatchDelay"
-    "Milliseconds is the delay used. The frame order of op dispatch and the stage update is unproven (r13 K11 "
-    "verifier: the Live task runs before the Stage in a frame, but the op listener callbacks were not shown to fire "
-    "inside it), so the dispatch can lie about one 60 Hz frame from startMs either way: values.windowStopRange is "
-    "[earliest, latest] window end over the integer delays -17..17 ms. The range is a bound, not a measurement. "
-    "first_update ('dispatch_frame', default, the assumption of the r13 K11/K13 worked examples, or 'next_frame', "
-    "the convention of compile_cues' KIND3_FADE_RULE) says whether the gimmick's first state-1 update runs in the "
-    "dispatch frame; it moves only the kind-3 frame values, and values.fadeStopRange spans both orders and the delays")
+    "Milliseconds is the delay used. The dispatch moment is audio_lead + frame / 60 + dispatch_delay_ms / 1000 s, "
+    "when the song clock reads now (startMs truncates frame / 60 s to whole ms, so windowStop can lie up to 1 ms "
+    "before the moment plus the window). The window is measured from that moment, and so is every kind-3 value: "
+    "the updates run at the moment plus whole 60 Hz frames, so fadeStart, fadeStop, fadeValueKeys, clipTimeKeys and "
+    "the kind-3 subAnimationStop move with the delay, values.fadeStartFrame counts updates from the moment, and a "
+    "later command of the record's type cuts at its own dispatch moment. Lane onsets and the lane cut stay on the "
+    "nominal frame time (the compile_cues shape). The frame order of op dispatch and the stage update is unproven, "
+    "so the dispatch can lie about one 60 Hz frame from startMs either way: values.windowStopRange is [earliest, "
+    "latest] window end over the integer delays -17..17 ms and values.fadeStopRange [earliest, latest] fade stop "
+    "over the same delays, each anchored at its own dispatch moment, and both first_update orders. The ranges are "
+    "bounds, not measurements. first_update says whether the gimmick's first state-1 update runs one 60 Hz frame "
+    "after the dispatch moment ('next_frame', default: the convention of compile_cues' KIND3_FADE_RULE, whose fade "
+    "starts on lane frame ceil(W * 60), so op 299 and op 2xx kind-3 fades of one song agree) or in the dispatch "
+    "frame ('dispatch_frame', the assumption of the r13 K11/K13 worked examples); it moves only the kind-3 values. "
+    "No eboot evidence decides it: the gimmick update runs in the Stage task's phase-1 slot (vtable 0xc0b840 + 0x30 "
+    "= 0x2378e0 -> 0x23f9c0, which runs 0x237900 -> 0x22ccb0 for every gimmick or queues it as a job 0x243390), "
+    "and the r13 K11 verifier found the Live task ordered before the Stage in a frame, but the code that delivers "
+    "the BTL events to the op listener 0x99650 (slot 0 of the interface vtable 0xc030a8 of the object built by "
+    "0x98550) was not found")
+HOLD_RULE = (
+    "hold flag (not modelled): the handler passes byte listener+0x1c (0xbc468, 0xbc4a2, 0xbc57c, 0xbc5cb, 0xbc65f) "
+    "as r8 to the manager 0x239be0 (0x239c22), which hands it to 0x239900 (0x239ce5); after play 0x239900 calls "
+    "0x22f4e0(g, hold) (0x23994f), which sets g+0x255. The state-1 window check skips expiry (state 3, state 2 or "
+    "stop) while g+0x255 != 0 (0x22d2b5), so a held gimmick runs past its window until a stop clears the flag "
+    "(0x22ee5e). listener+0x1c is set to 1 by 0xbbc20, called at 0xba9d3 right after SetStage 0x237750 in live init "
+    "and at 0xbaa99, and cleared, with the latch byte +0x1d, by the re-arm 0xbbc30, which the director runs on its "
+    "message 13 (0xbad30, jump table 0x5e8fd8). When message 13 arrives relative to the song start was not traced. "
+    "Every window, expiry, fade and sub-animation value assumes listener+0x1c == 0 at dispatch; that it is 0 during "
+    "play is unproven")
 MANAGER_RULE = (
-    "manager 0x239be0 (r11 C5): for every record whose type (obj+0xe4 = record +0x0c) equals the op's type, "
-    "0x22ea00(g, 1) first stops a running gimmick and restores the pristine record (+0x228 speed 1.0, +0x22c fade-in "
-    "0, +0x230 fade-out 8.0, +0x224 -1, ray colours 0); the op's apply functor then selects or rejects it and "
-    "writes its fields; a selected record restarts (0x239900 -> play 0x22de20) with the window and gets the post "
-    "functor. A running activation of every record of the type is therefore cut at the onset (values.endRule "
-    "'stopped_by_restart' / 'stopped_by_deselect'); only selected records get a new activation")
+    "manager 0x239be0 (r11 C5; r13 clock_fade K5 as corrected by its verifier): for every record whose type "
+    "(obj+0xe4 = record +0x0c) equals the op's type it calls stop 0x22ea00(g, 1) (0x239c88). Only if the gimmick "
+    "is running (state g+0x18 != 0; with state 0 stop returns at once, 0x22ea1f je 0x22ee66) does stop end it and "
+    "restore the record copy (+0x68.. -> +0xd8..), speed +0x228 1.0, fade-in +0x22c 0, fade-out +0x230 8.0, "
+    "+0x224 -1, +0x160 and +0x167 0 (0x22eddb..0x22ee4c) and clear the hold +0x255; it does not restore the blink "
+    "mode +0x21c or the fade fields. A record that is not running is either unplayed (the loader 0x22c130 state: "
+    "the record copy, speed 1.0, fade-in 0, fade-out 8.0, mode 0, but +0x224 0, not -1) or was stopped by an expiry, "
+    "which always calls stop(g, 1) while it runs (0x22d35b, 0x22d48f, 0x22d5fa) and so left the restored state. "
+    "apply_unit_command therefore starts every member from those defaults; the +0x224 difference reaches no value "
+    "here, because only op 210 addresses the typed kind-2 records of st101-st112 (types 17..24) and it always writes "
+    "+0x224, and op 212 always writes the mode and +0x224. The op's apply functor then selects or rejects the record "
+    "and writes its fields; a selected record restarts (0x239900 -> play 0x22de20) with the window and the hold flag "
+    "(HOLD_RULE) and gets the post functor. A running activation of every record of the type is therefore cut at "
+    "the onset (values.endRule 'stopped_by_restart' / 'stopped_by_deselect'); only selected records get a new "
+    "activation. The re-arm 0xbbc30 (HOLD_RULE) stops with stop(g, 0), which keeps the fields; it is not modelled")
 STAGE_GROUP_RULE = (
     "stage group (r13 colorflag C1, C2; stagepick S5, S10, S11): the colour flag [[g+0x20]+0x108] is the loaded "
     "stage's s_stage_datas row +0x28, copied to stage+0xe0 by SetStage 0x237750 and not written afterwards in the "
@@ -97,7 +130,8 @@ PALETTE_RULE = (
     "stage_group, values.paletteIndex (and rayPaletteIndices for op 210) carry it "
     "(sifac_stage_emission._palette_index is the same mapping)")
 EXPIRY_RULE = (
-    "expiry 0x22d29b (r11 C9): at window end a kind-3 gimmick fades out over fadeOutFrames (state 3); a gimmick "
+    "expiry 0x22d29b (r11 C9): at window end, if the hold flag g+0x255 is 0 (0x22d2b5; HOLD_RULE: assumed 0, "
+    "unproven during play), a kind-3 gimmick fades out over fadeOutFrames (state 3); a gimmick "
     "with a main take (clip, kind != 2) that does not loop (loop mode 0) or has loop mode 2 fades out in state 2; "
     "any other gimmick stops at once. The lane ends at the window like compile_cues' default; values.expiry names "
     "the case. Whether the clip resolves to a take is approximated by 'has a clip'")
@@ -132,9 +166,11 @@ KIND3_RULE = (
     "(speed 0; values.clipTimeKeys, take seconds); an ANSK-only clip runs at 2 x gimmickSpeed in state 1 from "
     "clipIn (0 for loop mode 0 and after a completed fade, else the carried time; a re-trigger inside the fade is "
     "refused as in compile_cues) and in state 3 is the fade value followed by the two advances of the update "
-    "(0x466190; values.fadeClipIn). values.fadeStartFrame is the lane frame of the expiry update, fadeStop the "
-    "stop, fadeStopRange [earliest, latest] over first_update and the dispatch delays. A later command of the "
-    "record's type cuts the keys (values.fadeEndRule). The real f32 dt of 16666/16667 us can move an edge by one "
+    "(0x466190; values.fadeClipIn). Every kind-3 time is anchored at the dispatch moment (DISPATCH_MODEL_RULE): "
+    "values.fadeStartFrame is the 60 Hz update count from it to the expiry update (the lane frame when the delay is "
+    "0), fadeStart that update's time, fadeStop the stop, fadeStopRange [earliest, latest] over first_update and the "
+    "dispatch delays. A later command of the record's type cuts the keys (values.fadeEndRule). The window check "
+    "runs only while the hold flag is 0 (HOLD_RULE). The real f32 dt of 16666/16667 us can move an edge by one "
     "update (K8, K13 verifier); the keys use the ideal dt")
 SUB_ANIMATION_RULE = (
     "sub-animation (sub_animation='engine'; research r13 clock_fade K14): kind-2/3 records ((kind & ~1) == 2, "
@@ -664,14 +700,20 @@ def _key_value(keys, frame):
     return y0 + (y1 - y0) * Fraction(frame - x0, x1 - x0)
 
 
-def _kind3_life(values, writes, cue, take, mode, ordinal, dispatch, window_ms, windows, *, first_update, kind3, anmt,
-                take_fps, take_end_frames, runs):
+def _kind3_life(values, writes, cue, take, mode, ordinal, nominal, delay, window_ms, windows, *, first_update, kind3,
+                anmt, take_fps, take_end_frames, runs):
     """The kind-3 timing of one activation (``KIND3_RULE``): writes the fade values unless kind3 is 'none' and
-    returns the life record (stop time, lane-frame keys) that a later command of the record's type may cut."""
+    returns the life record (stop time, update keys) that a later command of the record's type may cut.
+
+    ``nominal`` is the BTL time of the command's frame; the updates run at the dispatch moment ``nominal + delay``
+    plus whole 60 Hz frames, the moment from which ``window_ms`` is measured (``DISPATCH_MODEL_RULE``). ``windows``
+    maps every dispatch delay of the bound to its window, for ``fadeStopRange``.
+    """
     shift = 0 if first_update == "dispatch_frame" else 1
-    # Only op 212 writes the blink mode +0x21c (0x22f460) and period (0x22f440); stop(g,1) never restores the mode
-    # (r13 K5 verifier), but the op 212 types 25..32 are reached by no other op (DISPATCH_RULE), so every other op
-    # plays a record whose mode is the constructor's 0
+    dispatch = nominal + Fraction(delay, 1000)
+    # Only op 212 writes the blink mode +0x21c (0x22f460) and, as the period, +0x224 (0x22f440, which op 210 also
+    # writes); stop(g,1) never restores the mode (r13 K5 verifier), but the op 212 types 25..32 are reached by no
+    # other op (DISPATCH_RULE), so every other op plays a record whose mode is the constructor's 0
     blink_mode, period = writes.get("blinkMode", 0), writes.get("blinkPeriodFrames", -1)
     fade_in, fade_out = writes["fadeInFrames"], writes["fadeOutFrames"]
     timing = {"fade_in": fade_in, "fade_out": fade_out, "blink_mode": blink_mode, "period": period,
@@ -679,9 +721,10 @@ def _kind3_life(values, writes, cue, take, mode, ordinal, dispatch, window_ms, w
     play, updates, expiry, stop = kind3_fade_timeline((window_ms + WINDOW_PAD_MILLISECONDS) * 1000, **timing)
     keys = _collinear_free([(0, play)] + [(update + 1, value) for update, value in updates]) if shift else updates
     stop_times = []
-    for window in sorted({window for window, _ in windows.values()}):
+    for other_delay, (window, _) in windows.items():  # each delay's updates run from its own dispatch moment
         _, other = _kind3_updates((window + WINDOW_PAD_MILLISECONDS) * 1000, fade_out)
-        stop_times += [dispatch + Fraction(other, _FPS), dispatch + Fraction(other + 1, _FPS)]
+        moment = nominal + Fraction(other_delay, 1000)
+        stop_times += [moment + Fraction(other, _FPS), moment + Fraction(other + 1, _FPS)]
     life = {"dispatch": dispatch, "stop": dispatch + Fraction(stop + shift, _FPS), "values": values, "kind": 3}
     if kind3 == "none":
         return life
@@ -766,7 +809,7 @@ def _finish_life(life, cut=None):
 
 def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_names=(),
                       track="success_latch_off", latch_frame=None, colour_clamp=None, laser_presets=None,
-                      stage_group=None, dispatch_delay_ms=0, first_update="dispatch_frame", rate="unit",
+                      stage_group=None, dispatch_delay_ms=0, first_update="next_frame", rate="unit",
                       clip_lookup="exact", motion_entries=None, kind3="none", anmt_takes=None, take_fps=None,
                       take_end_frames=None, sub_animation="unresolved", tempo_source=None, tempo_maps_agree=None):
     """Return record activations for a linear replay of the unit stage commands op 201-212.
@@ -782,7 +825,9 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
 
     - ``stage_group`` (0/1/2, see ``stage_group()``): the setter limit and the palette index (``COLOUR_RULE``,
       ``PALETTE_RULE``); ``colour_clamp`` (the int 19 or 21) sets only the limit and must agree with the group.
-    - ``dispatch_delay_ms`` and ``first_update``: the dispatch model (``WINDOW_RULE``, ``DISPATCH_MODEL_RULE``).
+    - ``dispatch_delay_ms`` and ``first_update`` (``"next_frame"``, compile_cues' kind-3 convention, or
+      ``"dispatch_frame"``; it moves only the kind-3 values): the dispatch model (``WINDOW_RULE``,
+      ``DISPATCH_MODEL_RULE``, ``HOLD_RULE``).
     - ``rate`` (``"unit"`` / ``"engine_double"``, ``SPEED_RULE``) and ``clip_lookup`` (``"exact"`` / ``"engine"``
       with ``motion_entries``, as for ``compile_cues``; ``take_names`` are the takes the caller can play).
     - ``kind3="fade_driven"`` (``KIND3_RULE``; needs ``rate="engine_double"``, ``anmt_takes``, ``take_fps`` and
@@ -799,7 +844,8 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
 
     Lane times follow ``compile_cues``: onset = audio_lead + frame / 60 (0 for frame 0); the lane ends at the
     window (absolute on the BTL clock, so a frame-0 window also covers the audio lead), capped at ``duration`` and
-    cut by the next command of the record's type (``MANAGER_RULE``). Kind-3 key times are on the BTL clock too.
+    cut by the next command of the record's type (``MANAGER_RULE``). Kind-3 key times are on the BTL clock too, from
+    the dispatch moment (the frame time plus ``dispatch_delay_ms``).
     """
     if not 0 < duration <= 3600 or not tempos:
         raise ValueError("Import the SIFAC soundtrack before building its stage cue program.")
@@ -895,7 +941,8 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
         if not members:
             record(event, where, command, {"type": "no_stage_target"})
             continue
-        dispatch = Fraction(audio_lead) / 1000 + Fraction(frame, _FPS)  # the BTL dispatch time, also for frame 0
+        nominal = Fraction(audio_lead) / 1000 + Fraction(frame, _FPS)  # the BTL time of the frame, also for frame 0
+        dispatch = nominal + Fraction(dispatch_delay_ms, 1000)  # the dispatch moment (DISPATCH_MODEL_RULE)
         source_duration = event["sourceDuration"]
         start_ms = frames_to_milliseconds(frame)
         effective_ms = frames_to_milliseconds(source_duration) if source_duration > threshold else 0
@@ -985,9 +1032,9 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
                 values, writes, cue, kind, resolve, factor)
             life = None
             if kind == 3 and (kind3 != "none" or sub):
-                life = _kind3_life(values, writes, cue, take, mode, ordinal, dispatch, window_ms, windows,
-                                   first_update=first_update, kind3=kind3, anmt=take in anmt_takes, take_fps=take_fps,
-                                   take_end_frames=take_end_frames, runs=runs)
+                life = _kind3_life(values, writes, cue, take, mode, ordinal, nominal, dispatch_delay_ms, window_ms,
+                                   windows, first_update=first_update, kind3=kind3, anmt=take in anmt_takes,
+                                   take_fps=take_fps, take_end_frames=take_end_frames, runs=runs)
             elif sub:  # kind 2: a laser stops at its window expiry
                 life = {"dispatch": dispatch, "stop": Fraction(audio_lead) / 1000 + Fraction(end_ms, 1000),
                         "values": values}

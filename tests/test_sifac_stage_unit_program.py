@@ -2,6 +2,7 @@
 fixtures, the original-song vectors and the original-data regressions."""
 from collections import Counter
 from fractions import Fraction
+import math
 import os
 from pathlib import Path
 import re
@@ -656,7 +657,7 @@ class Kind3FadeTests(unittest.TestCase):
 
     def test_example_b_blink_mode_1_with_fade_in_and_fade_out(self):
         values, = self.one([(900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))],
-                           tempos=[(0, 292682)])
+                           tempos=[(0, 292682)], first_update="dispatch_frame")  # the K13 examples' order
         dispatch = 2 + 900 / 60
         self.assert_frames(values, dispatch, {0: 0, 1: 1 / 7, 6: 6 / 7, 7: 1, 16: 1, 17: .8, 20: .2, 21: 0, 33: 0,
                                               34: 1 / 7, 40: 1, 50: 1, 51: .8, 577: 0, 580: 3 / 7, 581: 4 / 7,
@@ -665,14 +666,17 @@ class Kind3FadeTests(unittest.TestCase):
                          (9700, 581, "fade_complete"))
         self.assertAlmostEqual(values["fadeStart"], dispatch + 581 / 60)
         self.assertAlmostEqual(values["fadeStop"], dispatch + 586 / 60)
+        # earliest: dispatched 17 ms early, stop update 586 in the dispatch frame; latest: 16 ms late (window
+        # 9684 ms, stop update 586), first update one frame later
         self.assertEqual([round(t - dispatch, 9) for t in values["fadeStopRange"]],
-                         [round(585 / 60, 9), round(587 / 60, 9)])
+                         [round(586 / 60 - .017, 9), round(587 / 60 + .016, 9)])
         self.assertEqual((values["kind3Clip"], values["animationTake"], values["speed"]), ("fade", "spot_04", 0.0))
         self.assertAlmostEqual(_value(values["clipTimeKeys"], dispatch + 581 / 60), 4 / 7 / 60)
         self.assertEqual(values["outcomes"], [])
 
     def test_example_c_default_fades(self):
-        values, = self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))])
+        values, = self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))],
+                           first_update="dispatch_frame")
         dispatch = 2 + 230 / 60
         self.assert_frames(values, dispatch, {0: 1, 30: 1, 62: 1, 63: 7 / 8, 66: .5, 69: 1 / 8, 70: 0})
         self.assertEqual((values["fadeInFrames"], values["fadeOutFrames"], values["fadeStartFrame"]), (0.0, 8.0, 62))
@@ -680,28 +684,82 @@ class Kind3FadeTests(unittest.TestCase):
         self.assertAlmostEqual(values["clipIn"], 1 / 60)
 
     def test_example_e_fade_in_restarts_from_the_first_step(self):
-        values, = self.one([(600, 120, 212, p212(0, 0, 0, 1, 0, 0, 17, 7, 5, 1, [11] * 11))])
+        values, = self.one([(600, 120, 212, p212(0, 0, 0, 1, 0, 0, 17, 7, 5, 1, [11] * 11))],
+                           first_update="dispatch_frame")
         self.assert_frames(values, 2 + 10, {k: Fraction(1, 7) + Fraction(6, 7) * Fraction(min(k, 7), 7)
                                             for k in range(10)})
 
-    def test_next_frame_order_moves_every_update_one_lane_frame_later(self):
-        c, = self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))], first_update="next_frame")
+    def test_default_next_frame_order_moves_every_update_one_lane_frame_later(self):
+        c, = self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))])
         dispatch = 2 + 230 / 60
         self.assert_frames(c, dispatch, {0: 1, 63: 1, 64: 7 / 8, 71: 0})
-        self.assertEqual(c["fadeStartFrame"], 63)
-        b, = self.one([(900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))], tempos=[(0, 292682)],
-                      first_update="next_frame")
+        # compile_cues' KIND3_FADE_RULE: the fade starts on lane frame ceil(W * 60) of the 1034 ms window
+        self.assertEqual(c["fadeStartFrame"], math.ceil(Fraction(1034, 1000) * 60))
+        self.assertEqual(c, self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))],
+                                     first_update="next_frame")[0])
+        b, = self.one([(900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))], tempos=[(0, 292682)])
         self.assert_frames(b, 2 + 15, {0: 0, 1: 0, 2: 1 / 7, 8: 1, 18: .8})
 
+    def test_fade_follows_the_dispatch_moment_of_a_late_or_early_long_cue(self):
+        """Handler 0xbc3e4..0xbc40b: a late long cue keeps its absolute window end, an early one ends earlier;
+        the kind-3 updates run from the same dispatch moment, so the fade starts at the window end."""
+        row = (900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))  # K13 example B
+        nominal = 2 + 900 / 60
+        for order, shift in (("dispatch_frame", 0), ("next_frame", 1)):
+            for delay in (-17, -5, 0, 10, 16, 17):
+                v, = self.one([row], tempos=[(0, 292682)], first_update=order, dispatch_delay_ms=delay)
+                moment = nominal + delay / 1000
+                low, high = v["windowStop"] - (1 - shift) / 60, v["windowStop"] + shift / 60
+                self.assertTrue(low - 1e-9 <= v["fadeStart"] < high - 1e-9, (order, delay))
+                self.assertAlmostEqual(v["fadeStart"], moment + v["fadeStartFrame"] / 60)
+                self.assertAlmostEqual(v["fadeStop"], v["fadeStart"] + 5 / 60)
+                self.assertAlmostEqual(v["fadeValueKeys"][0][0], moment)
+                self.assertAlmostEqual(v["clipTimeKeys"][0][0], moment)
+                self.assertTrue(v["fadeStopRange"][0] - 1e-9 <= v["fadeStop"] <= v["fadeStopRange"][1] + 1e-9)
+        late, = self.one([row], tempos=[(0, 292682)], first_update="dispatch_frame", dispatch_delay_ms=17)
+        early, = self.one([row], tempos=[(0, 292682)], first_update="dispatch_frame", dispatch_delay_ms=-17)
+        self.assertAlmostEqual(late["windowStop"], nominal + 9.7)
+        self.assertAlmostEqual(late["fadeStart"], 2 + (900 + 580) / 60 + .017)  # about lane frame 901 + 580
+        self.assertAlmostEqual(early["windowStop"], nominal + 9.683)
+        self.assertAlmostEqual(early["fadeStart"], 2 + (900 + 581) / 60 - .017)
+
+    def test_fade_stop_range_bounds_every_dispatch_delay_of_a_short_cue(self):
+        """A short cue's window follows the dispatch (34 ms from now, 35 ms when late); its fade stops follow it and
+        fadeStopRange is their hull over the delays -17..17 ms and both first-update orders."""
+        rows = [(600, 3, 212, p212(0, 0, 2, 1, 0, 0, 0, -1, -1, 1, [11] * 11))]  # dur 3 <= threshold 7
+        nominal = 2 + 600 / 60
+        stops, ranges = [], set()
+        for order, shift in (("dispatch_frame", 0), ("next_frame", 1)):
+            for delay in range(-17, 18):
+                v, = self.one(rows, first_update=order, dispatch_delay_ms=delay, sub_animation="engine")
+                self.assertEqual((v["shortCue"], v["windowMilliseconds"]), (True, 34 if delay <= 0 else 35))
+                self.assertAlmostEqual(v["windowStop"], nominal + (delay + v["windowMilliseconds"]) / 1000)
+                low, high = v["windowStop"] - (1 - shift) / 60, v["windowStop"] + shift / 60
+                self.assertTrue(low - 1e-9 <= v["fadeStart"] < high - 1e-9, (order, delay))
+                self.assertAlmostEqual(v["fadeStop"], nominal + delay / 1000 + (10 + shift) / 60)
+                self.assertAlmostEqual(v["subAnimationStop"], v["fadeStop"])
+                stops.append(v["fadeStop"])
+                ranges.add(tuple(v["fadeStopRange"]))
+        (low, high), = ranges
+        self.assertAlmostEqual(low, min(stops))
+        self.assertAlmostEqual(high, max(stops))
+        self.assertAlmostEqual(low, nominal - .017 + 10 / 60)
+        self.assertAlmostEqual(high, nominal + .017 + 11 / 60)
+
     def test_a_later_command_cuts_the_fade(self):
-        first, second = self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11)),
-                                  (295, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))])
-        dispatch = 2 + 230 / 60
-        self.assertEqual(first["fadeEndRule"], "stopped_by_restart")
-        self.assertAlmostEqual(first["fadeCut"], 2 + 295 / 60)
-        self.assertAlmostEqual(first["fadeValueKeys"][-1][0], dispatch + 64 / 60)
+        rows = [(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11)),
+                (295, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))]
+        # state 3 from update 63 (next_frame); 10 ms late, the window keeps its end and is 1024 ms: update 62
+        for delay, value in ((0, 7 / 8), (10, 6 / 8)):
+            first, second = self.one(rows, dispatch_delay_ms=delay)
+            dispatch = 2 + 230 / 60 + delay / 1000
+            self.assertEqual(first["fadeEndRule"], "stopped_by_restart")
+            self.assertAlmostEqual(first["fadeCut"], 2 + 295 / 60 + delay / 1000)  # the later dispatch moment
+            self.assertAlmostEqual(first["fadeValueKeys"][-1][0], dispatch + 64 / 60)
+            self.assertAlmostEqual(first["fadeValueKeys"][-1][1], value)
+            self.assertEqual((first["endRule"], second["fadeEndRule"]), ("window", "fade_complete"))
+        first, _ = self.one(rows, first_update="dispatch_frame")
         self.assertAlmostEqual(first["fadeValueKeys"][-1][1], .75)
-        self.assertEqual((first["endRule"], second["fadeEndRule"]), ("window", "fade_complete"))
 
     def test_timeline_edges(self):
         play, keys, expiry, stop = kind3_fade_timeline(1_034_000, fade_in=0, fade_out=0, blink_mode=0, period=0,
@@ -758,7 +816,7 @@ class SubAnimationTests(unittest.TestCase):
         self.assertEqual((v["subAnimationTake"], v["subAnimationSlot"], v["subAnimationRepeat"],
                           v["subAnimationClipIn"], v["subAnimationSpeed"]), ("spot_02", 2, True, 0.0, 1.0))
         self.assertAlmostEqual(v["subAnimationStop"], v["fadeStop"])
-        self.assertAlmostEqual(v["subAnimationStop"], 2 + 230 / 60 + 70 / 60)
+        self.assertAlmostEqual(v["subAnimationStop"], 2 + 230 / 60 + 71 / 60)  # default first update: next frame
         unit_rate, = _acts(compile_unit_cues(raw, [_spot()], **COMMON, take_names=["spot_02"],
                                              sub_animation="engine"))
         self.assertEqual((unit_rate["values"]["subAnimationSpeed"], unit_rate["values"]["outcomes"]),
