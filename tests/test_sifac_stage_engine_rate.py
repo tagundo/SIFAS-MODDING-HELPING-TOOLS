@@ -184,9 +184,9 @@ class Kind3ClipTests(unittest.TestCase):
     # 534 ms window of the second activation.
     ROWS = [[(60, 120, 3), (200, 30, 3), (230, 60, 3)]]
 
-    def fade(self, cues, anmt, rows=None):
+    def fade(self, cues, anmt, rows=None, end=960.):
         return _engine(_timeline(rows or self.ROWS), cues, kind3="fade_driven", anmt_takes=["spot"] if anmt else [],
-                       take_fps={"spot": 60.})[0]["events"]
+                       take_fps={"spot": 60.}, take_end_frames={"spot": end})[0]["events"]
 
     def test_without_the_kind3_rule_the_clip_is_marked_not_modelled(self):
         rows = _engine(_timeline(self.ROWS), self.SPOT)[0]["events"]
@@ -200,13 +200,18 @@ class Kind3ClipTests(unittest.TestCase):
 
     def test_the_rule_needs_the_engine_rate_and_its_inputs(self):
         source = _timeline(self.ROWS)
-        for options in ({"kind3": "fade_driven", "anmt_takes": [], "take_fps": {}},
-                        {"kind3": "fade_driven", "rate": "engine_double", "take_fps": {}},
-                        {"kind3": "fade_driven", "rate": "engine_double", "anmt_takes": []}):
+        inputs = {"anmt_takes": [], "take_fps": {}, "take_end_frames": {}}
+        for options in ({"kind3": "fade_driven", **inputs},
+                        *({"kind3": "fade_driven", "rate": "engine_double",
+                           **{key: value for key, value in inputs.items() if key != left}} for left in inputs)):
             with self.subTest(options=sorted(options)), self.assertRaisesRegex(ValueError, "kind-3 fade-driven"):
                 compile_cues(source, self.SPOT, **_COMMON, **options)
         with self.assertRaisesRegex(ValueError, "frame rate"):
-            _engine(source, self.SPOT, kind3="fade_driven", anmt_takes=[], take_fps={})
+            _engine(source, self.SPOT, kind3="fade_driven", anmt_takes=[], take_fps={}, take_end_frames={"spot": 9.})
+        for end in (None, -1., float("inf"), "9"):
+            with self.subTest(end=end), self.assertRaisesRegex(ValueError, "end frame"):
+                _engine(source, self.SPOT, kind3="fade_driven", anmt_takes=[], take_fps={"spot": 60.},
+                        take_end_frames={} if end is None else {"spot": end})
 
     def test_anmt_clip_time_is_the_fade_value(self):
         first, second, third = self.fade(self.SPOT, anmt=True)
@@ -235,6 +240,24 @@ class Kind3ClipTests(unittest.TestCase):
         once = self.fade(self.ONCE, anmt=False)
         self.assertEqual([row["values"]["clipIn"] for row in once], [0.] * 3)
         self.assertEqual([row["values"]["repeat"] for row in once], [False] * 3)
+
+    def test_ansk_only_fade_times_wrap_or_clamp_at_a_short_take_end(self):
+        """Controller advance 0x466190: t + 1 frame wraps (loop) or clamps at L only when t <= L <= t + 1. Takes of 3
+        frames or more keep 3 - j/8; L = 0 (st012 spotLight_01) is never wrapped since every written fade value is
+        past it; a 1.5-frame take wraps (loop mode 1) or holds L (loop mode 0)."""
+        plain = [(3 - j / 8) / 60 for j in range(1, 8)] + [0.]
+        for end in (960., 3., 0.):
+            with self.subTest(end=end):
+                self.assertEqual(self.fade(self.SPOT, anmt=False, end=end)[0]["values"]["fadeClipIn"], plain)
+                self.assertEqual(self.fade(self.ONCE, anmt=False, end=end)[0]["values"]["fadeClipIn"], plain)
+        wrapped = [1.375, 1.25, 1.125, 1., .875, .75, .625]
+        self.assertEqual(self.fade(self.SPOT, anmt=False, end=1.5)[0]["values"]["fadeClipIn"],
+                         [frame / 60 for frame in wrapped] + [0.])
+        self.assertEqual(self.fade(self.ONCE, anmt=False, end=1.5)[0]["values"]["fadeClipIn"], [1.5 / 60] * 7 + [0.])
+        self.assertEqual(self.fade(self.SPOT, anmt=False, end=2.5)[0]["values"]["fadeClipIn"][:3],
+                         [.375 / 60, .25 / 60, .125 / 60])
+        # An ANMT clip's controller speed is 0, so its time is the written fade value whatever L is.
+        self.assertEqual(self.fade(self.SPOT, anmt=True, end=.5), self.fade(self.SPOT, anmt=True))
 
     def test_an_ansk_only_retrigger_inside_the_fade_is_refused(self):
         rows = [[(60, 120, 3), (183, 30, 3)]]  # 5.45: after the 5.434 expiry, before the 5.5833 fade stop
@@ -482,6 +505,24 @@ class OriginalStageEngineRuleTests(unittest.TestCase):
                                   (4, "ANSK", "double"): 2, (3, "ANMT+ANSK", "fade"): 100,
                                   (3, "ANSK", "double_then_fade"): 22, (2, "no_controller"): 99,
                                   (3, "no_controller"): 57, (4, "no_controller"): 127, (6, "no_controller"): 124})
+
+    def test_kind3_ansk_only_take_ends_never_reach_into_the_fade_advances(self):
+        """KIND3_FADE_RULE: the controller wraps a fade time only when the take end lies in (0, 3) frames. The 22
+        kind-3 ANSK-only records end at 0 (st012 spotLight_01, spotLight_01chara) or at 120 frames and more."""
+        from webtools.core import sifac_stage_source
+        ends = {}
+        for path in sorted(Path(_PACS).glob("st*.pac")):
+            entries = sifac_stage_source.read_motion_entries(path)
+            rows = {row["name"]: row for row in entries}
+            for cue in sifac_stage_source.read_cues(path, expected_sha256=None):
+                if sifac_stage_program.engine_clip_rate(cue, entries) == "double_then_fade":
+                    entry = sifac_stage_program.resolve_engine_clip(cue["clip"], entries, kind=3)
+                    ends[path.stem, cue["name"]] = rows[entry]["endFrame"]
+        self.assertEqual(len(ends), 22)
+        self.assertEqual({key for key, end in ends.items() if end < 3},
+                         {("st012", "spotLight_01"), ("st012", "spotLight_01chara")})
+        self.assertEqual({ends["st012", "spotLight_01"], ends["st012", "spotLight_01chara"]}, {0.})
+        self.assertGreaterEqual(min(end for end in ends.values() if end), 120.)
 
     def test_no_op299_group_record_carries_an_op2xx_type(self):
         """ENGINE_RATE_RULE: ops 2xx select record +0x0c == type (>= 0) and op299 groups need +0x0c == -1. Census:

@@ -90,10 +90,12 @@ KIND3_FADE_RULE = (
     "(ANSK-only: the take runs at values.speed from clipIn while the window is open; clipIn is 0 for loop mode 0 and "
     "after a completed fade, else the carried take time); values.fadeStart is the soundtrack time of the lane frame "
     "of the expiry update (the first 60 Hz lane frame at or after windowStop), values.fadeClipIn[j - 1] the take time "
-    "(seconds) at fadeStart + j / 60 for j = 1..fadeOutFrames (ANSK-only: 1 - j/8 frames plus the two advances of that "
-    "update, 0 at j = 8) and values.fadeStop the stop. The lane duration stays the window; the next activation of "
-    "the same cue cuts the fade. An ANSK-only re-trigger inside a fade is refused (the frame order of op dispatch "
-    "and stage update is not modelled)")
+    "(seconds) at fadeStart + j / 60 for j = 1..fadeOutFrames (ANSK-only: 1 - j/8 frames, then the two advances of "
+    "that update, each t + 1 frame wrapped (loop mode != 0, the controller loop flag g+0x250) or clamped at the take "
+    "end L when t <= L <= t + 1 (0x466190), so only a take shorter than 3 frames differs from 3 - j/8, and a time "
+    "already past L (st012 spotLight_01, L = 0) is not wrapped; 0 at j = 8) and values.fadeStop the stop. The lane "
+    "duration stays the window; the next activation of the same cue cuts the fade. An ANSK-only re-trigger inside a "
+    "fade is refused (the frame order of op dispatch and stage update is not modelled)")
 
 
 def _read_score(data):
@@ -203,7 +205,7 @@ def _take_name(entry):
 
 def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_names=(), loop0="window",
                  loop2="lane", take_lengths=None, rate="unit", clip_lookup="exact", motion_entries=None,
-                 kind3="none", anmt_takes=None, take_fps=None):
+                 kind3="none", anmt_takes=None, take_fps=None, take_end_frames=None):
     """Return group activations for a linear replay of the ordinary PS4 stage track.
 
     ``loop0`` (default ``"window"`` = the previous behaviour, where a loop-mode 0 lane ends at its window):
@@ -229,7 +231,8 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
 
     ``kind3`` (default ``"none"``; only with ``rate="engine_double"``): ``"fade_driven"`` gives kind-3 records whose
     clip resolves to a take the activations of ``KIND3_FADE_RULE``. It needs ``anmt_takes`` (the take names with an
-    ANMT block) and ``take_fps`` ({take name: ANHD frames per second}).
+    ANMT block), ``take_fps`` ({take name: ANHD frames per second}) and ``take_end_frames`` ({take name: ANHD end
+    frame}, which the controller advance wraps or clamps against).
     """
     if not 0 < duration <= 3600 or not tempos:
         raise ValueError("Import the SIFAC soundtrack before building its stage cue program.")
@@ -245,7 +248,8 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
         raise ValueError("Choose a supported SIFAC kind-3 clip rule.")
     if clip_lookup == "engine":
         motion_entries = motion_entry_names(motion_entries)
-    if kind3 != "none" and (rate != "engine_double" or anmt_takes is None or take_fps is None):
+    if kind3 != "none" and (rate != "engine_double" or anmt_takes is None or take_fps is None
+                            or take_end_frames is None):
         raise ValueError("The kind-3 fade-driven clips need the engine take rate, the ANMT takes and the take frame "
                          "rates.")
     timeline = sifac_stage_timeline.read_timeline(raw)
@@ -360,7 +364,8 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
                     values["kind3Clip"] = "not_modelled"
                 else:
                     values.update(_kind3_values(take, mode, ordinal, onset, exact_onset, active_ms, fades,
-                                                anmt=take in anmt_takes, fps=take_fps.get(take)))
+                                                anmt=take in anmt_takes, fps=take_fps.get(take),
+                                                end=take_end_frames.get(take)))
             activation = {"id": f"{lane['id']}:{event['index']}", "label": cue["name"], "start": onset,
                           "duration": lane_stop - onset, "stageSourceCue": cue, "values": values}
             lane["events"].append(activation)
@@ -370,12 +375,26 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     return list(lanes.values())
 
 
-def _kind3_values(take, mode, ordinal, onset, exact_onset, active_ms, fades, *, anmt, fps):
+def _controller_advance(time, step, end, loop):
+    """One controller advance (eboot 0x466190, speed != 0): t' = t + speed x dt; when t <= L <= t' it wraps to
+    min(t' - L, L) (loop) or clamps to L; when t' <= 0 <= t it wraps to max(t' + L, 0) (loop) or clamps to 0. ANHD
+    frames, exact (the fade values and the step are dyadic)."""
+    advanced = time + step
+    if advanced != time and end >= time and advanced >= end:
+        return min(advanced - end, end) if loop else end
+    if advanced != time and time >= 0 and advanced <= 0:
+        return max(advanced + end, 0) if loop else Fraction(0)
+    return advanced
+
+
+def _kind3_values(take, mode, ordinal, onset, exact_onset, active_ms, fades, *, anmt, fps, end):
     """The ``KIND3_FADE_RULE`` values of one kind-3 activation; ``fades`` keeps (start, clip time, window stop,
     fade stop) per cue, exact."""
     if type(fps) not in (int, float) or not isfinite(fps) or not 0 < fps <= 1000:
         raise ValueError("The kind-3 fade-driven clips need the frame rate of every stage take.")
-    fps = Fraction(fps)
+    if type(end) not in (int, float) or not isfinite(end) or not 0 <= end <= 3600 * 1000:
+        raise ValueError("The kind-3 fade-driven clips need the end frame of every stage take.")
+    fps, end = Fraction(fps), Fraction(end)
     window = Fraction(active_ms + 34, 1000)
     expiry = ceil(window * _FPS)  # the first 60 Hz lane frame at or after the window expiry
     count = FADE_OUT_FRAMES
@@ -392,7 +411,13 @@ def _kind3_values(take, mode, ordinal, onset, exact_onset, active_ms, fades, *, 
         else:
             raise ValueError("A kind-3 stage cue with an ANSK-only clip re-triggers inside its fade-out, which the "
                              "kind-3 clip rule does not model.")
-        fade = [(1 - Fraction(j, count) + run_speed) / fps for j in range(1, count)] + [Fraction(0)]
+        fade = []
+        for j in range(1, count):
+            time = 1 - Fraction(j, count)  # the fade value written to the controller time, then the two advances
+            for _ in range(int(run_speed)):
+                time = _controller_advance(time, Fraction(1), end, mode != 0)
+            fade.append(time / fps)
+        fade.append(Fraction(0))
     fade_start = exact_onset + Fraction(expiry, _FPS)
     fades[ordinal] = exact_onset, clip_in, exact_onset + window, fade_start + Fraction(count, _FPS)
     return {"animationTake": take, "repeat": mode != 0, "clipIn": float(clip_in), "speed": float(run_speed),
