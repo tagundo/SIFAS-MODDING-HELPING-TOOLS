@@ -1,6 +1,8 @@
 """The report-only census of SIFAC camera-listener ops, from authored timelines and, when present, the originals."""
 
 from collections import Counter, defaultdict
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -8,9 +10,11 @@ from struct import pack, unpack
 import unittest
 import zipfile
 
-from tests.test_sifac_stage_flare import A, B, _btlb_files, _environments, _nested, _payload, _stages, _timeline
+from tests.test_sifac_stage_flare import (A, B, ORDER_CASES, _btlb_files, _environments, _nested, _payload, _stages,
+                                          _timeline, _timeline_refs, emu)
 from webtools.core import sifac_shader_table
-from webtools.core.sifac_source_op_census import census_source_ops
+from webtools.core.sifac_source_op_census import DEFAULT_NEAR_CLIP, census_source_ops
+from webtools.core.sifac_stage_flare import parse_flare_events
 
 
 def _f32(value):
@@ -23,6 +27,9 @@ SONG = _timeline([(0, [(0, 100, A), (0, 100, B), (800, 135, b""), (1400, 136, b"
 
 def _kinds(result, status=None):
     return Counter(f["kind"] for f in result["findings"] if status is None or f["status"] == status)
+
+
+LOCATION = ("kind", "status", "file", "track", "event", "opcode", "sourceFrame")
 
 
 class ShippedShapeTests(unittest.TestCase):
@@ -72,6 +79,21 @@ class FlareFindingTests(unittest.TestCase):
         self.assertEqual([(f.get("key"), f.get("fadeOut"), f["status"]) for f in fades],
                          [(1, 0.5, "warning"), (None, None, "warning")])
 
+    def test_the_creating_cue_is_the_decoder_s(self):
+        """One order with parse_flare_events: frame, then track, then the track's reference order."""
+        for name, (events, tracks, creators) in ORDER_CASES.items():
+            with self.subTest(name):
+                raw = _timeline_refs(events, tracks)
+                result = census_source_ops({"s": raw})
+                creates = [(f["track"], f["event"], f["key"]) for f in parse_flare_events(raw)
+                           if f["action"] == "create"]
+                self.assertEqual([(f["track"], f["event"], f["key"]) for f in result["findings"]
+                                  if f["kind"] == "flare"], creates)
+                self.assertEqual(result["flareKeys"], [key for _, _, key in creates])
+                unknown = {f["key"]: f["payload"] for f in result["findings"] if f["kind"] == "flareUnknownParameters"}
+                self.assertEqual(unknown, {key: payload.hex() for key, payload in creators.items()
+                                           if payload not in (A, B)})
+
     def test_a_short_flare_payload_is_reported_not_refused(self):
         result = census_source_ops({"s": _timeline([(0, [(0, 100, A[:40])])])})
         unknown, = [f for f in result["findings"] if f["kind"] == "flareUnknownParameters"]
@@ -90,6 +112,27 @@ class FlareFindingTests(unittest.TestCase):
             self.assertEqual([(f["key"], f["source"], f["rgba"]) for f in result["findings"]
                               if f["kind"] == "flareColorFallback"], fallbacks, stage)
             self.assertTrue(all(f["envId"] == stage for f in result["findings"] if f["kind"] == "flareColorFallback"))
+        # located at the key's first creating cue
+        result = census_source_ops({"s": SONG}, stage_id=19, stage_datas=stages, camera_env_datas=env)
+        fallback, = [f for f in result["findings"] if f["kind"] == "flareColorFallback"]
+        self.assertEqual([fallback[name] for name in LOCATION], ["flareColorFallback", "warning", "s", 0, 0, 100, 0])
+
+    def test_the_stage_is_checked_with_or_without_flares(self):
+        env = _environments([(1, [(0, b"\x8f\x76\xfa\xff")])])
+        stages = _stages([(1, 1)])
+        quiet = _timeline([(0, [(10, 135, b"")])])
+        result = census_source_ops({"s": quiet}, stage_id=1, stage_datas=stages, camera_env_datas=env)
+        self.assertEqual((result["colorChecked"], result["flareKeys"], _kinds(result)),
+                         (True, [], {"cameraModeLock": 1}))
+        for timeline in (quiet, SONG):
+            for stage, stage_datas, env_datas, message in ((999, stages, env, "not in the original stage data"),
+                                                           ("1", stages, env, "numeric ids"),
+                                                           (True, stages, env, "numeric ids"),
+                                                           (1, b"junk", env, "stage data table"),
+                                                           (1, stages, b"junk", "colour table")):
+                with self.subTest(stage=stage, flares=timeline is SONG), self.assertRaisesRegex(ValueError, message):
+                    census_source_ops({"s": timeline}, stage_id=stage, stage_datas=stage_datas,
+                                      camera_env_datas=env_datas)
 
 
 class NearClipFindingTests(unittest.TestCase):
@@ -107,6 +150,46 @@ class NearClipFindingTests(unittest.TestCase):
         self.assertEqual(values, [(40, _f32(0.02), _f32(0.02)), (60, -1.0, _f32(0.1))])
         unpaired, = [f for f in result["findings"] if f["kind"] == "nearClipUnpaired"]
         self.assertEqual((unpaired["sourceFrame"], unpaired["status"]), (60, "warning"))
+
+    def test_zero_and_below_give_the_default(self):
+        """0xb6e92 vcmpless v, 0 then vblendvps 0.1: 0.0 and -0.0 give 0.1; NaN is not <= 0 and stays."""
+        cases = [(0.0, DEFAULT_NEAR_CLIP), (-0.0, DEFAULT_NEAR_CLIP), (-1e-30, DEFAULT_NEAR_CLIP),
+                 (1e-30, _f32(1e-30)), (-math.inf, DEFAULT_NEAR_CLIP), (math.inf, None), (math.nan, None)]
+        for value, effective in cases:
+            with self.subTest(value=value):
+                payload = pack("<f", value)
+                result = census_source_ops({"s": _timeline([(0, [(10, 130, payload), (20, 131, b"")])])})
+                found, = [f for f in result["findings"] if f["kind"] == "nearClipValue"]
+                finite = _f32(value) if math.isfinite(value) else None
+                self.assertEqual((found["value"], found["effectiveNear"], found["payload"]),
+                                 (finite, effective, payload.hex()))
+                window, = [f for f in result["findings"] if f["kind"] == "nearClipWindow"]
+                self.assertEqual(window["value"], finite)
+        self.assertEqual(DEFAULT_NEAR_CLIP, _f32(0.1))
+
+
+class FindingShapeTests(unittest.TestCase):
+    def test_every_finding_has_one_shape_and_is_plain_json(self):
+        nan = _payload(0, 2, math.nan, 0, 1.1, 0, 1.0, 0.35, 2, math.inf, 0)
+        song = _timeline([(0, [(0, 100, nan), (0, 100, A), (5, 101, pack("<if", 1, math.nan)),
+                               (6, 130, pack("<f", math.nan)), (7, 135, b"")])])
+        env = _environments([(19, [(0, b"\x80\x80\x80\xff")])])
+        result = census_source_ops({"bad": b"BTL\0", "s": song}, stage_id=19, stage_datas=_stages([(19, 19)]),
+                                   camera_env_datas=env)
+        self.assertEqual(_kinds(result), {"timelineUnreadable": 1, "flareUnknownParameters": 1, "flare": 2,
+                                          "flareFadeOut": 1, "nearClipValue": 1, "nearClipUnpaired": 1,
+                                          "nearClipWindow": 1, "cameraModeLock": 1, "flareColorFallback": 1})
+        for finding in result["findings"]:
+            self.assertEqual(list(finding)[:len(LOCATION)], list(LOCATION), finding["kind"])
+            self.assertEqual(list(finding)[-1], "note")
+        unreadable, = [f for f in result["findings"] if f["kind"] == "timelineUnreadable"]
+        self.assertEqual([unreadable[name] for name in LOCATION[2:]], ["bad", None, None, None, None])
+        json.dumps(result, allow_nan=False)
+        unknown, = [f for f in result["findings"] if f["kind"] == "flareUnknownParameters"]
+        self.assertEqual((unknown["fields"]["intensity"], unknown["fields"]["scale"], unknown["payload"]),
+                         (None, None, nan.hex()))
+        fade, = [f for f in result["findings"] if f["kind"] == "flareFadeOut"]
+        self.assertEqual((fade["key"], fade["fadeOut"]), (1, None))
 
 
 class NeverRefusesTests(unittest.TestCase):
@@ -133,6 +216,28 @@ def _file(variable):
 _SONGS = _file("SIFAC_TEST_SONG_ARCHIVE")
 _CAMERA = _file("SIFAC_TEST_CAMERA_LIVE_COMMON_PAC")
 _COMMON = _file("SIFAC_TEST_COMMON_UNPACKED_PAC")
+_EBOOT = _file("SIFAC_TEST_EBOOT")
+
+
+@unittest.skipUnless(_EBOOT and emu.available(), "Set SIFAC_TEST_EBOOT and install unicorn and capstone.")
+class EbootNearClipTests(unittest.TestCase):
+    def test_effective_near_is_the_setter_s(self):
+        """Run the clamp of the near setter 0xb6e70 (0xb6e7f..0xb6ead: 0.1 from 0x5e8df8, vcmpless, vblendvps)."""
+        machine = emu.Machine(_EBOOT.read_bytes(), ())
+        machine.cover(0xB6E7F, 0xB6EAD)
+        machine.write(emu.STACK_GUARD_GOT, pack("<Q", emu.SCRATCH))       # 0xb6ea3 reads the stack guard
+        self.assertEqual(machine.read(0x5E8DF8, 4), pack("<f", 0.1))
+        for value in (0.0, -0.0, -1e-30, 1e-30, 0.02, -1.0, 400.0, math.inf, -math.inf, math.nan):
+            with self.subTest(value=value):
+                payload = pack("<f", value)
+                machine.run(0xB6E7F, 0xB6EAD, registers=[(emu.UX.UC_X86_REG_XMM0, unpack("<I", payload)[0]),
+                                                         (emu.UX.UC_X86_REG_RBP, emu.STACK + 0x1000)])
+                near = pack("<I", machine.uc.reg_read(emu.UX.UC_X86_REG_XMM0) & 0xFFFFFFFF)
+                self.assertEqual(near, pack("<f", 0.1) if value <= 0 else payload)
+                result = census_source_ops({"s": _timeline([(0, [(10, 130, payload)])])})
+                found, = [f for f in result["findings"] if f["kind"] == "nearClipValue"]
+                eboot = unpack("<f", near)[0]
+                self.assertEqual(found["effectiveNear"], eboot if math.isfinite(eboot) else None)
 
 
 @unittest.skipUnless(_SONGS, "Set SIFAC_TEST_SONG_ARCHIVE to the song pack zip.")
