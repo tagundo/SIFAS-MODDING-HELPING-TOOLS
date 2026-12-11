@@ -1,5 +1,5 @@
 """r21 stage texture rules: named program textures without a file stay unbound (M8/M9), the BTX cube flag and the
-water/sea environment term (E1-E5), and float32 vertex UVs (E10-E14)."""
+water/sea environment term (E1-E6), and float32 vertex UVs (E11-E14)."""
 
 from functools import lru_cache
 import os
@@ -110,7 +110,7 @@ class UnboundTextureTests(unittest.TestCase):
 
 
 class EnvironmentPlanTests(unittest.TestCase):
-    """r21 E1-E5 per material: cubes bind, sea-1011 is ledgered, a one-value 2D texture is a constant with two
+    """r21 E1-E6 per material: cubes bind, sea-1011 is ledgered, a one-value 2D texture is a constant with two
     premises, other 2D textures are dropped, and a fileless term is exact only with gEnvironmentColor.xyz = 0."""
 
     files = {"cubemap": _btx(4, [WHITE], cube=1), "colchip_white": _btx(8, [WHITE, WHITE]), "see_mask": _btx(4, [RAMP])}
@@ -197,7 +197,7 @@ class OriginalStageTextureRuleTests(unittest.TestCase):
             self.assertEqual(_stage(name)["unboundTextures"], [], name)
 
     def test_water_and_sea_environment_plans(self):
-        """r21 E2-E5 and the one fileless case they do not cover (st109 kawazoko_mt, gEnvironmentColor (1, 0, 0))."""
+        """r21 E2-E6 and the one fileless case they do not cover (st109 kawazoko_mt, gEnvironmentColor (1, 0, 0))."""
         plans = {}
         for name in ("st003", "st006", "st018", "st106", "st109", "st110"):
             for material, plan in _stage(name)["environmentPlans"].items():

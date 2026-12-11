@@ -53,7 +53,7 @@ _PROGRAM_UV = {**{f"ll3model-{key}": (True, True) for key in ("000", "001", "010
                "ll3model_nofog-00": (True, True), "ll3monitor": (True, False), "water": (True, False),
                "sea": (True, False), "fur_simple-0": (False, False)}
 VERTEX_UV_RULE = (
-    "SIFAC stage vertex UVs (r21 E10-E14): the decoder layout equals the engine's for all 3293 stage meshes; UVs are "
+    "SIFAC stage vertex UVs (r21 E11-E14): the decoder layout equals the engine's for all 3293 stage meshes; UVs are "
     "float32 in the source and stay float32 end to end, unclamped and unedited. st005 Trus_mesh holds 26 uv0 rows up "
     "to about 5.8e12 (float16 would make them inf) and st002 wall meshes hold uv1 up to about 6.7e4; both are "
     "original data, so a magnitude refusal or a float16 store is wrong. uv1 is never read by the st002 pixel "
