@@ -115,7 +115,9 @@ def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names):
                            "bindings": spotlight_bindings(effect, node_names, material_names),
                            "motion": motion if motion in take_names else None,
                            "repeat": repeat, "clipIn": phase if repeat else 0.,
-                           "sourceOrder": event["values"].get("sourceCueOrder", [len(result), 0])})
+                           "sourceOrder": event["values"].get("sourceCueOrder", [len(result), 0]),
+                           # compile_cues(rate="engine_double") marks the kind-3 clip time it does not replay at 1x.
+                           **({"kind3Clip": event["values"]["kind3Clip"]} if "kind3Clip" in event["values"] else {})})
             phase += duration
     return sorted(result, key=lambda event: (event["start"], event["sourceOrder"]))
 

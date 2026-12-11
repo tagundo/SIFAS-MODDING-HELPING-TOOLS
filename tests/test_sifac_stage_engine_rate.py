@@ -359,6 +359,34 @@ class MaterialActivationSpeedTests(unittest.TestCase):
         self.assertEqual(_material_curves(takes, events, 4., activation_speed=True), _material_curves(takes, events, 4.))
 
 
+class Kind3ConsumerTests(unittest.TestCase):
+    """The 1x transform and spotlight rotation samplers refuse engine-rate kind-3 clips instead of replaying them."""
+
+    def test_build_motion_curves_refuses_a_fade_driven_kind3_take(self):
+        from types import SimpleNamespace as NS
+        from tests.test_sifac_native_stage import _fixture
+        from webtools.core import sifac_native_stage
+        model, png, _, _, _ = _fixture()
+        stage = sifac_native_stage.build_hierarchy(model, {"Paint": png})
+        stage["motionTakes"] = [NS(name="Spot", tracks=[NS(bone_name="MovingPanel", translation=[(0, (1, 2, 5))],
+                                                           rotation=[], scale=[])])]
+        stage["materialTakes"] = [{"name": "Spot"}]
+        event = {"start": 1., "duration": 1., "values": {"animationTake": "Spot"}, "stageSourceCue": {"loopMode": 3}}
+        self.assertTrue(sifac_native_stage.build_motion_curves(stage, [{"events": [event]}], 4))
+        event["values"]["kind3Clip"] = "run_then_fade"
+        with self.assertRaisesRegex(ValueError, "fade-driven kind-3"):
+            sifac_native_stage.build_motion_curves(stage, [{"events": [event]}], 4)
+
+    def test_spotlight_rotations_refuse_an_engine_rate_kind3_cue(self):
+        from tests.test_sifac_stage_spotlight_motion import _stage_and_cues
+        from webtools.core import sifac_native_stage
+        stage, cues = _stage_and_cues([(1., 2.5)])
+        self.assertTrue(sifac_native_stage.build_motion_curves(stage, cues, 6.))
+        cues[0]["events"][0]["values"]["kind3Clip"] = "not_modelled"
+        with self.assertRaisesRegex(ValueError, "engine-rate kind-3"):
+            sifac_native_stage.build_motion_curves(stage, cues, 6.)
+
+
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 
 

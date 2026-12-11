@@ -422,6 +422,10 @@ def build_motion_curves(stage, cue_tracks, duration):
             take = event["values"].get("animationTake")
             if take not in takes or event["duration"] <= 0 or event["start"] >= duration:
                 continue
+            if "kind3Clip" in event["values"]:
+                # compile_cues(kind3="fade_driven"): the clip time is the cue fade value, not a free-running take.
+                raise ValueError(f"Stage take '{take}' is a fade-driven kind-3 clip, which these transform curves do "
+                                 "not sample.")
             if take not in cached:
                 if any(track.bone_name in repeated for track in takes[take].tracks):
                     raise ValueError(f"Stage take '{take}' names a repeated stage joint.")

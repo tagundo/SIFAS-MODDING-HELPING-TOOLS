@@ -198,6 +198,9 @@ def build_rotation_curves(stage, cue_tracks, duration, path_by_name, basis):
             continue
         if not window["repeat"] or window["motion"] in material_takes:
             raise ValueError("SIFAC spotlight rotation needs the source clip's removal behavior.")
+        if "kind3Clip" in window:
+            raise ValueError("SIFAC spotlight rotation of an engine-rate kind-3 cue runs at 2x and then follows its "
+                             "cue fade, which this rotation sampler does not model.")
         for name in _targets(window["bindings"], nodes) & take["rotations"].keys():
             poses[name].append((window, take, first, last))
 
