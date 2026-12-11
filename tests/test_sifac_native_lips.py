@@ -21,6 +21,25 @@ class NativeSifacLipsTests(unittest.TestCase):
         self.assertEqual([(cue["sourceShape"], cue["sourceFrame"], cue["sourceDurationFrames"]) for cue in cues],
                          [(1, 0, 30), (2, 30, 12), (3, 42, 120)])
 
+    def test_phoneme_lead_moves_cues_earlier_only_when_asked(self):
+        tracks = pack("<8I", 15, 1, 2, 0, 15, 10, 2, 16)
+        refs = pack("<8I", 1, 0, 1, 24, 1, 48, 1, 72)
+        rows = b"".join(pack("<IIHHIIi", start, span, 5, 8, 0, shape, -1) for start, span, shape in (
+            (0, 30, 1), (32, 10, 6), (30, 12, 2), (42, 120, 3)))
+        data = pack("<4s5I", b"BTL\0", 2, 4, 4, 0, 0) + tracks + refs + rows
+        clock = {"performer_id": 9, "audio_lead": 2400, "duration": 4.}
+        self.assertEqual(lips.lyrics(data, **clock, phoneme_lead_ms=0), lips.lyrics(data, **clock))
+        lead = lips.lyrics(data, **clock, phoneme_lead_ms=lips.SOURCE_PHONEME_LEAD_MS)
+        self.assertEqual([round(cue["start"], 6) for cue in lead], [2.22, 2.72, 2.92])
+        self.assertEqual([round(cue["duration"], 6) for cue in lead], [.5, .2, 1.08])  # no longer cut by 4 s
+        self.assertEqual([cue["sourceFrame"] for cue in lead], [0, 30, 42])
+        early = lips.lyrics(data, performer_id=9, audio_lead=100, duration=4., phoneme_lead_ms=180)
+        self.assertEqual(early[0]["start"], 0.)
+        self.assertAlmostEqual(early[0]["duration"], .5 - .08)
+        for value in (-1, 1001, 1.5, True, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "phoneme lead"):
+                lips.lyrics(data, **clock, phoneme_lead_ms=value)
+
     def test_explicit_personal_lane_keeps_original_performer_and_plan_identity(self):
         # Chara 11 (Aqours) owns lane 2; lane 12 belongs to chara 22 (Saint Snow).
         tracks = pack("<12I", 15, 1, 1, 0, 15, 2, 1, 8, 15, 12, 1, 16)

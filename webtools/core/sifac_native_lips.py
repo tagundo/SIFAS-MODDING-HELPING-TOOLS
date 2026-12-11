@@ -16,6 +16,10 @@ _TIMING = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0., "blendIn"
 _EASE_FIELDS = ("easeIn", "easeOut")
 _JOIN_FIELDS = ("easeInStart", "easeOutEnd")
 _JOIN_PLAN = "sifac-lip-plan/3"
+# The game plays the lyrics timeline 180 ms ahead of the song clock: the character listener stores 0xb4 at +0x8c
+# (eboot 0x9b164) and seeks its +0x388 player to t + 0xb4 ms (0x9b35d, 0x9b3c2) while +0x360 gets t (R9: the
+# +0x388 player is the op 5 lyrics timeline). So each phoneme starts and ends 180 ms before its frame time.
+SOURCE_PHONEME_LEAD_MS = 180
 
 
 def _default_lane(performer_id):
@@ -29,12 +33,18 @@ def _personal_lane(performer_id, lyrics_lane):
     return lane
 
 
-def lyrics(raw, *, performer_id, audio_lead, duration, lyrics_lane=None):
-    """Place the original selected phoneme intervals on the original sound clock."""
+def lyrics(raw, *, performer_id, audio_lead, duration, lyrics_lane=None, phoneme_lead_ms=0):
+    """Place the original selected phoneme intervals on the original sound clock.
+
+    ``phoneme_lead_ms`` (default 0, the unchanged clock) moves every phoneme earlier by that many milliseconds;
+    SOURCE_PHONEME_LEAD_MS (180) is the game's own lead. A cue moved before the soundtrack start begins at 0.
+    """
     _default_lane(performer_id)
     if (type(audio_lead) is not int or not 0 <= audio_lead <= 3_600_000 or
             type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 3600):
         raise ValueError("Choose the SIFAC singer, score lead, and soundtrack duration.")
+    if type(phoneme_lead_ms) is not int or not 0 <= phoneme_lead_ms <= 1000:
+        raise ValueError("Choose a phoneme lead from 0 to 1000 ms.")
     lane = _personal_lane(performer_id, lyrics_lane)
     tracks = sifac_stage_timeline.read_timeline(raw)
     personal = [row for row in tracks if row["kind"] == 15 and row["id"] == lane]
@@ -60,8 +70,9 @@ def lyrics(raw, *, performer_id, audio_lead, duration, lyrics_lane=None):
         shape, _ = _EVENT.unpack(payload)
         if shape not in _PHONEMES:
             raise ValueError(f"SIFAC mouth pose {shape} has no native mapping.")
-        start = audio_lead / 1000 + row["sourceFrame"] / 60
+        start = (audio_lead - phoneme_lead_ms) / 1000 + row["sourceFrame"] / 60
         stop = min(duration, start + row["sourceDuration"] / 60)
+        start = max(0., start) if phoneme_lead_ms else start
         if stop > start:
             label, index = _PHONEMES[shape]
             cues.append({"start": start, "duration": stop - start, "label": label, "index": index,
