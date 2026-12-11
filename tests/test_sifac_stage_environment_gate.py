@@ -25,10 +25,17 @@ class ProgramRuleTests(unittest.TestCase):
         self.assertIs(source.environment_program_samples(_rows("ll3model-00003000", "ll3model-10003000")), True)
 
     def test_unknown_programs_are_not_guessed(self):
-        for slots in (_rows("water-01"), _rows("sea-1000"), _rows("ll3model_nofog-00000000"), _rows("ll3model-000"),
+        for slots in (_rows("water-02"), _rows("sea-1001"), _rows("ll3model_nofog-00000000"), _rows("ll3model-000"),
                       _rows("ll3model-0000300"), _rows("ll3model-00003000", "ll3model-10000000"),
-                      _rows("ll3model-10000000", "water-01"), {}, {"madSpecularByShader": [{"shader": "x"}]}):
+                      _rows("ll3model-10000000", "water-01"), _rows("sea-1000", "water-01"), {},
+                      {"madSpecularByShader": [{"shader": "x"}]}):
             self.assertIsNone(source.environment_program_samples(slots), slots)
+
+    def test_archive_checked_programs(self):
+        self.assertIs(source.environment_program_samples(_rows("sea-1000")), False)
+        for program in ("sea-1011", "water-00", "water-01", "water-11"):
+            self.assertIs(source.environment_program_samples(_rows(program)), True, program)
+        self.assertIs(source.environment_program_samples(_rows("sea-1000", "ll3model-10000000")), False)
 
 
 class StageModelGateTests(unittest.TestCase):
@@ -39,7 +46,7 @@ class StageModelGateTests(unittest.TestCase):
                      NS(name="no_rows", env_tex="sky", specular_tex=""),
                      NS(name="plain", env_tex="", specular_tex="")]
         colors = {"sample": _rows("ll3model-00003000"), "no_sample": _rows("ll3model-10000000"),
-                  "water": _rows("water-01"), "no_rows": {}, "plain": _rows("ll3model-00000000")}
+                  "water": _rows("water-02"), "no_rows": {}, "plain": _rows("ll3model-00000000")}
 
         def parse(data, name, bmarc, *, native, material_colors, bind_palettes):
             material_colors.update({key: dict(value) for key, value in colors.items()})
@@ -53,30 +60,27 @@ class StageModelGateTests(unittest.TestCase):
                          {"sample": "cubemap", "no_sample": None, "water": "sky", "no_rows": "sky", "plain": None})
         self.assertEqual(out["no_sample"]["specularTexture"], "spec")
         self.assertEqual(notes, [
-            "Environment cubes dropped because the bound ll3model pixel program does not sample tEnvMap: no_sample",
+            "Environment cubes dropped because the bound pixel program does not sample tEnvMap: no_sample",
             "Environment cubes kept as bound because the bound pixel program could not be checked: no_rows, water"])
 
 
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 _SH_CUSTOM = os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC")
 _SH_CUSTOM_SHA256 = "d96d2034123726698dfd9d1e3fe690837a0bf39a0a4b344c8f2268b6cfe83ad1"
-# Per original stage PAC: (materials whose cube is dropped, materials kept without a known ll3model program).
-# st102-st104 are refused by the import (duplicate BML material names) and not listed.
+# Per original stage PAC: (materials whose cube is dropped, materials kept without a checked pixel program).
 _GATED = {
-    "st003": (["sand_stage_mt"], ["ocean", "ocean2"]),
+    "st003": (["sand_stage_mt"], []),
     "st004": (["metal1_mt"], []),
     "st005": (["Darkwall_mt", "LaserBox_mt", "rogo_circle_mt"], []),
-    "st006": ([], ["water01_mt", "water02_mt"]),
     "st009": (["st09_yuka_mt"], []),
     "st011": (["stndgrass_mt", "syanderia_mt"], []),
     "st013": (["building_mt", "stage_glow_top_mt"], []),
-    "st018": (["ocean"], ["river_bottom"]),
+    "st018": (["ocean"], []),
     "st102": (["st_stairs_001", "truss_plane"], []),
     "st103": (["st_stairs_001", "truss_01", "truss_joint_01", "truss_parts", "window"], []),
     "st104": (["sky", "st_stairs_001", "window"], []),
-    "st106": (["traspole_mt"], ["sea_mt", "waterlight_mt"]),
+    "st106": (["traspole_mt", "waterlight_mt"], []),
     "st109": (["grass2_mt"], []),
-    "st110": ([], ["water_mt"]),
 }
 
 

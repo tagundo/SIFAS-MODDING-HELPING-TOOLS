@@ -35,6 +35,10 @@ _MATERIAL_CHANNELS = {4, 5, 6, 9}
 # d96d2034...): st011 syanderia_mt binds ll3model-10000000, which never reads tEnvMap; dairiseki_mt binds
 # ll3model-00003000, which does.
 _LL3MODEL_PROGRAM = re.compile(r"ll3model-([0-9]{8})")
+# The other pixel programs that original stages bind with a MAD environment cube, and whether they declare tEnvMap
+# (in all of their variants: True, in none: False), read from the same sh_custom.pac with
+# sifac_shader_archive.read_program_inputs: st106 waterlight_mt binds sea-1000, which declares no tEnvMap.
+_ARCHIVE_ENV_PROGRAMS = {"sea-1000": False, "sea-1011": True, "water-00": True, "water-01": True, "water-11": True}
 _PROGRAM_ROWS = ("gEmissionByShader", "gEnvironmentByShader")
 
 
@@ -330,17 +334,21 @@ def read_common_song_movie(path, music_id, stage_id=None):
 
 
 def environment_program_samples(slots):
-    """Whether the ll3model pixel program(s) of a MAD material's color rows sample tEnvMap.
+    """Whether the pixel program(s) of a MAD material's color rows sample tEnvMap.
 
-    Returns True or False, or None when no program is recorded, a program is not an ll3model-DDDDDDDD name, or the
-    bound programs disagree (the caller then keeps the MAD cube binding as before).
+    Returns True or False, or None when no program is recorded, a program is neither an ll3model-DDDDDDDD name nor
+    one of the archive-checked programs, or the bound programs disagree (the caller then keeps the MAD cube binding
+    as before).
     """
     answers = set()
     for program in {row["shader"] for key in _PROGRAM_ROWS for row in slots.get(key, [])}:
         match = _LL3MODEL_PROGRAM.fullmatch(program)
-        if match is None:
+        if match is not None:
+            answers.add(match.group(1)[4] != "0")
+        elif program in _ARCHIVE_ENV_PROGRAMS:
+            answers.add(_ARCHIVE_ENV_PROGRAMS[program])
+        else:
             return None
-        answers.add(match.group(1)[4] != "0")
     return answers.pop() if len(answers) == 1 else None
 
 
@@ -378,7 +386,7 @@ def _stage_model(packs, native, bmarc, *, material_colors=None, bind_palettes=No
                 colors[material.name]["specularTexture"] = _texture_name(material.specular_tex)
         material_colors.update(colors)
         if notes is not None and dropped:
-            notes.append("Environment cubes dropped because the bound ll3model pixel program does not sample "
+            notes.append("Environment cubes dropped because the bound pixel program does not sample "
                          "tEnvMap: " + ", ".join(sorted(dropped)))
         if notes is not None and unknown:
             notes.append("Environment cubes kept as bound because the bound pixel program could not be "
