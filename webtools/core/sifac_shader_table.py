@@ -1156,24 +1156,39 @@ def constant_source(name, mad_props):
     return {"from": "UNRESOLVED", "detail": "not in the eboot uniform registry nor a MAD property of the scanned stages"}
 
 
+# Default textures (ANALYSIS2 4.1, deftex-3/7/8).
+DEFAULT_TEXTURES = ("No default texture comes from common_shader_tex.pac: its black, white and normaldef (entries 0..2) "
+                    "are never bound, because the only reader of the manager array (0xe04098 +0xb8) is 0x241690, always "
+                    "at index + 3 (the cell entries, for character tCellLookAt). The engine's missing-texture defaults are "
+                    "its own builtin textures (0x452bd0: white, black, gray, normalmap_default, transparencyWhite/Black, "
+                    "environmentCube_default); the material loader presets material slots 0 and 2-5 to builtin white "
+                    "(0x460b4a..0x460b78), and slots 2-5 feed tBuiltin* samplers, which no sh_custom program declares.")
+FILELESS_RECORD = ("A MAD texture record without a file name (+4 = 0) sets sampler state only, no texture "
+                   "(0x462bf0..0x462bf9); what such a sampler reads when a variant samples it is open (ANALYSIS2 4.3).")
+
+
 def texture_source(name, mad_slots, mad_filled):
     if name == "tColorMap0":
         return {"from": "MATE texture stage 0", "detail": "0x46ecc0: stage list 0x63dfc0, stage 0 -> 0x482740 stores "
-                "ctx+0x5b8+8*slot, slot 0 = tColorMap0 (registry 0x48e182); key bit0 = M+0xf0 != 0 (C19, NOTES 1)"}
+                "ctx+0x5b8+8*slot, slot 0 = tColorMap0 (registry 0x48e182); key bit0 = M+0xf0 != 0 (C19, NOTES 1). "
+                "Material slot 0 is preset to builtin white (0x460b4a); the reader of id 0x34 is open (ANALYSIS2 4.3)."}
     if name in mad_slots:
         d = {"from": "MAD texture table by slot name", "detail": "MAD texture row 0x30: +0 file hash (0 = empty slot), "
-             "+4 file name ptr, +0xc slot name ptr, +0x10.. sampler bytes", "stagesListingSlot": mad_slots[name],
-             "stagesWithNonEmptySlot": mad_filled.get(name, [])}
+             "+4 file name ptr, +0xc slot name ptr, +0x10.. sampler bytes; bound by sampler name (0x462721), a type-1 "
+             "record also fills material slot 6 (tBuiltinNormalMap). " + FILELESS_RECORD,
+             "stagesListingSlot": mad_slots[name], "stagesWithNonEmptySlot": mad_filled.get(name, [])}
         if name == "tCellLookAt":
-            d["alsoEngine"] = ("eboot 0x2f385 / 0x2ff34: call 0x46e8e0(M, 2, 'tCellLookAt', handle, 0xa) with handle = "
-                               "[global 0xe04098]->(+0xb8)[M.cellType + 3] (0x241690); common_shader_tex.pac entries 3..6 "
-                               "are cell..cell3 (index + 3 matches); the table filler is not traced (PARTIAL)")
+            d["alsoEngine"] = ("characters only: 0x2f0a0 binds common_shader_tex.pac cell[index + 3] (0x241690; index 0 "
+                               "= 'cell' in normal play, cell1..cell3 only in the debug character viewer 0x2feb0) as "
+                               "tCellLookAt in material slot 0xa (0x2f396). Stages never sample it: it is sampled only with "
+                               "key bit 0x10, no stage program declares it, and all 1,188 stage MAD tCellLookAt records "
+                               "have no file, so they set sampler state only.")
         return d
     if name in REGISTRY:
         cat = next((c for p, c in ENGINE_CAT if re.match(p, name)), "engine")
         return {"from": cat, "registry": REGISTRY[name]}
     return {"from": "UNRESOLVED", "detail": "sampler name is neither MATE stage 0, a MAD slot of the scanned stages, nor in "
-            "the eboot registry"}
+            "the eboot registry. " + DEFAULT_TEXTURES}
 
 
 # eboot 0x4eef60 (rdi = ctx+0x30, R18 d1/shading/f_4eef60.asm); names from the registry fields
@@ -1467,11 +1482,11 @@ def _common_shader_tex(ct, programs):
                "bytesPerPixel": (e["size"] - 0x40) / (w * h) if w and h else None}
         if e["name"].startswith("cell"):
             row["referencedBy"] = {"sampler": "tCellLookAt", "programsDeclaringIt": declaring,
-                                   "binding": "eboot 0x2f385/0x2ff34 (index cellType + 3 via 0x241690); PARTIAL: table filler not traced"}
+                                   "binding": "characters only: 0x2f0a0 binds cell[index + 3] (0x241690, callers 0x2f378 / "
+                                              "0x2ff27) to tCellLookAt in material slot 0xa (0x2f396); 'cell' in normal "
+                                              "play, cell1..cell3 only in the debug character viewer (0x2feb0)"}
         else:
-            row["referencedBy"] = {"sampler": None, "binding": "UNRESOLVED: no program sampler carries this name; eboot creates "
-                                   "default textures named 'white'/'black' at 0x4542dd/0x454308 (call 0x43ed80) from rodata "
-                                   "colours - whether these pac entries are used is not traced"}
+            row["referencedBy"] = {"sampler": None, "binding": "never bound (ANALYSIS2 4.1). " + DEFAULT_TEXTURES}
         rows.append(row)
     return rows
 
@@ -1951,6 +1966,26 @@ def _mad_binding(key, sh, prog, problems, binding):
     return sorted(n for n in names if n not in REGISTRY and n not in declared), absent
 
 
+def _fileless_samplers(sh, prog, rows, binding):
+    """Samplers the program declares that the MAD shader entry gives no file (ANALYSIS2 4.1, A11): a record without a
+    file name (+4 = 0) sets sampler state only (0x462bf0..0x462bf9), and with no record nothing binds the name. Engine
+    samplers (tColorMap0, registry names) are left out. 'sampled' = a reachable variant samples it, whose value is
+    open (ANALYSIS2 4.3); the gate counts these and does not fail on them."""
+    files = {}
+    for t in sh["textures"]:
+        if t["slot"]:
+            files[t["slot"]] = files.get(t["slot"], False) or t["file"] is not None
+    sampled = {s.split("@", 1)[0] for v in rows for s in v["samples"]}
+    out = []
+    for name in sorted(prog["samplers"]):
+        if name == "tColorMap0" or name in REGISTRY or files.get(name):
+            continue
+        row = {"sampler": name, "record": "no file" if name in files else "no record", "sampled": name in sampled}
+        binding["filelessSamplers"]["sampled" if row["sampled"] else "declaredOnly"][name] += 1
+        out.append(row)
+    return out
+
+
 def _material_curve_check(curves, problems):
     """BMA material curve codes of the stage (read_stage_mad 'materialCurves'): a problem per code 7, 8, 13 or 14."""
     if curves is None:
@@ -1977,13 +2012,15 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
 
     'madBinding' (ANALYSIS2 3.1, A10): MAD property rows dropped because the program does not declare them, declared
     parameters no row gives (absent_param) and the BMA material curve codes. A property that names a registry
-    constant, an absent parameter with a non-zero default and BMA code 7, 8, 13 or 14 are problems."""
+    constant, an absent parameter with a non-zero default and BMA code 7, 8, 13 or 14 are problems. It also counts
+    the declared samplers the MAD gives no file (ANALYSIS2 4.1, A11; _fileless_samplers), without failing on them."""
     cov = load_coverage() if cov is None else cov
     feats_cov = cov["features"]
     default = cov["default"]
     mats_out, errors = [], []
     binding = {"shaderEntries": 0, "properties": 0, "dropped": collections.Counter(),
-               "registryNamed": collections.Counter(), "absent": {}}
+               "registryNamed": collections.Counter(), "absent": {},
+               "filelessSamplers": {"sampled": collections.Counter(), "declaredOnly": collections.Counter()}}
     shaders = mad["shaders"]
     header_flags = _header_flags(mad)
     by_material = None
@@ -2044,7 +2081,8 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
                                    "shgData": prog["shgData"], "sarcMask": prog["sarcMask"],
                                    "variants": prog["variantCount"], "reachableVariants": len(rv), "constraints": rules,
                                    "madProperties": len(sh["props"]), "madPropertiesDropped": dropped,
-                                   "absentParams": absent})
+                                   "absentParams": absent,
+                                   "filelessSamplers": _fileless_samplers(sh, prog, rv, binding)})
             per = {}
             for v in rv:
                 for f in v["features"]:
@@ -2094,6 +2132,7 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
                    "dropped": dict(sorted(binding["dropped"].items(), key=lambda kv: (-kv[1], kv[0]))),
                    "registryNamed": dict(sorted(binding["registryNamed"].items())),
                    "absent": {n: {**r, "programs": sorted(r["programs"])} for n, r in sorted(binding["absent"].items())},
+                   "filelessSamplers": {k: dict(sorted(c.items())) for k, c in binding["filelessSamplers"].items()},
                    "materialCurves": _material_curve_check(mad.get("materialCurves"), problems)}
     return {"schema": GATE_SCHEMA, "source": mad.get("source"), "table": table["inputs"]["sh_custom.pac"],
             "coverageMap": cov.get("ledgers"), "engineKeyBits": engine, "materials": mats_out, "features": summary,
@@ -2171,6 +2210,9 @@ def _cmd_gate(a):
             b["properties"], b["shaderEntries"], ", ".join("%s %d" % kv for kv in b["dropped"].items()) or "none"))
         print("absent declared parameters:", ", ".join("%s %d (%s)" % (n, r["entries"], r["from"])
                                                        for n, r in b["absent"].items()) or "none")
+        fileless = b["filelessSamplers"]
+        print("declared samplers with no MAD file: sampled by a reachable variant %s; declared only %s" % tuple(
+            ", ".join("%s %d" % kv for kv in fileless[k].items()) or "none" for k in ("sampled", "declaredOnly")))
         curves = b["materialCurves"]
         print("BMA material curve codes:", ", ".join("%s x%d" % (c, r["channels"]) for c, r in curves["codes"].items())
               if curves["checked"] else "not checked")

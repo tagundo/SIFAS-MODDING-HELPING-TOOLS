@@ -398,6 +398,39 @@ class SyntheticGate(unittest.TestCase):
         del curved["materialCurves"]["codes"]["13"]
         self.assertEqual(T.gate_exit_code(self.report(curved)), 0)
 
+    def test_declared_samplers_without_a_file_are_counted(self):
+        """ANALYSIS2 4.1 / A11: a declared sampler the MAD gives no file is counted, split by whether a reachable
+        variant samples it; engine samplers are left out and nothing fails."""
+        table = copy.deepcopy(self.table)
+        prog = table["programs"]["testfx-01"]
+        prog["samplers"].update({"tMaskMap": {}, "tLightMap": {}, "tShadowMap": {}})
+        rep = T.gate(self.mad, table, T.load_coverage())
+        mats = {m["material"]: m for m in rep["materials"]}
+        self.assertEqual(mats["env_mt"]["programs"][0]["filelessSamplers"],
+                         [{"sampler": "tLightMap", "record": "no record", "sampled": False},
+                          {"sampler": "tMaskMap", "record": "no file", "sampled": False}])
+        self.assertEqual(rep["madBinding"]["filelessSamplers"],
+                         {"sampled": {}, "declaredOnly": {"tLightMap": 4, "tMaskMap": 4}})
+        self.assertEqual(T.gate_exit_code(rep), 0)
+        for row in prog["variants"]:
+            row["samples"].append("tMaskMap@0x40:r:2d")
+        rep = T.gate(self.mad, table, T.load_coverage())
+        self.assertEqual(rep["madBinding"]["filelessSamplers"],
+                         {"sampled": {"tMaskMap": 4}, "declaredOnly": {"tLightMap": 4}})
+        self.assertEqual(T.gate_exit_code(rep), 0)
+
+    def test_default_texture_wording(self):
+        """ANALYSIS2 4.1 / A11: no pac default texture, tCellLookAt is for characters, file-less records set sampler
+        state only."""
+        cell = T.texture_source("tCellLookAt", {"tCellLookAt": ["st011"]}, {})
+        self.assertTrue(cell["alsoEngine"].startswith("characters only"))
+        self.assertIn("0x462bf0..0x462bf9", cell["detail"])
+        unknown = T.texture_source("tUnknownMap", {}, {})
+        self.assertIn("black, white and normaldef (entries 0..2) are never bound", unknown["detail"])
+        self.assertIn("0x452bd0", unknown["detail"])
+        for text in (cell["alsoEngine"], cell["detail"], unknown["detail"]):
+            self.assertNotIn("PARTIAL", text)
+
     def test_unknown_program_and_hash_mismatch_are_errors(self):
         bad = copy.deepcopy(self.mad)
         bad["shaders"][0]["name"] = "testfx-99"
@@ -504,6 +537,7 @@ class St011(unittest.TestCase):
         self.assertEqual({c: r["channels"] for c, r in b["materialCurves"]["codes"].items()},
                          {"4": 8, "5": 8, "6": 8, "9": 8, "10": 7})
         self.assertEqual(self.rep["problems"], [])
+        self.assertEqual(b["filelessSamplers"], {"sampled": {}, "declaredOnly": {}})
         plus14 = T.BINDING["mateFields"]["+0x14"]
         self.assertIn("No reader", plus14)
         self.assertIn("BMA code 8", plus14)
@@ -615,7 +649,7 @@ class StageFiles(unittest.TestCase):
         table = T.build_table(Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes(), programs=programs)
         cov = T.load_coverage()
         always_uv1, undrawn = set(), {}
-        dropped, absent, entries = collections.Counter(), collections.Counter(), 0
+        dropped, absent, entries, fileless = collections.Counter(), collections.Counter(), 0, collections.Counter()
         for st, mad_ in self.mads.items():
             rep = T.gate(mad_, table, cov)
             self.assertEqual((rep["errors"], T.gate_exit_code(rep)), ([], 1), st)
@@ -625,6 +659,8 @@ class StageFiles(unittest.TestCase):
             for m in rep["materials"]:
                 for p in m["programs"]:
                     absent.update((p["program"].split("@")[0].split("-")[0], n) for n in p["absentParams"])
+                    fileless.update((st, m["material"], p["program"], s["sampler"], s["record"], s["sampled"])
+                                    for s in p["filelessSamplers"])
             self.assertIn("light_prepass", rep["unhandled"], st)
             for f in ("shadow_receive", "shadow_coords", "morph"):
                 self.assertNotIn(f, rep["features"], st)
@@ -654,6 +690,23 @@ class StageFiles(unittest.TestCase):
         self.assertEqual(absent, {("ll3model", "gProgramParam"): 1186, ("ll3model", "sShadowCastId"): 1186,
                                   ("ll3model_nofog", "gProgramParam"): 1, ("ll3monitor", "sShadowCastId"): 8,
                                   ("ll3monitor", "gProgramEmissionParam"): 8, ("fur_simple", "sShadowCastId"): 2})
+        # ANALYSIS2 4.1 / A11: the only declared samplers without a MAD file are the tEnvMap cubes of two water
+        # materials, sampled in every reachable variant; what they read is open (ANALYSIS2 4.3).
+        self.assertEqual(fileless, {("st006", "water03_mt", "water-00", "tEnvMap", "no file", True): 1,
+                                    ("st109", "kawazoko_mt", "water-00", "tEnvMap", "no file", True): 1})
+
+    def test_texture_records_without_a_file(self):
+        """ANALYSIS2 4.1 (deftex-6, deftex-9 corrected): every stage tCellLookAt record (1,188) has no file; the two
+        type-1 records are the st106 tNormalMap #210 and #312."""
+        records, type1 = collections.Counter(), []
+        for st, mad_ in self.mads.items():
+            rows = {t["i"]: t for sh in mad_["shaders"] for t in sh["textures"]}
+            for i, t in sorted(rows.items()):
+                records[(t["slot"] == "tCellLookAt", t["file"] is None)] += 1
+                if bytes.fromhex(t["rest"])[0x0e] == 1:
+                    type1.append((st, i, t["slot"]))
+        self.assertEqual(records, {(True, True): 1188, (False, True): 6835, (False, False): 330})
+        self.assertEqual(type1, [("st106", 210, "tNormalMap"), ("st106", 312, "tNormalMap")])
 
     def test_material_curve_codes(self):
         """ANALYSIS2 3.1 (madcb-7): the stage BMA material curves use only codes 4, 5, 6, 9 and 10."""
