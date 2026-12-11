@@ -17,6 +17,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 from webtools.core import sifac_shader_archive
 from webtools.core import sifac_shader_gcn as gcn
@@ -345,6 +346,58 @@ class SyntheticGate(unittest.TestCase):
         self.assertNotIn("monitor", source["detail"])
         self.assertEqual(T.load_coverage()["features"]["program_param"]["status"], "handled")
 
+    def test_mad_binding_drops_undeclared_properties_and_fails_on_registry_names(self):
+        """ANALYSIS2 3.1 / A10: a MAD row the program does not declare is dropped; a registry name is a problem."""
+        bound = copy.deepcopy(self.mad)
+        bound["shaders"][0]["props"] = [{"i": 0, "name": "gTestParameter", "head": "00" * 12, "v": [1.0, 0.0, 0.0, 0.0]}]
+        rep = self.report(bound)
+        self.assertEqual((rep["madBinding"]["dropped"], rep["madBinding"]["registryNamed"]), ({"gTestParameter": 3}, {}))
+        plain = {m["material"]: m for m in rep["materials"]}["plain_mt"]["programs"][0]
+        self.assertEqual((plain["madProperties"], plain["madPropertiesDropped"], plain["absentParams"]),
+                         (1, ["gTestParameter"], []))
+        self.assertEqual(T.gate_exit_code(rep), 0)
+        bound["shaders"][0]["props"].append({"i": 1, "name": "vAtest", "head": "00" * 12, "v": [0.5, 0.0, 0.0, 0.0]})
+        rep = self.report(bound)
+        self.assertEqual(rep["madBinding"]["registryNamed"], {"vAtest": 3})
+        self.assertEqual(len(rep["problems"]), 3)
+        self.assertIn("names a registry constant", rep["problems"][0])
+        self.assertEqual(T.gate_exit_code(rep), 1)
+
+    def test_absent_parameters_take_the_engine_value_or_zero(self):
+        """ANALYSIS2 3.1 / A10: a declared parameter no MAD row gives is zero unless the engine writes it; a non-zero
+        default without an engine write fails."""
+        table = copy.deepcopy(self.table)
+        table["programs"]["testfx-01"]["constants"].update({"gProgramParam": {}, "gUnknownParam": {}})
+        rep = T.gate(self.mad, table, T.load_coverage())
+        absent = rep["madBinding"]["absent"]
+        self.assertEqual({n: (r["entries"], r["value"]) for n, r in absent.items()},
+                         {"gProgramParam": (4, [1.0, 1.0, 0.0, 0.0]), "gUnknownParam": (4, None)})
+        self.assertEqual(absent["gUnknownParam"]["from"], "no MAD value: zero fill (0x49385b)")
+        self.assertEqual(T.gate_exit_code(rep), 0)
+        for name in ("gProgramParam", "sShadowCastId", "gProgramEmissionParam", "gUnknownParam"):
+            self.assertFalse(T.absent_param(name)["nonZeroDefault"], name)
+        with mock.patch.dict(T.ABSENT_PARAMS, {"gUnknownParam": {"from": "no source", "value": [0.5, 0, 0, 0]}}):
+            rep = T.gate(self.mad, table, T.load_coverage())
+        self.assertEqual(len(rep["problems"]), 4)
+        self.assertIn("non-zero without an engine write", rep["problems"][0])
+
+    def test_bma_material_curve_codes(self):
+        """ANALYSIS2 3.1 / A10: BMA codes 7, 8, 13 and 14 are not ported, so the gate fails on them."""
+        self.assertFalse(self.report()["madBinding"]["materialCurves"]["checked"])
+        curved = copy.deepcopy(self.mad)
+        curved["materialCurves"] = {"bma": 1, "withMaterialTracks": 1,
+                                    "codes": {"4": {"channels": 1, "materials": ["plain_mt"]},
+                                              "13": {"channels": 2, "materials": ["env_mt", "plain_mt"]}}}
+        rep = self.report(curved)
+        self.assertEqual(rep["madBinding"]["materialCurves"]["codes"],
+                         {"4": {"channels": 1, "writes": "M+0x28 UV offset u (vTexCoordOfs)"},
+                          "13": {"channels": 2, "writes": "M+0x38 UV scale u (vTexCoordScl)"}})
+        self.assertEqual(len(rep["problems"]), 1)
+        self.assertTrue(rep["problems"][0].startswith("BMA material curve code 13 "), rep["problems"])
+        self.assertEqual(T.gate_exit_code(rep), 1)
+        del curved["materialCurves"]["codes"]["13"]
+        self.assertEqual(T.gate_exit_code(self.report(curved)), 0)
+
     def test_unknown_program_and_hash_mismatch_are_errors(self):
         bad = copy.deepcopy(self.mad)
         bad["shaders"][0]["name"] = "testfx-99"
@@ -437,6 +490,24 @@ class St011(unittest.TestCase):
         self.assertEqual(self.rep["features"]["ssao"]["always"], len(self.rep["features"]["ssao"]["materials"]))
         self.assertIn("reads 1", T.texture_source("tSsaoMap", {}, {})["from"])
         self.assertIn("B channel", T.load_coverage()["features"]["mask_map"]["note"])
+
+    def test_mad_binding(self):
+        """ANALYSIS2 3.1 / A10 on st011: the dropped rows, the two engine-written absent parameters, and only the BMA
+        codes 4, 5, 6, 9 and 10."""
+        b = self.rep["madBinding"]
+        self.assertEqual((b["shaderEntries"], b["properties"], b["registryNamed"]), (46, 138, {}))
+        self.assertEqual(b["dropped"], {"gTestParameter": 23, "gEnvironmentColor": 22, "gRimLightColor": 20,
+                                        "gRimLightParameter": 20})
+        self.assertEqual({n: (r["entries"], r["from"]) for n, r in b["absent"].items()},
+                         {"gProgramParam": (23, "engine (stage model, every update)"),
+                          "sShadowCastId": (23, "engine (per-material counter)")})
+        self.assertEqual({c: r["channels"] for c, r in b["materialCurves"]["codes"].items()},
+                         {"4": 8, "5": 8, "6": 8, "9": 8, "10": 7})
+        self.assertEqual(self.rep["problems"], [])
+        plus14 = T.BINDING["mateFields"]["+0x14"]
+        self.assertIn("No reader", plus14)
+        self.assertIn("BMA code 8", plus14)
+        self.assertNotIn("UNRESOLVED", plus14)
 
     def test_global_fallback_without_draws(self):
         """Without BML draws the gate keeps bits 5-7 and 11 open and fixes the rest as --assume-set 0x200
@@ -544,9 +615,16 @@ class StageFiles(unittest.TestCase):
         table = T.build_table(Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes(), programs=programs)
         cov = T.load_coverage()
         always_uv1, undrawn = set(), {}
+        dropped, absent, entries = collections.Counter(), collections.Counter(), 0
         for st, mad_ in self.mads.items():
             rep = T.gate(mad_, table, cov)
             self.assertEqual((rep["errors"], T.gate_exit_code(rep)), ([], 1), st)
+            self.assertEqual((rep["problems"], rep["madBinding"]["registryNamed"]), ([], {}), st)
+            entries += rep["madBinding"]["shaderEntries"]
+            dropped.update(rep["madBinding"]["dropped"])
+            for m in rep["materials"]:
+                for p in m["programs"]:
+                    absent.update((p["program"].split("@")[0].split("-")[0], n) for n in p["absentParams"])
             self.assertIn("light_prepass", rep["unhandled"], st)
             for f in ("shadow_receive", "shadow_coords", "morph"):
                 self.assertNotIn(f, rep["features"], st)
@@ -567,6 +645,25 @@ class StageFiles(unittest.TestCase):
         self.assertEqual(always_uv1, {"st001", "st002", "st014", "st016", "st018", "st019", "st102", "st103", "st104",
                                       "st106", "st108"})
         self.assertEqual(sum(map(len, undrawn.values())), 12)
+        # ANALYSIS2 3.1 (madcb-14, corrected counts): MAD rows dropped as undeclared, and the only absent parameters.
+        self.assertEqual(entries, 2414)
+        self.assertEqual(dropped, {"gTestParameter": 1176, "gRimLightColor": 1116, "gRimLightParameter": 1116,
+                                   "gEnvironmentColor": 1106, "gMaskScroll": 5, "gAnisotropicShift": 2,
+                                   "gAnisotropicSpecular1": 2, "gAnisotropicSpecular2": 2, "gMaskUvAdjust": 2,
+                                   "vCubePos": 1, "vCubeSize": 1})
+        self.assertEqual(absent, {("ll3model", "gProgramParam"): 1186, ("ll3model", "sShadowCastId"): 1186,
+                                  ("ll3model_nofog", "gProgramParam"): 1, ("ll3monitor", "sShadowCastId"): 8,
+                                  ("ll3monitor", "gProgramEmissionParam"): 8, ("fur_simple", "sShadowCastId"): 2})
+
+    def test_material_curve_codes(self):
+        """ANALYSIS2 3.1 (madcb-7): the stage BMA material curves use only codes 4, 5, 6, 9 and 10."""
+        channels, stages = collections.Counter(), collections.Counter()
+        for st, mad_ in self.mads.items():
+            for code, row in mad_["materialCurves"]["codes"].items():
+                channels[int(code)] += row["channels"]
+                stages[int(code)] += 1
+        self.assertEqual(channels, {4: 525, 5: 525, 6: 525, 9: 525, 10: 481})
+        self.assertEqual(stages, {4: 28, 5: 28, 6: 28, 9: 28, 10: 27})
 
 
 @unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to the original sh_custom.pac.")

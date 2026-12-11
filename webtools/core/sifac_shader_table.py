@@ -1103,6 +1103,12 @@ ABSENT_PARAMS = {
                   "the song is value 100 at frame 0 (sifac_stage_timeline gate), so the stage value is (1, 1, 0, 0). "
                   ".x multiplies the whole emission sum, .y gives the unlit key-0 diffuse factor 1 (ll3model-00000000 "
                   "@0x1a8 / @0x114). Open: the role of .y in lit variants (read from the table formula only)."},
+    "sShadowCastId": {
+        "from": "engine (per-material counter)", "value": None,
+        "detail": "never a MAD property: program+0x90 starts at 0 (0x4ecf11); a MAD material row with w4 (+0x10) bit 7 "
+                  "takes the next value of a global counter into M+0x88 and program+0x90 (0x462253..0x462268), copied "
+                  "into the sShadowCastId slot at program setup (0x4ed070). The table counts it under shadow_receive, "
+                  "which no stage variant reaches (key bit 3 = 0)."},
     "gProgramEmissionParam": {
         "from": "no source (zero)", "value": [0.0, 0.0, 0.0, 0.0],
         "detail": "no MAD property names it and neither the name nor its hash occurs in the eboot, so the zero fill of "
@@ -1110,6 +1116,28 @@ ABSENT_PARAMS = {
                   "ll3monitor emission term is 0 (8 stage materials). Open: no data-driven name lookup outside the "
                   "eboot was searched."},
 }
+ZERO_FILL = {"from": "no MAD value: zero fill (0x49385b)", "value": None}
+
+
+def absent_param(name):
+    """Source value of a declared non-registry parameter that a MAD shader entry does not give: the engine write of
+    ABSENT_PARAMS, else the zero fill (value None = all zero, or an engine counter). 'nonZeroDefault' is True when
+    the value is non-zero without an engine write: the gate fails on it (ANALYSIS2 3.1, A10)."""
+    out = dict(ABSENT_PARAMS.get(name, ZERO_FILL))
+    out["nonZeroDefault"] = bool(out["value"] and any(out["value"])) and not out["from"].startswith("engine")
+    return out
+
+
+# BMA material curve codes (ANMT channel code; material apply jump table 0x63891c, 0x46f086..0x46f321). They write
+# engine material fields only, never a MAD parameter slot. Stage data has only 4, 5, 6, 9 and 10 (ANALYSIS2 3.1).
+BMA_MATERIAL_CODES = {
+    4: "M+0x28 UV offset u (vTexCoordOfs)", 5: "M+0x2c UV offset v (vTexCoordOfs)",
+    6: "M+0x58 alpha (vModifierColor)", 7: "M+0x58 alpha (vModifierColor)",
+    8: "M+0x6c RGB (MATE +0x14, no reader)", 9: "M+0x58 RGB (vModifierColor)",
+    10: "M+0x5c..0x64 emission RGB (vEmissionColor)", 11: "no-op", 12: "no-op",
+    13: "M+0x38 UV scale u (vTexCoordScl)", 14: "M+0x3c UV scale v (vTexCoordScl)",
+}
+UNPORTED_BMA_CODES = (7, 8, 13, 14)
 
 
 def constant_source(name, mad_props):
@@ -1196,7 +1224,11 @@ BINDING = {
         "+0x00": "u64 name ptr (matches the MAD material name)",
         "+0x08": "u64 ptr to the texture stage list (stage 0 -> tColorMap0 slot 0; M+0x100/M+0x118, M+0xf0 count -> key bits 0/1)",
         "+0x10": "RGBA8 emission -> vEmissionColor (" + MATE_FED["vEmissionColor"] + ")",
-        "+0x14": "RGBA8 (150,150,150,255 on st011) -> M+0x6c; no reader found (R18b verify:2 (D)) - UNRESOLVED",
+        "+0x14": "raw RGBA8 (150,150,150,255 on st011) -> M+0x6c at BML load (0x460b09/0x460b0c); default white "
+                 "(0xffffffff from 0xe8bc90, 0x460889). No reader: material apply 0x46c130 never reads M+0x6c and never "
+                 "calls the vDiffuseColor setter (vfunc+0xb0), so it reaches no shader constant. The only other writer "
+                 "is BMA code 8, which stage data does not have (the gate fails on it). Do not map it to vDiffuseColor "
+                 "or any tint (ANALYSIS2 3.1; the missing reader is absence of evidence, 3.3).",
         "+0x18": "RGBA8 modifier -> vModifierColor (" + MATE_FED["vModifierColor"] + ")",
         "+0x1c": "RGB8 specular + pad, +0x24 f32 exponent -> vSpecularParam (" + MATE_FED["vSpecularParam"] + ")",
         "+0x20": "u32 = MAD material row +0x00 hash",
@@ -1210,9 +1242,15 @@ BINDING = {
         "names (gEmissionColor, gEnvironmentColor, gRimLightColor, gRimLightParameter, gTestParameter, vSpecularParamFs; "
         "tEnvMap, tMaskMap, tSpecularMap, tNormalMap, tLightMap, tSssTexture, tCellLookAt). Binding is by name: a MAD value "
         "whose name the bound program does not declare has no effect (e.g. syanderia_mt tEnvMap/gEnvironmentColor 0.3).",
-        "The eboot routine that copies MAD property values into the constant buffer was not traced here; name matching is "
-        "what the bytes show (MAD names == OrbShdr names). PARTIAL.",
+        "Copy (ANALYSIS2 3.1): once at load (0x462c20..0x462cfc -> 0x46eb60), each property row's name hash is looked up "
+        "in the program's non-registry parameter map (map0); a name it does not declare is ignored, and a declared one "
+        "gets the program's declared size from the row's +0x10 data, per material. A registry constant goes to map2 "
+        "and no MAD row overrides it (0x492068..0x4920df). A declared parameter no row gives stays zero (0x49385b; see "
+        "ABSENT_PARAMS). The gate reports the dropped rows and fails on a registry name or a non-zero default.",
     ],
+    "materialCurves": "BMA ANMT material curves write engine material fields only, never a MAD parameter slot (jump "
+                      "table 0x63891c): " + "; ".join("%d -> %s" % kv for kv in sorted(BMA_MATERIAL_CODES.items())) +
+                      ". Stage data has only 4, 5, 6, 9 and 10; the gate fails on 7, 8, 13 and 14.",
     "engineUniforms": "eboot uniform registry 0x48d590 (sifac_shader_table.REGISTRY): name -> ctx field.",
 }
 
@@ -1699,18 +1737,41 @@ def read_bml_draws(bml):
     return out
 
 
+def material_curve_codes(motions):
+    """BMA material curve channel codes of a stage's motions ({key: BMA bytes}, sifac_stage_source.read_motion_members):
+    {"bma": members, "withMaterialTracks": members with an ANMT chunk, "codes": {"<code>": {"channels", "materials"}}}."""
+    from .sifac_stage_material_curves import parse_bma_material_curves
+    codes, with_tracks = {}, 0
+    for _, data in sorted(motions.items()):
+        curves = parse_bma_material_curves(data)
+        if curves is None:
+            continue
+        with_tracks += 1
+        for track in curves["tracks"]:
+            for channel in track["channels"]:
+                row = codes.setdefault(channel["code"], {"channels": 0, "materials": set()})
+                row["channels"] += 1
+                row["materials"].add(track["material"])
+    return {"bma": len(motions), "withMaterialTracks": with_tracks,
+            "codes": {str(c): {"channels": r["channels"], "materials": sorted(r["materials"])}
+                      for c, r in sorted(codes.items())}}
+
+
 def read_stage_mad(path, *, expected_sha256=None):
-    """Decoded MAD (read_mad) of the visible stage model of a SIFAC stage PAC, with its source in 'source' and the
-    model BML's DRAW records in 'draws' (read_bml_draws). The members are found by
-    sifac_stage_source.read_model_members, which needs the noesis-llsifac decoders (SIFAC_TOOLS_DIR)."""
+    """Decoded MAD (read_mad) of the visible stage model of a SIFAC stage PAC, with its source in 'source', the
+    model BML's DRAW records in 'draws' (read_bml_draws) and the BMA material curve codes of the PAC's motion.pac and
+    model.pac in 'materialCurves' (material_curve_codes). The members are found by sifac_stage_source
+    (read_model_members, read_motion_members), which needs the noesis-llsifac decoders (SIFAC_TOOLS_DIR)."""
     from . import sifac_stage_source as src
     path = Path(path)
     members = src.read_model_members(path, expected_sha256=expected_sha256)
     if members["mad"] is None:
         raise ValueError("The SIFAC stage model has no MAD member.")
+    motions = src.read_motion_members(path, expected_sha256=members["sha256"])
     try:
         out = read_mad(members["mad"])
         out["draws"] = read_bml_draws(members["bml"])
+        out["materialCurves"] = material_curve_codes(motions)
     except (IndexError, struct.error) as error:
         raise ValueError("The SIFAC stage MAD contains invalid or truncated data.") from error
     out["source"] = {"pac": path.name, "pacSha256": members["sha256"], "model": members["model"]}
@@ -1858,6 +1919,53 @@ def find_program(table, name, kind):
     return None, None
 
 
+def _engine_constant(name):
+    return name in REGISTRY or name in MATE_FED or name == "__GLOBAL_CB__" or name.startswith("no_name")
+
+
+def _mad_binding(key, sh, prog, problems, binding):
+    """MAD properties of one shader entry against the constants its program declares (ANALYSIS2 3.1, A10). Returns
+    (dropped property names, absent declared parameter names); adds to the report totals in 'binding' and appends a
+    problem for a property that names a registry constant or an absent parameter with a non-zero default."""
+    declared = prog.get("constants", {})
+    names = [p["name"] for p in sh["props"]]
+    binding["shaderEntries"] += 1
+    binding["properties"] += len(names)
+    for n in names:
+        if n in REGISTRY:
+            binding["registryNamed"][n] += 1
+            problems.append("MAD property %s of %s names a registry constant: the engine fills it and no MAD row "
+                            "overrides it (0x492068..0x4920df)" % (n, key))
+        elif n not in declared:
+            binding["dropped"][n] += 1
+    absent = sorted(n for n in declared if n not in names and not _engine_constant(n))
+    for n in absent:
+        source = absent_param(n)
+        row = binding["absent"].setdefault(n, {"entries": 0, "programs": set(), "from": source["from"],
+                                               "value": source["value"]})
+        row["entries"] += 1
+        row["programs"].add(key)
+        if source["nonZeroDefault"]:
+            problems.append("%s declares %s, which no MAD row gives: the assumed value %s is non-zero without an engine "
+                            "write (zero fill 0x49385b)" % (key, n, source["value"]))
+    return sorted(n for n in names if n not in REGISTRY and n not in declared), absent
+
+
+def _material_curve_check(curves, problems):
+    """BMA material curve codes of the stage (read_stage_mad 'materialCurves'): a problem per code 7, 8, 13 or 14."""
+    if curves is None:
+        return {"checked": False, "note": "the decoded MAD carries no BMA material curve codes (read_stage_mad of the "
+                                          "stage .pac adds them), so codes 7, 8, 13 and 14 were not checked"}
+    codes = {int(c): r for c, r in curves["codes"].items()}
+    for c in sorted(codes):
+        if c in UNPORTED_BMA_CODES:
+            problems.append("BMA material curve code %d (%s) on %s: the converter does not port it (stage data has only "
+                            "codes 4, 5, 6, 9 and 10)" % (c, BMA_MATERIAL_CODES[c], ", ".join(codes[c]["materials"])))
+    return {"checked": True, "bma": curves["bma"], "withMaterialTracks": curves["withMaterialTracks"],
+            "codes": {str(c): {"channels": r["channels"], "writes": BMA_MATERIAL_CODES.get(c, "not in jump table 0x63891c")}
+                      for c, r in sorted(codes.items())}}
+
+
 def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
     """Per material of a decoded MAD: bound programs, reachable variants, needed features with when/status, MAD slots
     that no reachable variant declares, and problems. A material with no shader entry draws with the eboot builtin
@@ -1865,11 +1973,17 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
 
     The reachable variants are taken per (material, MESH) of the stage BML DRAW records (mad["draws"], see
     read_stage_mad) with engine_key_bits, and a feature's 'when' is over the union of a material's draws. A MAD without
-    'draws', and a material no DRAW uses, fall back to the global engine bits (bits 5-7 and 11 open)."""
+    'draws', and a material no DRAW uses, fall back to the global engine bits (bits 5-7 and 11 open).
+
+    'madBinding' (ANALYSIS2 3.1, A10): MAD property rows dropped because the program does not declare them, declared
+    parameters no row gives (absent_param) and the BMA material curve codes. A property that names a registry
+    constant, an absent parameter with a non-zero default and BMA code 7, 8, 13 or 14 are problems."""
     cov = load_coverage() if cov is None else cov
     feats_cov = cov["features"]
     default = cov["default"]
     mats_out, errors = [], []
+    binding = {"shaderEntries": 0, "properties": 0, "dropped": collections.Counter(),
+               "registryNamed": collections.Counter(), "absent": {}}
     shaders = mad["shaders"]
     header_flags = _header_flags(mad)
     by_material = None
@@ -1925,9 +2039,12 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
                         seen.add(v["key"])
                         rv.append(v)
             keys = {int(v["key"], 16) for v in rv}
+            dropped, absent = _mad_binding(key, sh, prog, mo["problems"], binding)
             mo["programs"].append({"program": key, "kind": KIND.get(sh["kind"]), "madShaderEntry": si, "hash": h,
                                    "shgData": prog["shgData"], "sarcMask": prog["sarcMask"],
-                                   "variants": prog["variantCount"], "reachableVariants": len(rv), "constraints": rules})
+                                   "variants": prog["variantCount"], "reachableVariants": len(rv), "constraints": rules,
+                                   "madProperties": len(sh["props"]), "madPropertiesDropped": dropped,
+                                   "absentParams": absent})
             per = {}
             for v in rv:
                 for f in v["features"]:
@@ -1972,12 +2089,18 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
                            "key bit 4 = 0 or 1 for lit materials: whether the directional light count can be 0 is open"],
               "shadowReceive": SHADOW_RECEIVE_NOTE,
               "assumed": {"set": "%#x" % assume_set, "clear": "%#x" % assume_clear}}
+    problems = [p for mo in mats_out for p in mo["problems"]]
+    mad_binding = {"shaderEntries": binding["shaderEntries"], "properties": binding["properties"],
+                   "dropped": dict(sorted(binding["dropped"].items(), key=lambda kv: (-kv[1], kv[0]))),
+                   "registryNamed": dict(sorted(binding["registryNamed"].items())),
+                   "absent": {n: {**r, "programs": sorted(r["programs"])} for n, r in sorted(binding["absent"].items())},
+                   "materialCurves": _material_curve_check(mad.get("materialCurves"), problems)}
     return {"schema": GATE_SCHEMA, "source": mad.get("source"), "table": table["inputs"]["sh_custom.pac"],
             "coverageMap": cov.get("ledgers"), "engineKeyBits": engine, "materials": mats_out, "features": summary,
-            "errors": errors,
+            "madBinding": mad_binding, "errors": errors,
             "unhandled": sorted(f for f, s in summary.items() if s["status"] == "unhandled"),
             "unhandledAlways": sorted(f for f, s in summary.items() if s["status"] == "unhandled" and s["always"]),
-            "problems": [p for mo in mats_out for p in mo["problems"]]}
+            "problems": problems}
 
 
 def gate_exit_code(report):
@@ -2043,6 +2166,14 @@ def _cmd_gate(a):
         print("features:", ", ".join("%s=%s" % (f, s["status"]) for f, s in sorted(rep["features"].items())))
         print("unhandled (not ledgered):", ", ".join(rep["unhandled"]) or "none")
         print("  of these, needed in every reachable variant of some material:", ", ".join(rep["unhandledAlways"]) or "none")
+        b = rep["madBinding"]
+        print("MAD properties: %d rows in %d shader entries; dropped (not declared): %s" % (
+            b["properties"], b["shaderEntries"], ", ".join("%s %d" % kv for kv in b["dropped"].items()) or "none"))
+        print("absent declared parameters:", ", ".join("%s %d (%s)" % (n, r["entries"], r["from"])
+                                                       for n, r in b["absent"].items()) or "none")
+        curves = b["materialCurves"]
+        print("BMA material curve codes:", ", ".join("%s x%d" % (c, r["channels"]) for c, r in curves["codes"].items())
+              if curves["checked"] else "not checked")
         for e in rep["errors"]:
             print("ERROR", e)
     return gate_exit_code(rep)
