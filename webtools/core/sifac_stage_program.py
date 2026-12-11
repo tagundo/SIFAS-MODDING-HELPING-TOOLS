@@ -17,8 +17,8 @@ _FPS = 60
 # (jump table 0x5e907c case 0xbc61a -> closure 0xc04150 -> 0xbca60, signed byte at record + 0x21), and the same
 # record also sets the take speed (+0x228); every op 2xx command first resets speed and fades with stop(1)
 # (0x22ea00) of the records it selects. Those are the records whose type (+0x0c) is the command's type
-# (UNIT_COMMAND_RULE), never a laned (op 299 group) record, so the source lane modes refuse a timeline only when one
-# of its op 2xx commands selects a laned record (none in the original data).
+# (UNIT_COMMAND_RULE: every type is >= 0), never a laned (op 299 group, type -1) record, so the source lane modes do
+# not depend on a timeline's op 2xx commands (the dispatch is checked under unicorn in EbootUnitCommandTests).
 FADE_OUT_FRAMES = 8
 UNIT_COMMAND_RULE = (
     "op 2xx unit stage commands (eboot): the stage listener sends ops 201-298 on track id 1/2 to handler 0xbc2e0 "
@@ -30,15 +30,24 @@ UNIT_COMMAND_RULE = (
     "(0xbc5ab); 210 T = 17 + p1 + 4 p0, p0 <= 1, p1 <= 3 (0xbc5dc); 212 T = 25 + p1 + 4 p0, p0 <= 1, p1 <= 3 "
     "(0xbc621); 209 and 211 do nothing (0xbc679); out-of-range payloads select nothing. Every T is >= 0, so a record "
     "with +0x0c == -1 (unknownIds[2], every op 299 group record) is never selected")
+UNIT_LATCH_RULE = (
+    "op 2xx latch (eboot 0xbc310..0xbc371): the handler keeps a byte at listener +0x1d; while it is 0 each command "
+    "recomputes it from the play state (0xbc321..0xbc349: flag +0x2c of context +0x60, then context +0x28 -> +0xa4 >= "
+    "context +8 -> +0x1a0; not traced further) and once set the handler never clears it. A command on track id 1 runs "
+    "only while the latch is 0, one on track id 2 only once it is set, and one on any other track id never runs "
+    "(0xbc34d..0xbc371). So one play runs the track 1 commands until the latch sets and the track 2 commands after "
+    "it, which depends on the play; the counts of a timeline are kept per latch track")
 UNIT_OPCODES = (201, 202, 203, 204, 205, 206, 207, 208, 210, 212)
-NO_CUE_REASONS = ("no_soundtrack", "no_ordinary_track", "unit_stage_commands", "no_op299", "no_op299_record",
-                  "past_duration")
+UNIT_TRACKS = (1, 2)
+NO_CUE_REASONS = ("no_soundtrack", "bad_duration", "no_ordinary_track", "unit_stage_commands", "no_op299",
+                  "no_op299_record", "past_duration")
 
 
 class NoStageCues(ValueError):
     """compile_cues compiled no lane; ``reason`` (one of ``NO_CUE_REASONS``) and ``details`` say why, for a ledger.
 
-    - ``no_soundtrack``: no duration or tempo map (the caller has no music row or no channel 1 score for the song).
+    - ``no_soundtrack``: no tempo map (the caller has no channel 1 score for the song).
+    - ``bad_duration``: a tempo map, but the duration is not above 0 and up to 3600 s (a caller argument error).
     - ``no_ordinary_track``: the timeline has no single (3, 1) stage cue track.
     - ``unit_stage_commands``: op 2xx commands select type records of this stage (``UNIT_COMMAND_RULE``): an
       Aqours / Saint Snow stage (st101-st112), which needs the separate unit stage command compiler.
@@ -78,16 +87,25 @@ def unit_command_type(opcode, payload):
     return {203: 8, 205: 10, 206: 33, 208: 11}[opcode]
 
 
+def unit_command_runs(track_id, latched):
+    """True when the op 2xx handler runs a command of track ``track_id`` with the latch in state ``latched``
+    (``UNIT_LATCH_RULE``)."""
+    return track_id == (2 if latched else 1)
+
+
 def unit_command_reach(timeline, cues):
-    """{(opcode, type): count} of the op 2xx commands on any track of ``timeline`` (``read_timeline`` tracks) that
-    select at least one of ``cues`` (``UNIT_COMMAND_RULE``: record +0x0c == type)."""
+    """{(latch track id, opcode, type): count} of the op 2xx commands on track id 1 or 2 of ``timeline``
+    (``read_timeline`` tracks; ``UNIT_LATCH_RULE``: other track ids never run) that select at least one of ``cues``
+    (``UNIT_COMMAND_RULE``: record +0x0c == type)."""
     types = {cue["unknownIds"][2] for cue in cues}
     reach = {}
     for track in timeline:
+        if track["id"] not in UNIT_TRACKS:
+            continue
         for event in track["events"]:
             gimmick_type = unit_command_type(event["opcode"], event["payload"])
             if gimmick_type is not None and gimmick_type in types:
-                key = event["opcode"], gimmick_type
+                key = track["id"], event["opcode"], gimmick_type
                 reach[key] = reach.get(key, 0) + 1
     return reach
 
@@ -298,9 +316,9 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     whose clip resolves to a take get take activations like kind 1; op 201/210/212 never reach these records.
     Kind-3 activations whose clip resolves to a take gain ``kind3Clip`` (``"not_modelled"`` unless ``kind3``).
 
-    The source lane rules (``loop0``/``loop2``) refuse a timeline only when one of its op 2xx commands selects a laned
-    record (``UNIT_COMMAND_RULE``; none does in the original data). When no lane compiles, ``NoStageCues`` (a
-    ValueError) carries the reason.
+    The source lane rules (``loop0``/``loop2``) compile a timeline with op 2xx commands like one without them: no op
+    2xx command selects a laned record (``UNIT_COMMAND_RULE``: every type is >= 0, a laned record's is -1). When no
+    lane compiles, ``NoStageCues`` (a ValueError) carries the reason.
 
     ``clip_lookup`` (default ``"exact"`` = the previous behaviour, ``clip in take_names``): ``"engine"`` resolves a
     clip with ``resolve_engine_clip`` (``CLIP_LOOKUP_RULE``) against ``motion_entries``, the motion archive entries
@@ -312,8 +330,11 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     ANMT block), ``take_fps`` ({take name: ANHD frames per second}) and ``take_end_frames`` ({take name: ANHD end
     frame}, which the controller advance wraps or clamps against).
     """
-    if not 0 < duration <= 3600 or not tempos:
+    if not tempos:
         raise NoStageCues("no_soundtrack", "Import the SIFAC soundtrack before building its stage cue program.")
+    if not 0 < duration <= 3600:
+        raise NoStageCues("bad_duration", "Choose a SIFAC stage cue program duration above 0 and up to 3600 "
+                          "seconds.", duration=duration)
     if loop0 not in LOOP0_RULES:
         raise ValueError("Choose a supported SIFAC loop-mode 0 lane rule.")
     if loop2 not in LOOP2_RULES:
@@ -344,10 +365,6 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     if loop0 != "window" or loop2 != "lane":
         if take_lengths is None:
             raise ValueError("The source lane rules need the length of every stage take.")
-        reach = unit_command_reach(timeline, [cue for rows in groups.values() for _, cue in rows])
-        if reach:
-            raise ValueError(f"The SIFAC timeline's op 2xx commands {sorted(reach)} reset or set the speed and fade "
-                             "lengths of laned stage gimmicks, which the source lane rules do not model.")
     engine = rate == "engine_double"
 
     lanes, active, phases, anim, fades = {}, {}, {}, {}, {}
@@ -462,12 +479,16 @@ def _no_cue_outcome(timeline, program, cues, groups, *, audio_lead, duration):
     selected = [event for event in commands if int.from_bytes(bytes.fromhex(event["payload"]), "little") in groups]
     unit = {}
     for track in timeline:
+        if track["id"] not in UNIT_TRACKS:
+            continue
         for event in track["events"]:
             if event["opcode"] in UNIT_OPCODES:
-                unit[event["opcode"]] = unit.get(event["opcode"], 0) + 1
+                counts = unit.setdefault(track["id"], {})
+                counts[event["opcode"]] = counts.get(event["opcode"], 0) + 1
     details = {"op299Commands": len(commands), "op299Selecting": len(selected), "laneGroups": sorted(groups),
-               "unitCommands": dict(sorted(unit.items())),
-               "unitReach": [[opcode, gimmick_type, count] for (opcode, gimmick_type), count in sorted(reach.items())]}
+               "unitCommands": {track_id: dict(sorted(counts.items())) for track_id, counts in sorted(unit.items())},
+               "unitReach": [[track_id, opcode, gimmick_type, count]
+                             for (track_id, opcode, gimmick_type), count in sorted(reach.items())]}
     prefix = "The stage source has no cue for this song's ordinary stage commands: "
     if reach:
         return NoStageCues("unit_stage_commands", prefix + "its op 2xx unit commands drive this stage's typed gimmicks "

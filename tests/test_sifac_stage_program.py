@@ -4,10 +4,14 @@ import os
 from pathlib import Path
 import struct
 import unittest
-from unittest import mock
 
 from webtools.core import sifac_stage_program
 from webtools.core.sifac_stage_program import _read_score, compile_cues
+
+try:
+    from tests import sifac_eboot_unicorn as emu
+except ImportError:  # run from the tests folder
+    import sifac_eboot_unicorn as emu
 
 
 def _timeline(rows):
@@ -99,12 +103,6 @@ class SifacStageProgramTests(unittest.TestCase):
         lanes = {"loop0": "clip_end", "take_lengths": {"Ray take": 5.}}
         self.assertEqual(compile_cues(speed, cues, **common, **lanes),
                          compile_cues(_timeline([[(60, 120, 2)]]), cues, **common, **lanes))
-        # The refusal stays for a command that would select a laned record (none can in the original data).
-        with mock.patch.object(sifac_stage_program, "unit_command_type",
-                               side_effect=lambda opcode, payload: -1 if opcode == 212 else None):
-            with self.assertRaisesRegex(ValueError, r"op 2xx commands \[\(212, -1\)\] reset or set the speed"):
-                compile_cues(speed, cues, **common, **lanes)
-            compile_cues(speed, cues, **common)  # the default rule never refused it
 
     def test_loop_mode_2_finish_cycle_hold_lanes(self):
         """DECISIONS 2.2 (D3) on the 0510 group 3/4 cells: loop in the window, finish the cycle, hold; the anim time
@@ -235,8 +233,14 @@ class UnitCommandTests(unittest.TestCase):
         timeline = sifac_stage_timeline.read_timeline(
             _timeline([[(60, 0, 0, 212), (90, 0, 0, 212), (120, 0, 6, 201), (150, 0, 2)], [(30, 0, 1, 212)]]))
         self.assertEqual(sifac_stage_program.unit_command_reach(timeline, [_cue(-1, 25), _cue(-1, 29), _cue(2)]),
-                         {(212, 25): 2, (212, 29): 1})
+                         {(1, 212, 25): 2, (2, 212, 29): 1})
         self.assertEqual(sifac_stage_program.unit_command_reach(timeline, [_cue(2)]), {})
+        # UNIT_LATCH_RULE: a command on track id 3 never runs.
+        third = sifac_stage_timeline.read_timeline(_timeline([[(60, 0, 2)], [(90, 0, 0, 212)], [(30, 0, 1, 212)]]))
+        self.assertEqual(sifac_stage_program.unit_command_reach(third, [_cue(-1, 25), _cue(-1, 29)]),
+                         {(2, 212, 25): 1})
+        self.assertEqual([(track_id, latched) for track_id in (0, 1, 2, 3) for latched in (False, True)
+                          if sifac_stage_program.unit_command_runs(track_id, latched)], [(1, False), (2, True)])
 
 
 class NoStageCueOutcomeTests(unittest.TestCase):
@@ -253,21 +257,34 @@ class NoStageCueOutcomeTests(unittest.TestCase):
         return caught.exception
 
     def test_reasons(self):
-        error = self.outcome([[(60, 120, 2)]], [_cue(2)], duration=0)
+        error = self.outcome([[(60, 120, 2)]], [_cue(2)], tempos=[])
         self.assertEqual((error.reason, error.details), ("no_soundtrack", {}))
+        for duration in (0, -1, 3600.5, 5000, float("nan")):
+            with self.subTest(duration=duration):
+                error = self.outcome([[(60, 120, 2)]], [_cue(2)], duration=duration)
+                self.assertEqual(error.reason, "bad_duration")
+                self.assertIs(error.details["duration"], duration)
+        error = self.outcome([[(60, 120, 2)]], [_cue(2)], duration=5000, tempos=[])
+        self.assertEqual(error.reason, "no_soundtrack")
         error = self.outcome([], [_cue(2)])
         self.assertEqual((error.reason, error.details), ("no_ordinary_track", {"tracks": 0}))
         # An Aqours / Saint Snow stage: typed records, driven by op 2xx commands, and no op299 group record.
         error = self.outcome([[(60, 0, 0, 212), (90, 0, 1, 201)]], [_cue(7, 25), _cue(-1, 1)])
         self.assertEqual((error.reason, error.details),
                          ("unit_stage_commands", {"op299Commands": 0, "op299Selecting": 0, "laneGroups": [],
-                                                  "unitCommands": {201: 1, 212: 1},
-                                                  "unitReach": [[201, 1, 1], [212, 25, 1]]}))
+                                                  "unitCommands": {1: {201: 1, 212: 1}},
+                                                  "unitReach": [[1, 201, 1, 1], [1, 212, 25, 1]]}))
+        # Per latch track (UNIT_LATCH_RULE): one play runs track 1 or track 2 commands, never both at one time.
+        error = self.outcome([[(60, 0, 0, 212)], [(90, 0, 1, 201), (95, 0, 0, 212)], [(99, 0, 0, 212)]],
+                             [_cue(7, 25), _cue(-1, 1)])
+        self.assertEqual((error.reason, error.details["unitCommands"], error.details["unitReach"]),
+                         ("unit_stage_commands", {1: {212: 1}, 2: {201: 1, 212: 1}},
+                          [[1, 212, 25, 1], [2, 201, 1, 1], [2, 212, 25, 1]]))
         self.assertRegex(str(error), r"^The stage source has no cue for this song's ordinary stage commands: .*"
                                      r"unit stage command compiler")
         error = self.outcome([[(60, 0, 0, 212)]], [_cue(2)])
         self.assertEqual((error.reason, error.details["unitCommands"], error.details["laneGroups"]),
-                         ("no_op299", {212: 1}, [2]))
+                         ("no_op299", {1: {212: 1}}, [2]))
         error = self.outcome([[(60, 120, 5), (90, 120, 5)]], [_cue(2)])
         self.assertEqual((error.reason, error.details["op299Commands"], error.details["op299Selecting"]),
                          ("no_op299_record", 2, 0))
@@ -317,24 +334,24 @@ class SourceUnitCommandTests(unittest.TestCase):
                     if sifac_stage_program._CHART_MEMBER.fullmatch(member)} if "score.pac" in live else set()
                 cls.songs[parts[1]] = timeline, clocks.pop() if len(clocks) == 1 else None
 
-    def test_no_op_2xx_command_selects_a_laned_record(self):
-        """The source lane rules refuse nothing in the original data: no op 2xx command of any song selects an
-        op299 group record of any stage. 1290 is the one song with both op 299 and op 212."""
+    def test_op_2xx_commands_sit_on_the_two_latch_tracks(self):
+        """Real data for UNIT_LATCH_RULE and the lane-rule change: every op 2xx command of every song is on track
+        (3, 1) or (3, 2) (52 songs each), and 1290 is the one song with both op 299 and op 212. That no op 2xx command
+        selects a laned record is not a data fact: UNIT_COMMAND_RULE gives no negative type (EbootUnitCommandTests)."""
         from webtools.core import sifac_stage_timeline
         self.assertEqual(len(self.cues), 30)
         self.assertEqual((len(self.songs), sum(clock is not None for _, clock in self.songs.values())), (126, 121))
-        reach, songs_per_op, both = Counter(), Counter(), []
+        songs_per_op, songs_per_track, both = Counter(), Counter(), []
         for song, (raw, _) in self.songs.items():
             timeline = sifac_stage_timeline.read_timeline(raw)
             opcodes = {event["opcode"] for track in timeline for event in track["events"]}
             songs_per_op.update(opcode for opcode in opcodes if 201 <= opcode <= 298)
+            songs_per_track.update({(track["kind"], track["id"]) for track in timeline for event in track["events"]
+                                    if 201 <= event["opcode"] <= 298})
             if {212, 299} <= opcodes:
                 both.append(song)
-            for cues in self.cues.values():
-                reach.update(sifac_stage_program.unit_command_reach(
-                    timeline, [cue for cue in cues if cue["unknownIds"][2] == -1 and 0 <= cue["unknownIds"][1] <= 6]))
-        self.assertEqual(reach, Counter())
         self.assertEqual(songs_per_op, {201: 52, 202: 2, 203: 21, 205: 29, 207: 52, 208: 52, 210: 49, 212: 52})
+        self.assertEqual(songs_per_track, {(3, 1): 52, (3, 2): 52})
         self.assertEqual(both, ["1290"])
 
     def test_no_cue_outcome_census(self):
@@ -383,6 +400,98 @@ class SourceUnitCommandTests(unittest.TestCase):
                              [[row["start"] for row in lane["events"]] for lane in default])
             compiled += 1
         self.assertEqual(compiled, 15)  # st008, st011 and st013 have no record of its op 299 groups
+
+
+_EBOOT = os.environ.get("SIFAC_TEST_EBOOT")
+
+
+@unittest.skipUnless(_EBOOT and Path(_EBOOT).is_file() and emu.available(),
+                     "Set SIFAC_TEST_EBOOT to the SIFAC eboot.bin (needs unicorn and capstone).")
+class EbootUnitCommandTests(unittest.TestCase):
+    """The op 2xx handler 0xbc2e0 run under unicorn: its dispatch 0xbc410..0xbc674 (jump table 0x5e907c) against
+    unit_command_type, and its latch gate 0xbc310..0xbc377 against unit_command_runs."""
+
+    DISPATCH, CALL, SKIP, LATCH, LATCH_END = 0xbc410, 0xbc674, 0xbc679, 0xbc310, 0xbc377
+
+    @classmethod
+    def setUpClass(cls):
+        cls.machine = machine = emu.Machine(Path(_EBOOT).read_bytes(), ())
+        machine.cover(cls.DISPATCH, cls.CALL)
+        machine.cover(cls.LATCH, cls.LATCH_END)
+        cls.state = {}
+
+        def skip(_):  # 0xbc679: the handler's exit; resume at the stop address with the outcome noted
+            cls.state["skipped"] = True
+            return cls.state["resume"]
+
+        machine.stub(cls.SKIP, skip)
+        cls.listener, cls.record, cls.record_slot, cls.event, cls.frame = (
+            machine.alloc(size) for size in (0x400, 0x100, 16, 0x40, 0x100))
+        cls.context, cls.flags, cls.left, cls.right, cls.track, cls.track_row = (
+            machine.alloc(size) for size in (0x100, 0x100, 0x200, 0x200, 0x20, 0x20))
+        machine.write(cls.record_slot, struct.pack("<Q", cls.record))
+        for offset, target in ((0x60, cls.flags), (0x28, cls.left), (8, cls.right)):
+            machine.write(cls.context + offset, struct.pack("<Q", target))
+        machine.write(cls.track, struct.pack("<Q", 0) + struct.pack("<Q", cls.track_row))
+
+    def _run(self, start, stop, registers):
+        self.state.clear()
+        self.state["resume"] = stop
+        self.machine.run(start, stop, registers)
+        return not self.state.get("skipped")
+
+    def selected_type(self, opcode, payload):
+        from unicorn import x86_const as UX
+        machine = self.machine
+        machine.write(self.record, bytes(0x100))
+        machine.write(self.record + 0x10, payload)  # read_timeline payload = event record + 0x10
+        machine.write(self.event, struct.pack("<QQII", self.track, self.record_slot, opcode, 0))
+        called = self._run(self.DISPATCH, self.CALL, [(UX.UC_X86_REG_RBX, self.event),
+                                                      (UX.UC_X86_REG_R15, self.listener),
+                                                      (UX.UC_X86_REG_R12, self.frame),
+                                                      (UX.UC_X86_REG_RBP, self.frame + 0x80),
+                                                      (UX.UC_X86_REG_RAX, 0), (UX.UC_X86_REG_R13, 0)])
+        return machine.uc.reg_read(UX.UC_X86_REG_RSI) & 0xffffffff if called else None
+
+    def test_unit_command_type_is_the_type_the_handler_passes_to_the_manager(self):
+        """Every op 195..299 with every first payload byte (204: byte 4; 210/212: also every byte 1 for p0 0..2):
+        the esi of the manager call 0xbc674 (record +0x0c is compared with it at 0x239c76), or no call at all."""
+        checked = 0
+        for opcode in range(195, 300):
+            payloads = [bytes([0, 0, 0, 0, value]) if opcode == 204 else bytes([value, 0, 0, 0, 0])
+                        for value in range(256)]
+            if opcode in (210, 212):
+                payloads += [bytes([p0, p1, 0, 0, 0]) for p0 in (0, 1, 2) for p1 in range(256)]
+            for payload in payloads:
+                expected = sifac_stage_program.unit_command_type(opcode, payload)
+                if self.selected_type(opcode, payload) != expected:
+                    self.fail(f"op {opcode} payload {payload.hex()}: eboot {self.selected_type(opcode, payload)}, "
+                              f"unit_command_type {expected}")
+                checked += 1
+                self.assertTrue(expected is None or expected >= 0)
+        self.assertEqual(checked, 105 * 256 + 2 * 768)
+
+    def test_track_1_runs_until_the_latch_sets_and_track_2_after(self):
+        """0xbc310..0xbc371: the latch byte (listener +0x1d) is recomputed only while 0 (flag +0x2c and the +0xa4 >=
+        +0x1a0 compare) and gates track id 1 (latch 0) and track id 2 (latch set); other track ids never run."""
+        from unicorn import x86_const as UX
+        machine = self.machine
+        machine.write(self.event, struct.pack("<Q", self.track))
+        for latched, flag, (left, right), track_id in (
+                (latched, flag, pair, track_id) for latched in (0, 1) for flag in (0, 1)
+                for pair in ((5, 6), (6, 6), (7, 6)) for track_id in range(4)):
+            machine.write(self.listener + 0x1d, bytes([latched]))
+            machine.write(self.flags + 0x2c, bytes([flag]))
+            machine.write(self.left + 0xa4, struct.pack("<i", left))
+            machine.write(self.right + 0x1a0, struct.pack("<i", right))
+            machine.write(self.track_row + 4, struct.pack("<I", track_id))
+            ran = self._run(self.LATCH, self.LATCH_END, [(UX.UC_X86_REG_RDI, self.listener),
+                                                         (UX.UC_X86_REG_RSI, self.event),
+                                                         (UX.UC_X86_REG_RDX, self.context)])
+            latch = machine.read(self.listener + 0x1d, 1)[0]
+            with self.subTest(latched=latched, flag=flag, left=left, track_id=track_id):
+                self.assertEqual(latch, 1 if latched else int(flag == 1 and left >= right))
+                self.assertEqual(ran, sifac_stage_program.unit_command_runs(track_id, latch == 1))
 
 
 if __name__ == "__main__":

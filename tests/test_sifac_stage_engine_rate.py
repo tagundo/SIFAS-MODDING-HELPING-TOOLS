@@ -170,8 +170,8 @@ class EngineRateTests(unittest.TestCase):
                 self.assertEqual(_engine(_timeline([[(60, 120, 2), (90, 0, 2, opcode)]])), plain)
         self.assertNotIn("_SPEED_OPCODES", vars(sifac_stage_program))
         self.assertIn("record +0x0c == -1", sifac_stage_program.ENGINE_RATE_RULE)
-        # The source lane rules refuse only an op 2xx command that selects a laned record (UNIT_COMMAND_RULE): none
-        # can, so a valid op 212 (type 25) next to the op299 lanes compiles like a timeline without it.
+        # No op 2xx command selects a laned record (UNIT_COMMAND_RULE), so a valid op 212 (type 25) next to the op299
+        # lanes compiles under the source lane rules like a timeline without it.
         lanes = {"take_lengths": _LENGTHS, "loop0": "clip_end"}
         self.assertEqual(_engine(_timeline([[(60, 120, 2), (90, 0, 0, 212)]]), **lanes),
                          _engine(_timeline([[(60, 120, 2)]]), **lanes))
