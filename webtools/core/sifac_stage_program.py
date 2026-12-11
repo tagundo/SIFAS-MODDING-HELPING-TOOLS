@@ -15,9 +15,83 @@ _FPS = 60
 # Gimmick cue fade-out length (+0x230): 8.0 60 Hz frames from the gimmick constructors (eboot 0x22ee2b / 0x22ef88;
 # unit traced in B1: the fade adds the scheduler frame delta, 0x22d395). Only op 212 records override it
 # (jump table 0x5e907c case 0xbc61a -> closure 0xc04150 -> 0xbca60, signed byte at record + 0x21), and the same
-# record also sets the take speed (+0x228), so a timeline with op 212 is refused by the source lane modes.
+# record also sets the take speed (+0x228); every op 2xx command first resets speed and fades with stop(1)
+# (0x22ea00) of the records it selects. Those are the records whose type (+0x0c) is the command's type
+# (UNIT_COMMAND_RULE), never a laned (op 299 group) record, so the source lane modes refuse a timeline only when one
+# of its op 2xx commands selects a laned record (none in the original data).
 FADE_OUT_FRAMES = 8
-_PARAMETER_OPCODE = 212
+UNIT_COMMAND_RULE = (
+    "op 2xx unit stage commands (eboot): the stage listener sends ops 201-298 on track id 1/2 to handler 0xbc2e0 "
+    "(0xbc2ff..0xbc30a), whose jump table 0x5e907c (ops 201-212) computes the gimmick type T from the payload "
+    "(event record +0x10 = payload byte 0) and calls the manager 0x239be0 (0xbc674), which stop(1)s (0x22ea00) and "
+    "restarts only the gimmicks with obj+0xe4 == T (0x239c76; obj+0xe4 is record +0x0c, copied at 0x22bf99): 201 "
+    "T = p0 if p0 <= 6 (0xbc43f); 202 T = p0 + 60, p0 1..11 (0xbc479); 203 T = 8 (0xbc4c3); 204 T = p4 + 44, p4 "
+    "1..11 (0xbc4db); 205 T = 10 (0xbc516); 206 T = 33 (0xbc53a); 207 T = p0 + 11, p0 1..5 (0xbc552); 208 T = 11 "
+    "(0xbc5ab); 210 T = 17 + p1 + 4 p0, p0 <= 1, p1 <= 3 (0xbc5dc); 212 T = 25 + p1 + 4 p0, p0 <= 1, p1 <= 3 "
+    "(0xbc621); 209 and 211 do nothing (0xbc679); out-of-range payloads select nothing. Every T is >= 0, so a record "
+    "with +0x0c == -1 (unknownIds[2], every op 299 group record) is never selected")
+UNIT_OPCODES = (201, 202, 203, 204, 205, 206, 207, 208, 210, 212)
+NO_CUE_REASONS = ("no_soundtrack", "no_ordinary_track", "unit_stage_commands", "no_op299", "no_op299_record",
+                  "past_duration")
+
+
+class NoStageCues(ValueError):
+    """compile_cues compiled no lane; ``reason`` (one of ``NO_CUE_REASONS``) and ``details`` say why, for a ledger.
+
+    - ``no_soundtrack``: no duration or tempo map (the caller has no music row or no channel 1 score for the song).
+    - ``no_ordinary_track``: the timeline has no single (3, 1) stage cue track.
+    - ``unit_stage_commands``: op 2xx commands select type records of this stage (``UNIT_COMMAND_RULE``): an
+      Aqours / Saint Snow stage (st101-st112), which needs the separate unit stage command compiler.
+    - ``no_op299``: the (3, 1) track has no op 299 command and no op 2xx command selects a record of this stage.
+    - ``no_op299_record``: op 299 commands exist, but no laned record (unknownIds[2] == -1, group 0..6) has their
+      group, so the original plays nothing for them (a mu's song timeline on st101-st112; 1290 on st008/st011/st013).
+    - ``past_duration``: every op 299 command that selects a record starts at or after the duration.
+    """
+
+    def __init__(self, reason, message, **details):
+        if reason not in NO_CUE_REASONS:
+            raise ValueError(f"Unknown SIFAC stage cue outcome {reason!r}.")
+        super().__init__(message)
+        self.reason = reason
+        self.details = details
+
+
+def unit_command_type(opcode, payload):
+    """The gimmick type (record +0x0c) an op 2xx command selects (``UNIT_COMMAND_RULE``), or None when it selects
+    none (not a type-selecting op, a short payload or an out-of-range value). ``payload`` is the event payload
+    (hex string or bytes) starting at event record +0x10."""
+    data = bytes.fromhex(payload) if isinstance(payload, str) else bytes(payload)
+    if opcode not in UNIT_OPCODES or len(data) < (5 if opcode == 204 else 2 if opcode in (210, 212) else 1):
+        return None
+    p0 = data[0]
+    if opcode == 201:
+        return p0 if p0 <= 6 else None
+    if opcode == 202:
+        return p0 + 60 if 1 <= p0 <= 11 else None
+    if opcode == 204:
+        return data[4] + 44 if 1 <= data[4] <= 11 else None
+    if opcode == 207:
+        return p0 + 11 if 1 <= p0 <= 5 else None
+    if opcode in (210, 212):
+        p1 = data[1]
+        return (17 if opcode == 210 else 25) + p1 + 4 * p0 if p0 <= 1 and p1 <= 3 else None
+    return {203: 8, 205: 10, 206: 33, 208: 11}[opcode]
+
+
+def unit_command_reach(timeline, cues):
+    """{(opcode, type): count} of the op 2xx commands on any track of ``timeline`` (``read_timeline`` tracks) that
+    select at least one of ``cues`` (``UNIT_COMMAND_RULE``: record +0x0c == type)."""
+    types = {cue["unknownIds"][2] for cue in cues}
+    reach = {}
+    for track in timeline:
+        for event in track["events"]:
+            gimmick_type = unit_command_type(event["opcode"], event["payload"])
+            if gimmick_type is not None and gimmick_type in types:
+                key = event["opcode"], gimmick_type
+                reach[key] = reach.get(key, 0) + 1
+    return reach
+
+
 LOOP0_RULES = ("window", "clip_end")
 LOOP2_RULES = ("lane", "finish_cycle_hold")
 L2_FINISH_RULE = (
@@ -224,6 +298,10 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     whose clip resolves to a take get take activations like kind 1; op 201/210/212 never reach these records.
     Kind-3 activations whose clip resolves to a take gain ``kind3Clip`` (``"not_modelled"`` unless ``kind3``).
 
+    The source lane rules (``loop0``/``loop2``) refuse a timeline only when one of its op 2xx commands selects a laned
+    record (``UNIT_COMMAND_RULE``; none does in the original data). When no lane compiles, ``NoStageCues`` (a
+    ValueError) carries the reason.
+
     ``clip_lookup`` (default ``"exact"`` = the previous behaviour, ``clip in take_names``): ``"engine"`` resolves a
     clip with ``resolve_engine_clip`` (``CLIP_LOOKUP_RULE``) against ``motion_entries``, the motion archive entries
     in archive order (their names or the ``sifac_stage_source.read_motion_entries`` rows, ``motion_entry_names``);
@@ -235,7 +313,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     frame}, which the controller advance wraps or clamps against).
     """
     if not 0 < duration <= 3600 or not tempos:
-        raise ValueError("Import the SIFAC soundtrack before building its stage cue program.")
+        raise NoStageCues("no_soundtrack", "Import the SIFAC soundtrack before building its stage cue program.")
     if loop0 not in LOOP0_RULES:
         raise ValueError("Choose a supported SIFAC loop-mode 0 lane rule.")
     if loop2 not in LOOP2_RULES:
@@ -255,20 +333,22 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     timeline = sifac_stage_timeline.read_timeline(raw)
     programs = [track for track in timeline if track["kind"] == 3 and track["id"] == 1]
     if len(programs) != 1:
-        raise ValueError("The selected SIFAC timeline does not contain one ordinary stage cue track.")
-    if loop0 != "window" or loop2 != "lane":
-        if take_lengths is None:
-            raise ValueError("The source lane rules need the length of every stage take.")
-        if any(event["opcode"] == _PARAMETER_OPCODE for track in timeline for event in track["events"]):
-            raise ValueError("The SIFAC timeline sets gimmick speed or fade lengths (op 212), which the source lane "
-                             "rules do not model.")
-    engine = rate == "engine_double"
-
+        raise NoStageCues("no_ordinary_track",
+                          "The selected SIFAC timeline does not contain one ordinary stage cue track.",
+                          tracks=len(programs))
     groups = {}
     for ordinal, cue in enumerate(cues):
         identifiers = cue["unknownIds"]
         if identifiers[2] == -1 and 0 <= identifiers[1] <= 6:
             groups.setdefault(identifiers[1], []).append((ordinal, cue))
+    if loop0 != "window" or loop2 != "lane":
+        if take_lengths is None:
+            raise ValueError("The source lane rules need the length of every stage take.")
+        reach = unit_command_reach(timeline, [cue for rows in groups.values() for _, cue in rows])
+        if reach:
+            raise ValueError(f"The SIFAC timeline's op 2xx commands {sorted(reach)} reset or set the speed and fade "
+                             "lengths of laned stage gimmicks, which the source lane rules do not model.")
+    engine = rate == "engine_double"
 
     lanes, active, phases, anim, fades = {}, {}, {}, {}, {}
     take_names = set(take_names)
@@ -371,8 +451,35 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
             lane["events"].append(activation)
             active[ordinal] = activation
     if not lanes:
-        raise ValueError("The stage source has no cue for this song's ordinary stage commands.")
+        raise _no_cue_outcome(timeline, programs[0], cues, groups, audio_lead=audio_lead, duration=duration)
     return list(lanes.values())
+
+
+def _no_cue_outcome(timeline, program, cues, groups, *, audio_lead, duration):
+    """The ``NoStageCues`` of a timeline that compiled no lane."""
+    reach = unit_command_reach(timeline, [cue for cue in cues if cue["unknownIds"][2] != -1])
+    commands = [event for event in program["events"] if event["opcode"] == 299 and len(event["payload"]) == 8]
+    selected = [event for event in commands if int.from_bytes(bytes.fromhex(event["payload"]), "little") in groups]
+    unit = {}
+    for track in timeline:
+        for event in track["events"]:
+            if event["opcode"] in UNIT_OPCODES:
+                unit[event["opcode"]] = unit.get(event["opcode"], 0) + 1
+    details = {"op299Commands": len(commands), "op299Selecting": len(selected), "laneGroups": sorted(groups),
+               "unitCommands": dict(sorted(unit.items())),
+               "unitReach": [[opcode, gimmick_type, count] for (opcode, gimmick_type), count in sorted(reach.items())]}
+    prefix = "The stage source has no cue for this song's ordinary stage commands: "
+    if reach:
+        return NoStageCues("unit_stage_commands", prefix + "its op 2xx unit commands drive this stage's typed gimmicks "
+                           "(an Aqours / Saint Snow stage), which need the unit stage command compiler.", **details)
+    if not commands:
+        return NoStageCues("no_op299", prefix + "the ordinary track has no op 299 command.", **details)
+    if not selected:
+        return NoStageCues("no_op299_record", prefix + "no laned record of this stage has the groups of its op 299 "
+                           "commands, so the original plays nothing for them.", **details)
+    first = min((audio_lead / 1000 + event["sourceFrame"] / _FPS) if event["sourceFrame"] else 0 for event in selected)
+    return NoStageCues("past_duration", prefix + f"its first selecting op 299 command starts at {first:.3f} s, not "
+                       f"before the duration {duration:.3f} s.", firstOnset=first, **details)
 
 
 def _controller_advance(time, step, end, loop):

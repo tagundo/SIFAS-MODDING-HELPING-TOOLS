@@ -170,9 +170,11 @@ class EngineRateTests(unittest.TestCase):
                 self.assertEqual(_engine(_timeline([[(60, 120, 2), (90, 0, 2, opcode)]])), plain)
         self.assertNotIn("_SPEED_OPCODES", vars(sifac_stage_program))
         self.assertIn("record +0x0c == -1", sifac_stage_program.ENGINE_RATE_RULE)
-        # The source lane rules keep their own op 212 refusal (fade length, FADE_OUT_FRAMES).
-        with self.assertRaisesRegex(ValueError, "op 212"):
-            _engine(_timeline([[(60, 120, 2), (90, 0, 2, 212)]]), take_lengths=_LENGTHS, loop0="clip_end")
+        # The source lane rules refuse only an op 2xx command that selects a laned record (UNIT_COMMAND_RULE): none
+        # can, so a valid op 212 (type 25) next to the op299 lanes compiles like a timeline without it.
+        lanes = {"take_lengths": _LENGTHS, "loop0": "clip_end"}
+        self.assertEqual(_engine(_timeline([[(60, 120, 2), (90, 0, 0, 212)]]), **lanes),
+                         _engine(_timeline([[(60, 120, 2)]]), **lanes))
 
 
 class Kind3ClipTests(unittest.TestCase):

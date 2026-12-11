@@ -1,6 +1,10 @@
 """Authored source timing and grouped SIFAC stage command fixtures."""
+from collections import Counter
+import os
+from pathlib import Path
 import struct
 import unittest
+from unittest import mock
 
 from webtools.core import sifac_stage_program
 from webtools.core.sifac_stage_program import _read_score, compile_cues
@@ -89,10 +93,18 @@ class SifacStageProgramTests(unittest.TestCase):
             compile_cues(source, cues, **common, loop0="clip_end")
         with self.assertRaisesRegex(ValueError, "length of every stage take"):
             compile_cues(source, cues, **common, loop0="clip_end", take_lengths={})
-        speed = _timeline([[(60, 120, 2), (90, 0, 2, 212)]])  # op 212 sets the gimmick speed and fade length
-        compile_cues(speed, cues, **common)  # the default rule ignores it, as before
-        with self.assertRaisesRegex(ValueError, "op 212"):
-            compile_cues(speed, cues, **common, loop0="clip_end", take_lengths={"Ray take": 5.})
+        # op 212 (payload p0 = 0, p1 = 0: type 25) sets speed and fade lengths only of type-25 records; a laned
+        # record has type -1 (UNIT_COMMAND_RULE), so the source lane rules compile it like a timeline without it.
+        speed = _timeline([[(60, 120, 2), (90, 0, 0, 212)]])
+        lanes = {"loop0": "clip_end", "take_lengths": {"Ray take": 5.}}
+        self.assertEqual(compile_cues(speed, cues, **common, **lanes),
+                         compile_cues(_timeline([[(60, 120, 2)]]), cues, **common, **lanes))
+        # The refusal stays for a command that would select a laned record (none can in the original data).
+        with mock.patch.object(sifac_stage_program, "unit_command_type",
+                               side_effect=lambda opcode, payload: -1 if opcode == 212 else None):
+            with self.assertRaisesRegex(ValueError, r"op 2xx commands \[\(212, -1\)\] reset or set the speed"):
+                compile_cues(speed, cues, **common, **lanes)
+            compile_cues(speed, cues, **common)  # the default rule never refused it
 
     def test_loop_mode_2_finish_cycle_hold_lanes(self):
         """DECISIONS 2.2 (D3) on the 0510 group 3/4 cells: loop in the window, finish the cycle, hold; the anim time
@@ -194,6 +206,183 @@ class ShortCueThresholdTests(unittest.TestCase):
         rows = [(60, 303, 2), (6000, 4058, 2), (20000, 600, 2)]
         self.assertEqual(self.windows(rows, tempos),
                          [round((length * 1000 // 60 + 34) / 1000, 9) for length in durations])
+
+
+def _cue(group, gimmick_type=-1, name="Glow"):
+    return {"name": name, "kind": 1, "index": None, "attachment": None, "clip": "glow",
+            "unknownIds": [0, group, gimmick_type], "loopMode": 1}
+
+
+class UnitCommandTests(unittest.TestCase):
+    """UNIT_COMMAND_RULE: the type each op 2xx command selects (jump table 0x5e907c); -1 (op299 records) never."""
+
+    def test_unit_command_types(self):
+        cases = {(201, "06"): 6, (201, "07"): None, (202, "01"): 61, (202, "0b"): 71, (202, "00"): None,
+                 (202, "0c"): None, (203, "ff"): 8, (204, "0000000001"): 45, (204, "000000000b"): 55,
+                 (204, "000000000c"): None, (204, "00000000"): None, (205, "00"): 10, (206, "00"): 33,
+                 (207, "01"): 12, (207, "05"): 16, (207, "06"): None, (208, "00"): 11, (209, "00"): None,
+                 (211, "00"): None, (210, "0000"): 17, (210, "0103"): 24, (210, "0200"): None, (210, "0004"): None,
+                 (212, "0000"): 25, (212, "0103"): 32, (212, "02"): None, (212, "0200"): None, (299, "02000000"): None,
+                 (213, "00"): None, (201, ""): None}
+        for (opcode, payload), expected in cases.items():
+            with self.subTest(opcode=opcode, payload=payload):
+                self.assertEqual(sifac_stage_program.unit_command_type(opcode, payload), expected)
+                self.assertEqual(sifac_stage_program.unit_command_type(opcode, bytes.fromhex(payload)), expected)
+        self.assertEqual(sifac_stage_program.UNIT_OPCODES, (201, 202, 203, 204, 205, 206, 207, 208, 210, 212))
+
+    def test_unit_command_reach_counts_commands_that_select_a_record(self):
+        from webtools.core import sifac_stage_timeline
+        timeline = sifac_stage_timeline.read_timeline(
+            _timeline([[(60, 0, 0, 212), (90, 0, 0, 212), (120, 0, 6, 201), (150, 0, 2)], [(30, 0, 1, 212)]]))
+        self.assertEqual(sifac_stage_program.unit_command_reach(timeline, [_cue(-1, 25), _cue(-1, 29), _cue(2)]),
+                         {(212, 25): 2, (212, 29): 1})
+        self.assertEqual(sifac_stage_program.unit_command_reach(timeline, [_cue(2)]), {})
+
+
+class NoStageCueOutcomeTests(unittest.TestCase):
+    """compile_cues raises NoStageCues (a ValueError) with the reason a caller ledgers."""
+
+    COMMON = {"audio_lead": 2400, "tempos": [(0, 300000)], "source_id": "fixture", "duration": 10,
+              "take_names": ["glow"]}
+
+    def outcome(self, rows, cues, **options):
+        with self.assertRaises(sifac_stage_program.NoStageCues) as caught:
+            compile_cues(_timeline(rows), cues, **{**self.COMMON, **options})
+        self.assertIsInstance(caught.exception, ValueError)
+        self.assertIn(caught.exception.reason, sifac_stage_program.NO_CUE_REASONS)
+        return caught.exception
+
+    def test_reasons(self):
+        error = self.outcome([[(60, 120, 2)]], [_cue(2)], duration=0)
+        self.assertEqual((error.reason, error.details), ("no_soundtrack", {}))
+        error = self.outcome([], [_cue(2)])
+        self.assertEqual((error.reason, error.details), ("no_ordinary_track", {"tracks": 0}))
+        # An Aqours / Saint Snow stage: typed records, driven by op 2xx commands, and no op299 group record.
+        error = self.outcome([[(60, 0, 0, 212), (90, 0, 1, 201)]], [_cue(7, 25), _cue(-1, 1)])
+        self.assertEqual((error.reason, error.details),
+                         ("unit_stage_commands", {"op299Commands": 0, "op299Selecting": 0, "laneGroups": [],
+                                                  "unitCommands": {201: 1, 212: 1},
+                                                  "unitReach": [[201, 1, 1], [212, 25, 1]]}))
+        self.assertRegex(str(error), r"^The stage source has no cue for this song's ordinary stage commands: .*"
+                                     r"unit stage command compiler")
+        error = self.outcome([[(60, 0, 0, 212)]], [_cue(2)])
+        self.assertEqual((error.reason, error.details["unitCommands"], error.details["laneGroups"]),
+                         ("no_op299", {212: 1}, [2]))
+        error = self.outcome([[(60, 120, 5), (90, 120, 5)]], [_cue(2)])
+        self.assertEqual((error.reason, error.details["op299Commands"], error.details["op299Selecting"]),
+                         ("no_op299_record", 2, 0))
+        error = self.outcome([[(600, 120, 2), (60, 120, 5)]], [_cue(2)], duration=12)
+        self.assertEqual((error.reason, error.details["op299Selecting"]), ("past_duration", 1))
+        self.assertAlmostEqual(error.details["firstOnset"], 12.4)
+        with self.assertRaisesRegex(ValueError, "Unknown SIFAC stage cue outcome"):
+            sifac_stage_program.NoStageCues("other", "message")
+
+    def test_op299_commands_outrank_unit_commands_that_select_nothing_here(self):
+        # A unit command whose type no record of the stage has does not make the stage a unit stage.
+        error = self.outcome([[(60, 0, 0, 212), (90, 120, 5)]], [_cue(2), _cue(-1, 3)])
+        self.assertEqual((error.reason, error.details["unitReach"]), ("no_op299_record", []))
+
+
+_SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
+_PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+
+
+@unittest.skipUnless(_SONGS and _PACS and os.environ.get("SIFAC_TOOLS_DIR"),
+                     "Set SIFAC_TEST_SONG_ZIP, SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class SourceUnitCommandTests(unittest.TestCase):
+    """Every song stage timeline (126 scene_stage btlb, 121 with a channel 1 score) x the 30 stages."""
+
+    @classmethod
+    def setUpClass(cls):
+        import zipfile
+        from webtools.core import sifac_stage_source
+        native = sifac_stage_source.decoder_modules()[0]
+        cls.stages = {path.stem: path for path in sorted(Path(_PACS).glob("st*.pac"))}
+        cls.cues = {stage: sifac_stage_source.read_cues(path, expected_sha256=None)
+                    for stage, path in cls.stages.items()}
+        cls.songs = {}
+        with zipfile.ZipFile(_SONGS) as archive:
+            for name in sorted(archive.namelist()):
+                parts = name.split("/")
+                if len(parts) != 3 or parts[0] != "live" or parts[2] != parts[1] + ".pac":
+                    continue
+                live = sifac_stage_source._arc(archive.read(name), native)
+                timeline = sifac_stage_source._arc(live["timeline.pac"], native).get(
+                    f"scene_stage_{parts[1]}_00.btlb") if "timeline.pac" in live else None
+                if timeline is None:
+                    continue
+                clocks = {sifac_stage_program._read_score(
+                    sifac_stage_source._decompress(data, native) if data.startswith(b"cmp\0") else data)
+                    for member, data in sifac_stage_source._arc(live.get("score.pac", b""), native).items()
+                    if sifac_stage_program._CHART_MEMBER.fullmatch(member)} if "score.pac" in live else set()
+                cls.songs[parts[1]] = timeline, clocks.pop() if len(clocks) == 1 else None
+
+    def test_no_op_2xx_command_selects_a_laned_record(self):
+        """The source lane rules refuse nothing in the original data: no op 2xx command of any song selects an
+        op299 group record of any stage. 1290 is the one song with both op 299 and op 212."""
+        from webtools.core import sifac_stage_timeline
+        self.assertEqual(len(self.cues), 30)
+        self.assertEqual((len(self.songs), sum(clock is not None for _, clock in self.songs.values())), (126, 121))
+        reach, songs_per_op, both = Counter(), Counter(), []
+        for song, (raw, _) in self.songs.items():
+            timeline = sifac_stage_timeline.read_timeline(raw)
+            opcodes = {event["opcode"] for track in timeline for event in track["events"]}
+            songs_per_op.update(opcode for opcode in opcodes if 201 <= opcode <= 298)
+            if {212, 299} <= opcodes:
+                both.append(song)
+            for cues in self.cues.values():
+                reach.update(sifac_stage_program.unit_command_reach(
+                    timeline, [cue for cue in cues if cue["unknownIds"][2] == -1 and 0 <= cue["unknownIds"][1] <= 6]))
+        self.assertEqual(reach, Counter())
+        self.assertEqual(songs_per_op, {201: 52, 202: 2, 203: 21, 205: 29, 207: 52, 208: 52, 210: 49, 212: 52})
+        self.assertEqual(both, ["1290"])
+
+    def test_no_cue_outcome_census(self):
+        """Per song, the outcomes on the 18 mu's stages (st001-st019) and the 12 Aqours / Saint Snow stages
+        (st101-st112), default rules, duration 3600 s: 72 songs compile on every mu's stage and select no record of
+        an Aqours stage; 48 have no op 299 command and drive every Aqours stage with op 2xx commands; 1290 (op 299
+        and op 2xx) compiles on 15 mu's stages (no op299 record on st008/st011/st013). The 5 song archives without a
+        channel 1 score (0200, 0570, 1310, 1460, 1940) give no clock."""
+        census = Counter()
+        for song, (raw, clock) in self.songs.items():
+            if clock is None:
+                census["no_clock"] += 1
+                continue
+            outcomes = {}
+            for stage, cues in self.cues.items():
+                try:
+                    compile_cues(raw, cues, audio_lead=clock[0], tempos=clock[1], source_id=stage, duration=3600)
+                    outcomes[stage] = "lanes"
+                except sifac_stage_program.NoStageCues as error:
+                    outcomes[stage] = error.reason
+            census[tuple(sorted({outcomes[stage] for stage in self.cues if stage < "st100"})),
+                   tuple(sorted({outcomes[stage] for stage in self.cues if stage > "st100"}))] += 1
+        self.assertEqual(census, {(("lanes",), ("no_op299_record",)): 72,
+                                  (("no_op299",), ("unit_stage_commands",)): 48,
+                                  (("lanes", "no_op299_record"), ("unit_stage_commands",)): 1, "no_clock": 5})
+
+    def test_1290_compiles_under_the_source_lane_rules(self):
+        """1290 carries op 212 next to its op 299 commands; the source lane rules used to refuse it for that alone.
+        Its op 212 commands select only typed records, so the lanes equal the default ones plus the lane values."""
+        from webtools.core import sifac_stage_source
+        raw, (lead, tempos) = self.songs["1290"]
+        compiled = 0
+        for stage, cues in self.cues.items():
+            entries = sifac_stage_source.read_motion_entries(self.stages[stage])
+            lengths = {row["name"][:-len(".bmarc")]: row["endFrame"] / row["fps"] for row in entries
+                       if row["name"].endswith(".bmarc") and row["fps"] and row["endFrame"]}
+            common = {"audio_lead": lead, "tempos": tempos, "source_id": stage, "duration": 3600,
+                      "take_names": sorted(lengths)}
+            try:
+                default = compile_cues(raw, cues, **common)
+            except sifac_stage_program.NoStageCues:
+                continue
+            lanes = compile_cues(raw, cues, **common, loop0="clip_end", loop2="finish_cycle_hold",
+                                 take_lengths=lengths)
+            self.assertEqual([[row["start"] for row in lane["events"]] for lane in lanes],
+                             [[row["start"] for row in lane["events"]] for lane in default])
+            compiled += 1
+        self.assertEqual(compiled, 15)  # st008, st011 and st013 have no record of its op 299 groups
 
 
 if __name__ == "__main__":
