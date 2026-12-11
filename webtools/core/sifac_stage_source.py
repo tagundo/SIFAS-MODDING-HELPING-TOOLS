@@ -400,14 +400,13 @@ def _stage_model(packs, native, bmarc, *, material_colors=None, bind_palettes=No
     return model
 
 
-def _bmarc_member(data, native, tag):
-    """Return the one decoded member of a model archive that starts with ``tag``, or None."""
+def _bmarc_members(data, native):
+    """Yield the decoded members of a model or motion archive, in entry order."""
     if len(data) < 56 or not data.startswith(b"BMAR104\0ARC\0"):
         raise ValueError("Invalid SIFAC model or motion archive.")
     count = struct.unpack_from("<I", data, 16)[0]
     if count > _MAX_ENTRIES or 56 + 4 * count > len(data):
         raise ValueError("Invalid SIFAC model or motion entry count.")
-    found = []
     for (offset,) in struct.iter_unpack("<I", data[56:56 + 4 * count]):
         offset += 8
         size, start, compressed = struct.unpack_from("<IHB", data, offset)
@@ -417,8 +416,12 @@ def _bmarc_member(data, native, tag):
         member = data[start:start + size]
         if compressed and member.startswith(b"cmp\0"):
             member = _decompress(member, native)
-        if member.startswith(tag):
-            found.append(member)
+        yield member
+
+
+def _bmarc_member(data, native, tag):
+    """Return the one decoded member of a model archive that starts with ``tag``, or None."""
+    found = [member for member in _bmarc_members(data, native) if member.startswith(tag)]
     if len(found) > 1:
         raise ValueError("A SIFAC stage model contains duplicate material source members.")
     return found[0] if found else None
@@ -465,6 +468,32 @@ def read_model_members(path, *, expected_sha256=None):
             raise ValueError("The SIFAC stage PAC must contain one visible stage model.")
         name, bml, mad = models[0]
         return {"sha256": digest, "model": name, "bml": bml, "mad": mad}
+    except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
+
+
+def read_motion_members(path, *, expected_sha256=None):
+    """Return every decoded BMA member (ANHD) of the PAC's motion.pac and model.pac archives.
+
+    Keys are "<pack>/<archive>" ("#<n>" added for a second BMA member of one archive). Which of these motions the
+    stage plays, and on which clock, is not decided here: a caller that needs a static node uses all of them.
+    """
+    raw, _ = _read_pac(path, expected_sha256)
+    native, *_ = decoder_modules()
+    try:
+        packs = _arc(raw, native)
+        if "model.pac" not in packs:
+            raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
+        found = {}
+        for pack, archives in (("motion.pac", _motion_files(packs, native)),
+                               ("model.pac", _arc(packs["model.pac"], native))):
+            for name, data in sorted(archives.items()):
+                if not name.endswith(".bmarc"):
+                    continue
+                members = [member for member in _bmarc_members(data, native) if member.startswith(b"ANHD")]
+                for index, member in enumerate(members):
+                    found[f"{pack}/{name}" + (f"#{index}" if index else "")] = member
+        return found
     except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
         raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
 
