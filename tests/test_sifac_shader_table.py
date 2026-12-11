@@ -627,6 +627,111 @@ class St011(unittest.TestCase):
             self.assertLessEqual(set(p["features"]), known, p["name"])
 
 
+# vPointLights slot as the CPU packs a stage point light (ANALYSIS2 5.1; analysis-1211 light-5): +0x0c = light+0x20 =
+# 0, +0x30 = (1, 0, 0, 0), +0x40 = (light+0x9c, light+0xa0, 0, 0) = (0, 1.0472, 0, 0), the light constructor default.
+# The other words are finite and do not reach the spot block.
+_POINT_SLOT_WORDS = 20
+_SPOT_CONE = (0.0, 1.0472, 0.0, 0.0)
+
+
+def _cpu_point_slot(cone=_SPOT_CONE):
+    return [3.0, 4.0, 5.0, 0.0, 1.0, 1.0, 1.0, 1.0, 5.0, 10.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, *cone]
+
+
+def _spot_blocks(shp, words):
+    """Run the spot block of every vPointLights slot of one PS4 fragment variant on the vPointLights words ``words``
+    (float32; DX10_CLAMP: a clamped NaN is 0). A spot block is the code a "v_cmp_gt_f32 vcc, s, 0" on a vPointLights
+    word skips with s_cbranch_vccz. Registers set before the block read 1.0. Returns {gate word offset in
+    vPointLights: {"ops": [(opcode, clamp)], "raw": the last result before its clamp, "out": after it}}."""
+    import math
+    import re
+    import numpy as np
+    from webtools.core import sifac_shader_orb as orb
+
+    f32 = np.float32
+    meta = orb.orb(shp)
+    base = {c["name"]: c["offset"] for c in meta["constants"]}["vPointLights"]
+    program = gcn.decode(shp, orb.shdr(shp)["code_start"])
+    loaded, blocks = {}, {}
+
+    def load(ins):
+        found = re.fullmatch(r"([sv])\[(\d+):(\d+)\]", ins.dst)
+        names = ["%s%d" % (found[1], k) for k in range(int(found[2]), int(found[3]) + 1)] if found else [ins.dst]
+        for k, name in enumerate(names):
+            loaded[name] = int(ins.srcs[1], 16) * 4 + 4 * k - base
+
+    for index, ins in enumerate(program):
+        if ins.op and ins.op.startswith("s_buffer_load"):
+            load(ins)
+            continue
+        if ins.op != "v_cmp_gt_f32" or ins.srcs[0] not in loaded or ins.srcs[1].strip() != "0":
+            continue
+        branch = next(other for other in program[index:] if other.op == "s_cbranch_vccz")
+        target = int(branch.text.split()[-1], 16)
+        state, ops, last = {}, [], None
+
+        def value(text):
+            text = text.strip()
+            negative, text = text.startswith("-"), text.lstrip("-")
+            absolute, text = text.startswith("|"), text.strip("|")
+            if text in state:
+                number = state[text]
+            elif text in loaded and 0 <= loaded[text] < 4 * len(words):
+                number = f32(words[loaded[text] // 4])
+            elif re.fullmatch(r"[sv]\d+", text):
+                number = f32(1.0)
+            else:
+                literal = orb.lit(text)
+                number = f32(int(literal)) if re.fullmatch(r"-?\d+", literal) else f32(float(literal))
+            number = abs(number) if absolute else number
+            return f32(-number) if negative else f32(number)
+
+        for other in program:
+            if not branch.off < other.off < target or not other.op:
+                continue
+            if other.op.startswith("s_buffer_load"):
+                load(other)
+                continue
+            if other.op.startswith("s_"):
+                continue
+            a = [value(text) for text in other.srcs]
+            op = other.op
+            with np.errstate(all="ignore"):
+                if op == "v_mov_b32":
+                    r = a[0]
+                elif op == "v_add_f32":
+                    r = a[0] + a[1]
+                elif op == "v_sub_f32":
+                    r = a[0] - a[1]
+                elif op == "v_subrev_f32":
+                    r = a[1] - a[0]
+                elif op == "v_mul_f32":
+                    r = a[0] * a[1]
+                elif op in ("v_mad_f32", "v_madmk_f32", "v_madak_f32"):
+                    r = a[0] * a[1] + a[2]
+                elif op == "v_mac_f32":
+                    r = a[0] * a[1] + value(other.dst)
+                elif op == "v_rcp_f32":
+                    r = f32(1) / a[0] if a[0] != 0 else f32(math.copysign(np.inf, a[0]))
+                elif op == "v_rsq_f32":
+                    r = f32(1) / np.sqrt(a[0]) if a[0] != 0 else f32(np.inf)
+                elif op in ("v_sin_f32", "v_cos_f32"):     # GCN takes the angle in turns
+                    turn = getattr(math, op[2:5])
+                    r = f32(turn(2 * math.pi * float(a[0]))) if np.isfinite(a[0]) else f32(np.nan)
+                elif op == "v_fract_f32":
+                    r = a[0] - np.floor(a[0])
+                else:
+                    raise AssertionError("Unexpected instruction in a spot block: %s" % other.text)
+            raw = r = f32(r)
+            if other.mods.get("clamp"):
+                r = f32(0) if np.isnan(r) else f32(min(max(r, 0), 1))
+            state[other.dst.split(",")[0].strip()] = r
+            ops.append((op, bool(other.mods.get("clamp"))))
+            last = (float(raw), float(r))
+        blocks[loaded[ins.srcs[0]]] = {"ops": ops, "raw": last[0], "out": last[1]}
+    return blocks
+
+
 _STAGES = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 FOG_DEFAULT_ROWS = {"st004": 53, "st005": 11, "st007": 23, "st018": 18, "st102": 4, "st103": 3, "st104": 4, "st107": 35,
                     "st112": 18}
@@ -640,6 +745,15 @@ class StageFiles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mads = {p.stem: T.read_stage_mad(p) for p in sorted(Path(_STAGES).glob("st*.pac"))}
+        cls._table = None
+
+    def stage_table(self):
+        """The shader table of every program the 30 stages bind (built once per class)."""
+        if type(self)._table is None:
+            programs = set().union(*(T.stage_inputs(m)["programs"] for m in self.mads.values()))
+            type(self)._table = T.build_table(Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes(),
+                                              programs=programs)
+        return type(self)._table
 
     def test_fog_default_rows(self):
         fog, rows = {}, 0
@@ -680,8 +794,7 @@ class StageFiles(unittest.TestCase):
         ANALYSIS2 A3 is decided); texcoord1 is needed exactly on the stages with second-UV draws; the 12 MAD
         materials no DRAW uses need no feature. The only problem is the non-zero ll3monitor gProgramEmissionParam
         program default (1, 0, 0, 0), which the source does not draw (zero fill; ANALYSIS2 3.1, 3.3, A10)."""
-        programs = set().union(*(T.stage_inputs(m)["programs"] for m in self.mads.values()))
-        table = T.build_table(Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes(), programs=programs)
+        table = self.stage_table()
         cov = T.load_coverage()
         always_uv1, uv1, undrawn, problems = set(), set(), {}, {}
         dropped, absent, entries, fileless = collections.Counter(), collections.Counter(), 0, collections.Counter()
@@ -741,6 +854,68 @@ class StageFiles(unittest.TestCase):
         # materials, sampled in every reachable variant; what they read is open (ANALYSIS2 4.3).
         self.assertEqual(fileless, {("st006", "water03_mt", "water-00", "tEnvMap", "no file", True): 1,
                                     ("st109", "kawazoko_mt", "water-00", "tEnvMap", "no file", True): 1})
+
+    @unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to run the variants.")
+    def test_forward_point_light_variants_have_the_verified_spot_block(self):
+        """ANALYSIS2 A3 test (5.1, 7.3): every forward variant with point lights that a stage draw reaches (engine
+        key bits per DRAW and MESH) has, for both vPointLights slots, the spot block verified on ll3model-00000000
+        key 0x10: the same instructions (only their order differs) and bit-identical results on random inputs. With
+        the CPU-packed slot (+0x0c = 0, +0x40 = (0, 1.0472, 0, 0)) each block gives 0 x inf = NaN, clamped to 0, so
+        a forward stage point light adds nothing; a non-degenerate cone gives a finite factor."""
+        import random
+
+        data = Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes()
+        table = self.stage_table()
+
+        def shp_at(offset):
+            start = int(offset, 16)
+            return data[start:start + struct.unpack_from("<I", data, start + 4)[0]]
+
+        reached = {}
+        for st, mad_ in self.mads.items():
+            states = {m["name"]: (m, T.render_state(bytes.fromhex(m["raw"]), T._header_flags(mad_)))
+                      for m in mad_["materials"]}
+            for d in mad_["draws"]:
+                material, rs = states[d["material"]]
+                for si in material["shaders"]:
+                    sh = mad_["shaders"][si]
+                    if sh["kind"] != 2:
+                        continue
+                    _, prog = T.find_program(table, sh["name"], sh["kind"])
+                    rows, _ = T.reachable(prog, rs, mesh=d)
+                    for v in rows:
+                        if "point_lights" in v["features"]:
+                            reached.setdefault((sh["name"], v["key"]), v["shp"])
+        self.assertEqual(sorted(reached), sorted(
+            [(name, "0x800210") for name in ("ll3model-00000000", "ll3model-00000010", "ll3model-00000100",
+                                             "ll3model-00003000", "ll3model-00003100", "ll3model-01100000",
+                                             "ll3model-10000000", "ll3model-10001000", "ll3model-10003000")]
+            + [("ll3model-00003000", "0x800310"), ("fur_simple-10000", "0x10"), ("water-00", "0x0"),
+               ("water-01", "0x0"), ("water-11", "0x0")]))
+        reference_row = next(v for v in table["programs"]["ll3model-00000000"]["variants"] if v["key"] == "0x10")
+        reference = shp_at(reference_row["shp"])
+        rng = random.Random(1211)
+        inputs = [[rng.uniform(-3.0, 3.0) for _ in range(2 * _POINT_SLOT_WORDS)] for _ in range(20)]
+        gates = (0x44, 0x94)                      # vPointLights slot 0 / slot 1 +0x44 > 0 enters its spot block
+
+        def bits(value):
+            return "nan" if value != value else struct.pack("<f", value)
+
+        expected = {gate: [bits(_spot_blocks(reference, words)[gate]["raw"]) for words in inputs] for gate in gates}
+        packed = _spot_blocks(reference, _cpu_point_slot() * 2)
+        for (name, key), offset in sorted(reached.items()) + [(("ll3model-00000000", "0x10"), reference_row["shp"])]:
+            with self.subTest(program=name, key=key):
+                shp = shp_at(offset)
+                blocks = _spot_blocks(shp, _cpu_point_slot() * 2)
+                self.assertEqual(sorted(blocks), sorted(gates))
+                for gate in gates:
+                    self.assertEqual(collections.Counter(blocks[gate]["ops"]), collections.Counter(packed[gate]["ops"]))
+                    self.assertEqual(blocks[gate]["ops"][-1], ("v_mul_f32", True))
+                    self.assertNotEqual(blocks[gate]["raw"], blocks[gate]["raw"])        # NaN before the clamp
+                    self.assertEqual(blocks[gate]["out"], 0.0)
+                    self.assertEqual([bits(_spot_blocks(shp, words)[gate]["raw"]) for words in inputs], expected[gate])
+                control = _spot_blocks(shp, _cpu_point_slot((0.0, 1.0472, 0.5, 0.5)) * 2)
+                self.assertTrue(all(row["raw"] == row["raw"] and row["out"] > 0 for row in control.values()), control)
 
     def test_texture_records_without_a_file(self):
         """ANALYSIS2 4.1 (deftex-6, deftex-9 corrected): every stage tCellLookAt record (1,188) has no file; the two
