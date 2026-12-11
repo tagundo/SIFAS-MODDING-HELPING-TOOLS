@@ -11,7 +11,7 @@ from webtools.core import sifac_stage_uv as uv
 
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 _TOOLS = os.environ.get("SIFAC_TOOLS_DIR")
-# Draws of one MATE record with different MESH +0x5e values: not a repeated-name case. MATE index -> the source
+# Draws of one MATE record with different MESH +0x5e values: not a repeated-name case. Material name -> the source
 # (DRAW index, MESH +0x5e) pairs; DRAW +4 names the MESH and the 16-byte DRAW payload has no cull field.
 _CULL_MIXED = {"st019": {"house_c1": [(0, 1), (32, 0), (47, 1)], "house_b": [(1, 1), (31, 0), (48, 1)]}}
 
