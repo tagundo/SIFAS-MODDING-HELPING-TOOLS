@@ -35,7 +35,9 @@ _GAZE_TARGET_SLOTS = 2
 # The gaze turns off with the 0.34 factor (0x29cca -> 0x29cd2), and an op 22 end sets weight 1.0 with speed
 # code 0 (0x9b9a4 -> 0xb8f50 -> 0xb9c80 -> 0x29d10), which is 0.34 as well.
 _RETURN_SPEED = gaze_speed(0)
-# A gaze ease stops at this residual of the exponential approach and then settles at once.
+# A gaze ease stops at this residual of the exponential approach and then settles at once: a rising mix curve
+# ends with an exact 1.0 key, because Unity holds the mix-in curve's value at 1 for the rest of the clip; a
+# falling mix curve ends with its clip.
 GAZE_SETTLE_RESIDUAL = .01
 
 # SIFAS LiveFacial eye_001 (Close) and eye_005 (Close_Smile) are time-synced to the mixer weight w and hold 0
@@ -160,7 +162,12 @@ def settle_frames(speed):
 
 
 def _approach_curve(speed, length, *, falling):
-    """Normalized mix curve keys of the exponential approach sampled at each 60 Hz update."""
+    """Normalized mix curve keys of the exponential approach sampled at each 60 Hz update.
+
+    A rising curve ends with an exact 1.0 key (the settle snap): Unity evaluates the mix-in curve at the clamped
+    fraction 1 after the mix-in, so a last key of 1 - (1 - speed)^n would hold below full weight. A falling curve
+    keeps its last sample, because its clip ends there.
+    """
     count = int(length * _FPS + 1e-9)
     times = [frame / _FPS for frame in range(count + 1)]
     if length - times[-1] > 1e-9:
@@ -168,6 +175,8 @@ def _approach_curve(speed, length, *, falling):
     else:
         times[-1] = length
     remaining = [(1 - speed) ** (time * _FPS) for time in times]
+    if not falling:
+        remaining[-1] = 0.
     return [(time / length, rest if falling else 1 - rest) for time, rest in zip(times, remaining)]
 
 
@@ -233,7 +242,8 @@ def gaze_cues(timeline, *, audio_lead, duration, weights=False, member_targets=N
       SIFAS keeps at most two gaze targets per member per frame, so such a pair is never crossfaded.
     - ``speed``: approximate the source exponential gaze smoothing (cur += (target - cur) * speed per update,
       0x2a8f4; 1.0, 0.08 or 0.34 from the speed codes) with Timeline eases and crossfades whose mix curves sample
-      that approach at 60 Hz until GAZE_SETTLE_RESIDUAL remains, which then settles at once. A gaze change between
+      that approach at 60 Hz until GAZE_SETTLE_RESIDUAL remains, which then settles at once (a rising curve ends
+      with an exact 1.0 key, a falling one with its clip). A gaze change between
       touching intervals becomes a crossfade when both sides fit in two target slots, otherwise a hard cut. The
       approach after a gaze or op 22 end uses 0.34. Unproven: one update per 60 Hz frame, and that SIFAS direction
       clips respond linearly to the clip weight like the SIFAC eye angle.

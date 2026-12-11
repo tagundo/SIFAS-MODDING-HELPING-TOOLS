@@ -184,13 +184,23 @@ class GazeOptionTests(unittest.TestCase):
         self.assertAlmostEqual(second["stop"], 2 + 12 / 60)
         self.assertEqual(third["timing"], {"easeIn": 12 / 60, "easeOut": 12 / 60})
         self.assertEqual(coverage["crossfades"], 1)
-        # The crossfade curves are complementary at every 60 Hz update: (1 - k)^n out, 1 - (1 - k)^n in.
-        for (x_out, v_out), (x_in, v_in) in zip(first["mixOutCurve"], second["mixInCurve"]):
+        # The crossfade curves are complementary at every 60 Hz update before the settle: (1 - k)^n out,
+        # 1 - (1 - k)^n in.
+        for (x_out, v_out), (x_in, v_in) in zip(first["mixOutCurve"][:-1], second["mixInCurve"][:-1]):
             self.assertEqual(x_out, x_in)
             self.assertAlmostEqual(v_out + v_in, 1., places=12)
         self.assertEqual(len(second["mixInCurve"]), 57)
         self.assertAlmostEqual(second["mixInCurve"][1][1], .08)
-        self.assertLessEqual(1 - second["mixInCurve"][-1][1], eyes.GAZE_SETTLE_RESIDUAL)
+        # At the settle the outgoing clip ends at its last sample, and the incoming curve ends at exactly 1.0,
+        # which Unity holds after the mix-in (a last key of 1 - 0.92^56 = 0.9906 would stay below full weight).
+        self.assertEqual(first["mixOutCurve"][-1][0], 1.)
+        self.assertAlmostEqual(first["mixOutCurve"][-1][1], (1 - .08) ** 56, places=12)
+        self.assertLessEqual(first["mixOutCurve"][-1][1], eyes.GAZE_SETTLE_RESIDUAL)
+        self.assertAlmostEqual(first["stop"], second["start"] + second["timing"]["blendIn"])
+        self.assertEqual(second["mixInCurve"][-1], (1., 1.))
+        self.assertLess(second["mixInCurve"][-2][1], 1 - eyes.GAZE_SETTLE_RESIDUAL)
+        for cue in cues:
+            self.assertEqual(cue.get("mixInCurve", [(1., 1.)])[-1], (1., 1.))
 
     def test_speed_follows_op22_codes_and_short_intervals(self):
         # op 22 sets the speed at every start (0xb9c80 -> 0x29d10): code 101 makes the next change instant.
@@ -205,7 +215,9 @@ class GazeOptionTests(unittest.TestCase):
         first, second = eyes.gaze_cues(timeline, audio_lead=0, duration=9., speed=True)[0]
         self.assertAlmostEqual(first["timing"]["blendOut"], 3 / 60)
         self.assertEqual(second["timing"]["blendIn"], first["timing"]["blendOut"])
-        self.assertEqual(second["mixInCurve"][-1][0], 1.)
+        # Cut short, the rising curve still ends at full weight as the outgoing clip ends.
+        self.assertEqual(second["mixInCurve"][-1], (1., 1.))
+        self.assertAlmostEqual(second["mixInCurve"][-2][1], 1 - .92 ** 2)
 
     def test_speed_never_crossfades_past_two_target_slots(self):
         timeline = {"events": [_look(0, 0, 60, 2, 3, speed=99), _look(1, 60, 60, 2, 6), _look(2, 120, 60, 2, 4)]}
