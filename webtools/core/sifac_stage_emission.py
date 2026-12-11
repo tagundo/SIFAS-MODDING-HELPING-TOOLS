@@ -408,9 +408,10 @@ def _emission_takes(materials, takes):
 
 
 # compile_cues source lane rule values (loop0="clip_end" / loop2="finish_cycle_hold"), the engine take rate
-# (rate="engine_double": speed) and the take advance (take_advance="engine": takeAdvance), passed through unchanged.
+# (rate="engine_double": speed) and the take advance and freeze (take_advance="engine": takeAdvance, freezeStart,
+# freezeClipIn), passed through unchanged.
 _SOURCE_LANE_VALUES = ("laneEnd", "loop2", "windowStop", "windowMilliseconds", "fadeOutFrames", "cycleFinish",
-                       "speed", "takeAdvance")
+                       "speed", "takeAdvance", "freezeStart", "freezeClipIn")
 
 
 def compile_program(materials, material_takes, cue_tracks, *, palette=(), controller_palette=None, scene_mode=None):

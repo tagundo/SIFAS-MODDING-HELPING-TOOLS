@@ -172,6 +172,45 @@ class RemovalHoldTests(unittest.TestCase):
             _hold_curves(paint, [_looped("paint", 1., 1., 0, 1, apply=1)], removal_hold=True)
         _hold_curves(paint, [_looped("paint", 1., 1., 0, 3, apply=1)], removal_hold=True)
 
+    def test_a_frozen_take_holds_its_frozen_time(self):
+        """TAKE_FREEZE_LANE_RULE (compile_cues take_advance='engine', TAKE_FREEZE_RULE, r20 A5): a loop-mode 1 event
+        with a 534 ms window (expiry update kx = 32) shows clipIn + 2 x k / 60 up to lane frame 31 and that pose from
+        then on; removal_hold carries the frozen value, not the 2.08 clip frames later continuous lane end."""
+        from webtools.core import sifac_stage_material_motion as motion
+
+        def event(**values):
+            row = _looped("scroll", 1., .534, 0, 1, clip_in=1 / 30)
+            row["values"].update(speed=2., takeAdvance=1 / 30, **values)
+            return row
+
+        frozen = {"windowMilliseconds": 534, "windowStop": 1.534, "freezeStart": 1. + 31 / 60,
+                  "freezeClipIn": 1 / 30 + 2 * 31 / 60}
+        takes = [_take("scroll", self.SCROLL)]
+        options = {"activation_speed": True, "removal_hold": True}
+        held = _hold_curves(takes, [event(**frozen)], **options)["_MainTex.offset.x"]
+        running = _hold_curves(takes, [event()], **options)["_MainTex.offset.x"]
+        for at, value in ((1.25, 1 / 30 + .5), (1. + 31 / 60 - 1e-6, 4 / 60), (1.52, 4 / 60), (1.533, 4 / 60),
+                          (3., 4 / 60)):
+            with self.subTest(at=at):
+                self.assertAlmostEqual(_sample(held, at), value, places=5)
+        self.assertAlmostEqual(_sample(running, 3.), 1 / 30 + 2 * .534 - 1, places=6)  # 0.1013: 2.08 frames later
+        # Byte ramps keep the byte of lane frame 31 from that frame on.
+        alpha = [_take("fade", {"code": 6, "frames": [0., 4.], "values": [[0.], [254.]]})]
+        byte_options = {**options, "byte_quantized_ramps": True}
+        fade = _hold_curves(alpha, [{**event(**frozen), "id": "fade:0", "values": {
+            **event(**frozen)["values"], "animationTake": "fade"}}], **byte_options)["_TintColor.a"]
+        # take time (2 + 2k) / 60 s, wrapped, 254 bytes per s: 8, 16, then 16 (running on it would be 25 at k = 32)
+        for frame, byte in ((30, 8), (31, 16), (32, 16), (40, 16)):
+            with self.subTest(frame=frame):
+                self.assertAlmostEqual(_sample(fade, 1. + (frame + .5) / 60), byte / 255, places=9)
+        # Inconsistent freeze values are refused.
+        for broken in ({**frozen, "freezeClipIn": 1.}, {**frozen, "freezeStart": 1.52}):
+            with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, "frozen take time"):
+                _hold_curves(takes, [event(**broken)], **options)
+        self.assertEqual(motion.ENGINE_MATERIAL_OPTIONS,
+                         {"activation_speed": True, "cue_fade_expiry": "dispatch_frame"})
+        self.assertIn("r20 A5", motion.TAKE_FREEZE_LANE_RULE)
+
 _SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 _COMMON = os.environ.get("SIFAC_TEST_COMMON_PAC")
