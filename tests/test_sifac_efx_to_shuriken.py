@@ -290,6 +290,51 @@ class CurveTests(unittest.TestCase):
         self.assertIn("alpha time mode 1 under a random lifetime", _reasons(system, "curves", sh.IMPOSSIBLE))
         self.assertEqual(system["ledger"]["class"], sh.IMPOSSIBLE)
 
+    def test_length_zero_curve_is_a_constant_even_under_a_random_life(self):
+        # 0x4c1e25..0x4c1e32: a length <= 0 gives curve time 0 before any life is read
+        for mode in (1, 2):
+            with self.subTest(mode=mode):
+                fit = sh.fit_curve(_efx_curve(((0.0, 0.7, 0), (1.0, 0.2, 0)), mode=mode, length=0.0))
+                self.assertEqual(fit.error, 0.0)
+                self.assertAlmostEqual(sh.evaluate_keys(fit.keys, 0.8), 0.7, places=6)
+                system = _system((_rng(0x448, 60.0, 10.0),),
+                                 curves=((0x300, mode, 0.0, ((0.0, 0.7, 0), (1.0, 0.2, 0))),))
+                self.assertNotEqual(system["ledger"]["class"], sh.IMPOSSIBLE, _reasons(system))
+                alphas = [k["alpha"] for k in system["colorOverLifetime"]["color"]["gradient"]["alphaKeys"]]
+                self.assertTrue(all(abs(a - 0.7) < 1e-6 for a in alphas), alphas)
+                unmapped = _system((_rng(0x448, 60.0, 10.0),),
+                                   curves=((0x11B, mode, 0.0, ((0.0, 0.7, 0), (1.0, 0.2, 0))),))
+                self.assertNotIn("random lifetime", _reasons(unmapped))
+
+    def test_other_time_modes_hold_the_value_at_curve_time_zero(self):
+        fit = sh.fit_curve(_efx_curve(((0.0, 0.7, 0), (1.0, 0.2, 0)), mode=5, length=30.0), life=60.0)
+        self.assertEqual(fit.error, 0.0)
+        self.assertAlmostEqual(sh.evaluate_keys(fit.keys, 0.5), 0.7, places=6)
+
+    def test_elastic_particle_curve_is_approximate_with_its_true_reason(self):
+        # UnprovenLibcError subclasses ValueError; it must not read as a random-lifetime refusal
+        system = _system(curves=((0x100, 0, 0.0, ((0.0, 0.0, 0), (1.0, 2.0, 19))),))
+        self.assertEqual(system["ledger"]["class"], sh.APPROXIMATE, _reasons(system))
+        self.assertIn("elastic ease", _reasons(system, "curves", sh.APPROXIMATE))
+        self.assertNotIn("random lifetime", _reasons(system))
+        stand_in = _system(curves=((0x100, 0, 0.0, ((0.0, 0.0, 0), (1.0, 2.0, 19))),),
+                           libc_5ddd90=lambda x: F(math.pow(2.0, float(x))))
+        self.assertEqual(stand_in["sizeOverLifetime"]["x"]["mode"], "Curve")
+
+    def test_emitter_curve_failures_are_ledgered_not_raised(self):
+        # channel 0x000 (ejection) and 0x400 (node transform) with an elastic ease, and with no keys
+        for channel in (0x000, 0x400):
+            with self.subTest(channel=channel):
+                system = _system(curves=((channel, 1, 30.0, ((0.0, 0.0, 0), (1.0, 1.0, 19))),))
+                entry = system["emitterCurves"][0]
+                self.assertFalse(entry["compiled"])
+                self.assertIn("elastic ease", _reasons(system, cls=sh.APPROXIMATE))
+                empty = _system(curves=((channel, 1, 30.0, ()),))
+                self.assertFalse(empty["emitterCurves"][0]["compiled"])
+                self.assertIn("without keys", _reasons(empty, cls=sh.APPROXIMATE))
+        plain = _system(curves=((0x000, 1, 30.0, ((0.0, 0.0, 0), (1.0, 1.0, 0))),))
+        self.assertTrue(plain["emitterCurves"][0]["compiled"])
+
     def test_endless_particle_reads_curve_time_zero(self):
         fit = sh.fit_curve(_efx_curve(((0.0, 0.3, 0), (1.0, 1.0, 0))), life=sh.ENDLESS_LIFETIME * 60, endless=True)
         self.assertEqual(fit.error, 0.0)
@@ -440,8 +485,9 @@ class EffectTests(unittest.TestCase):
 # ---------------------------------------------------------------------- original data
 @unittest.skipUnless(_HAVE_DATA, "set SIFAC_TEST_EFFECT_PAC_DIR and SIFAC_TEST_STAGE_PAC_DIR")
 class StageEffectTests(unittest.TestCase):
-    # node classes over the 319 instances of the 68 stage effects; 38 impossible matches design D1
-    CLASS_COUNTS = {"exact": 33, "approximate": 248, "impossible": 38}
+    # node classes over the 319 instances of the 68 stage effects. D1 counted 38 impossible; its 38th
+    # (a colour-mode-4 node whose color_g curve is time mode 1 with length 0) is a constant (0x4c1ddb).
+    CLASS_COUNTS = {"exact": 33, "approximate": 249, "impossible": 37}
 
     def test_every_stage_node_gets_a_class(self):
         table = efx.stage_effect_table(_STAGES)

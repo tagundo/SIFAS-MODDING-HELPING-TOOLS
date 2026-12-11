@@ -459,13 +459,15 @@ def fit_curve(curve, *, life=None, length_scale=1.0, libc=None, endless=False):
         notes = notes + ["an endless particle (life <= 0) reads curve time 0 in mode 0 (0x4c1ddb)"]
     elif mode == 0:
         mapped = pieces
+    elif mode in (1, 2) and length <= 0:
+        # checked before the life: a length <= 0 gives curve time 0 whatever the life (0x4c1e25..0x4c1e32,
+        # 0x4c1e05..0x4c1e12), so the curve is a constant even under a random lifetime
+        mapped, notes = [("hold", 0.0, 1.0, _value_at(curve, 0.0, libc))], notes + [
+            "curve length <= 0 gives curve time 0 (0x4c1ddb)"]
     elif mode in (1, 2):
         if life is None:
             raise ValueError("Time mode %d needs a constant particle life." % mode)
-        if length <= 0:
-            mapped, notes = [("hold", 0.0, 1.0, _value_at(curve, 0.0, libc))], notes + [
-                "curve length <= 0 gives curve time 0 (0x4c1ddb)"]
-        elif mode == 1:
+        if mode == 1:
             scale = length / float(life)
             mapped = _map_pieces(pieces, scale)
             if scale < 1.0:
@@ -483,7 +485,8 @@ def fit_curve(curve, *, life=None, length_scale=1.0, libc=None, endless=False):
                     MAX_PERIODS, math.ceil(1.0 / scale))]
             mapped = _clip_pieces(mapped, 1.0)
     else:
-        mapped, notes = [("hold", 0.0, 1.0, 0.0)], notes + ["time mode %d gives curve time 0" % mode]
+        mapped, notes = [("hold", 0.0, 1.0, _value_at(curve, 0.0, libc))], notes + [
+            "time mode %d gives curve time 0" % mode]
     keys, jumps = pieces_to_keys(mapped, multiplier=length_scale)
     grid = np.linspace(0.0, 1.0, SAMPLES)
     truth = [length_scale * _source_value(curve, u, truth_life, libc) for u in grid]
@@ -1018,12 +1021,17 @@ class _Node:
         try:
             return fit_curve(curve, life=self.constant_life, length_scale=length_scale, libc=self.libc,
                              endless=self.endless)
+        # UnprovenLibcError subclasses ValueError (sifac_ps4_easing), so it has to be caught first
+        except easing.UnprovenLibcError as error:
+            self.add("curves", APPROXIMATE, "%s uses an elastic ease whose libc import 0x5ddd90 is unproven; "
+                     "the curve is not compiled (%s)" % (label, error))
         except ValueError as error:
-            self.add("curves", IMPOSSIBLE, "%s time mode %d under a random lifetime (%g..%g frames): %s" % (
-                label, curve.time_mode, self.life.min, self.life.max, error))
-        except easing.UnprovenLibcError:
-            self.add("curves", APPROXIMATE, "%s uses an elastic ease whose libc import 0x5ddd90 is unproven"
-                     % label)
+            if not curve.keys:
+                self.add("curves", APPROXIMATE, "%s: %s" % (label, error))
+            else:
+                self.add("curves", IMPOSSIBLE, "%s time mode %d under a random lifetime (%g..%g frames; curve "
+                         "length %g frames): %s" % (label, curve.time_mode, self.life.min, self.life.max,
+                                                    float(curve.length), error))
         return None
 
     def _curve_item(self, module, label, fit, assumes):
@@ -1427,7 +1435,7 @@ class _Node:
     def _channels(self):
         for channel in _UV_CHANNELS:
             curve = self.curves.get(channel)
-            if curve is not None and curve.time_mode in (1, 2) and self.life.random:
+            if curve is not None and _absolute_time(curve) and self.life.random:
                 self.add("curves", IMPOSSIBLE, "%s time mode %d under a random lifetime" % (
                     efx.CHANNELS[channel], curve.time_mode))
         handled = set(_UV_CHANNELS) | set(range(0x300, 0x30C)) | {0x100, 0x101, 0x102, 0x103, 0x107, 0x10B, 0x10C,
@@ -1444,10 +1452,15 @@ class _Node:
                 continue
             if channel in _EMITTER_CHANNELS or channel in _NODE_TRANSFORM:
                 continue
-            if curve.time_mode in (1, 2) and self.life.random:
+            if _absolute_time(curve) and self.life.random:
                 self.add("curves", IMPOSSIBLE, "%s time mode %d under a random lifetime (%g..%g frames)" % (
                     name, curve.time_mode, self.life.min, self.life.max))
             self.add("curves", APPROXIMATE, "%s curve is not mapped" % name)
+
+
+def _absolute_time(curve):
+    """Time mode 1 / 2 with a length > 0: curve time on an absolute age base (0x4c1ddb..0x4c1e34)."""
+    return curve.time_mode in (1, 2) and float(curve.length) > 0
 
 
 def _tilt_ks(lo, hi, top):
@@ -1490,8 +1503,12 @@ def _gradient(times, channels, alphas, alpha_times=None):
 
 
 # ---------------------------------------------------------------------- emitter-level curves
-def _emitter_curves(node, emitter, ledger):
-    """Group 0 (emission) and group 4 (node transform) curves, as carrier / emission metadata in seconds."""
+def _emitter_curves(node, emitter, ledger, libc=None):
+    """Group 0 (emission) and group 4 (node transform) curves, as carrier / emission metadata in seconds.
+
+    A curve that cannot be compiled (an elastic ease without the libc stand-in, or no keys) is ledgered
+    on the node and returned with ``compiled`` False; it never aborts the effect.
+    """
     out = []
     for curve in node.curves:
         group = curve.channel >> 8
@@ -1499,8 +1516,21 @@ def _emitter_curves(node, emitter, ledger):
             continue
         name = curve.channel_name or "0x%x" % curve.channel
         mode, length = curve.time_mode, float(curve.length)
-        pieces, notes, _ = efx_pieces(curve.keys)
         entry = {"channel": name, "timeMode": mode}
+        try:
+            pieces, notes, _ = efx_pieces(curve.keys, libc=libc)
+        except easing.UnprovenLibcError as error:
+            entry.update({"compiled": False, "notes": [str(error)]})
+            out.append(entry)
+            ledger.add("carrier" if group == 4 else "emission", APPROXIMATE, "%s curve uses an elastic ease whose "
+                       "libc import 0x5ddd90 is unproven; it is not compiled (%s)" % (name, error))
+            continue
+        except ValueError as error:
+            entry.update({"compiled": False, "notes": [str(error)]})
+            out.append(entry)
+            ledger.add("carrier" if group == 4 else "emission", APPROXIMATE, "%s: %s" % (name, error))
+            continue
+        entry["compiled"] = True
         if mode == 1 and length > 0:
             keys, jumps = pieces_to_keys(_map_pieces(pieces, length / FPS), end=length / FPS)
             entry.update({"keysSeconds": keys, "loop": False, "holdAfter": True})
@@ -1553,7 +1583,7 @@ def compile_effect(effect, *, name=None, unit_scale=1.0, libc_5ddd90=None):
             index = len(systems)
             compiled = _Node(child, index, parent, effect, unit_scale, libc_5ddd90)
             system = compiled.compile()
-            system["emitterCurves"] = _emitter_curves(child, system["emitter"], compiled.ledger)
+            system["emitterCurves"] = _emitter_curves(child, system["emitter"], compiled.ledger, libc_5ddd90)
             system["ledger"]["class"] = compiled.ledger.node_class()
             systems.append(system)
             visit(child, index)
