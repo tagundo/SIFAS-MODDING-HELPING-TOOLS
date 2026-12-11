@@ -20,8 +20,8 @@ _MAX_AUX_WORDS = 1024
 _MAX_NAME_BYTES = 256
 
 
-def _read_directory(data):
-    if not _CHUNK.size <= len(data) <= _MAX_BYTES or data[:8] != b"BLBN\0\0\0\0":
+def _read_directory(data, max_bytes=_MAX_BYTES, max_chunks=_MAX_CHUNKS):
+    if not _CHUNK.size <= len(data) <= max_bytes or data[:8] != b"BLBN\0\0\0\0":
         raise ValueError("Invalid SIFAC stage light or laser source.")
 
     symbols = []
@@ -35,7 +35,7 @@ def _read_directory(data):
         start = (offset + _CHUNK.size + alignment - 1) & -alignment
         end = start + size
         chunks += 1
-        if end > len(data) or chunks > _MAX_CHUNKS:
+        if end > len(data) or chunks > max_chunks:
             raise ValueError("Invalid SIFAC light or laser chunk bounds.")
         if tag == b"\0" * 4:
             if size:
@@ -62,8 +62,8 @@ def _data_end(starts, ends, offset):
     return ends[index]
 
 
-def _sections(data, wanted):
-    symbols, starts, ends = _read_directory(data)
+def _sections(data, wanted, max_bytes=_MAX_BYTES, max_chunks=_MAX_CHUNKS):
+    symbols, starts, ends = _read_directory(data, max_bytes, max_chunks)
     sections = {}
     for offset, name_offset, _, size in symbols:
         name_limit = min(_data_end(starts, ends, name_offset), name_offset + _MAX_NAME_BYTES)

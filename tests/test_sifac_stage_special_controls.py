@@ -48,13 +48,19 @@ class StageSpecialControlTests(unittest.TestCase):
                          [(10., 0., "fixture_move"), (17., 5., "fixture_move")])
         self.assertEqual(payload[1]["bindings"], [{"anchor": "fixture_anchor_1", "material": None}])
 
-    def test_monitor_preserves_disabled_entries_and_maps_only_native_modes(self):
-        raw = _monitor_timeline([(0, 0, 3), (60, 1, 0), (120, 1, 1), (180, 4, 2), (240, 1, 9), (300, 1, -1)])
+    def test_monitor_keeps_game_state_condition_and_maps_native_selectors(self):
+        raw = _monitor_timeline([(0, 0, 3), (60, 0, 0), (120, 1, 1), (180, 0, 2), (240, 0, 9), (300, 0, -1),
+                                 (360, 2, 2), (420, 4, 2)])
         rows = controls.read_monitor_commands(raw)
-        self.assertEqual([row["mode"] for row in rows], [None, "original", "movie", "renderTarget", "logo", None])
-        self.assertEqual([row["selector"] for row in rows], [3, 0, 1, 2, 9, -1])
-        self.assertEqual(rows[4]["logoIndex"], 6)
-        self.assertFalse(rows[0]["enabled"])
+        self.assertEqual([row["mode"] for row in rows],
+                         ["logo", "original", "rendererTexture", "movie", "logo", None, None, None])
+        self.assertEqual([row["selector"] for row in rows], [3, 0, 1, 2, 9, -1, 2, 2])
+        self.assertEqual([rows[0]["logoIndex"], rows[4]["logoIndex"]], [0, 6])
+        self.assertEqual([row["condition"] for row in rows],
+                         ["normal", "normal", "state4", "normal", "normal", "normal", "brightness", None])
+        self.assertEqual([row["appliesInNormalPlay"] for row in rows], [True, True, False, True, True, True, False, False])
+        self.assertEqual(rows[7]["conditionValue"], 4)
+        self.assertNotIn("enabled", rows[0])
 
     def test_invalid_spotlight_float_and_truncated_monitor_payload_are_rejected(self):
         raw = _gimmicks()

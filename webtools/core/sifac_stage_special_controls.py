@@ -8,6 +8,10 @@ from .sifac_stage_timeline import read_timeline
 
 _SPOTLIGHT = Struct("<3f4BI")
 _MONITOR_COMMAND = Struct("<Hh")
+# Opcode 114 is monitor event type 7 (eboot 0xbdc20): the first word is a game-state condition,
+# the selector indexes the jump table at 0x5e9220.
+_MONITOR_CONDITIONS = ("normal", "state4", "brightness")
+_MONITOR_MODES = ("original", "rendererTexture", "movie")
 
 
 def decode_spotlight_fields(row):
@@ -68,7 +72,13 @@ def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names):
 
 
 def read_monitor_commands(raw):
-    """Preserve authored monitor events, including disabled and unknown selectors."""
+    """Preserve authored monitor events, including unknown conditions and selectors.
+
+    Condition 0 applies in normal play (game state other than 4), 1 only in game state 4, 2 is the
+    brightness fade path (its selector is kept raw) and larger values are ignored by the game.
+    Selector 0 is the material's own texture, 1 a renderer texture, 2 the song's monitor movie and
+    3..9 the logo texture monitor_logo_NN with NN = selector - 3; other selectors are ignored.
+    """
     commands = []
     for track in read_timeline(raw):
         if track["kind"] != 4:
@@ -79,13 +89,15 @@ def read_monitor_commands(raw):
             payload = bytes.fromhex(event["payload"])
             if len(payload) != _MONITOR_COMMAND.size:
                 raise ValueError("Invalid SIFAC monitor command payload.")
-            enabled, selector = _MONITOR_COMMAND.unpack(payload)
+            condition, selector = _MONITOR_COMMAND.unpack(payload)
             row = {"sourceTrack": track["id"], "sourceFrame": event["sourceFrame"],
                    "sourceDuration": event["sourceDuration"], "sourceIndex": event["index"],
-                   "enabled": bool(enabled), "selector": selector, "mode": None}
-            if enabled and 0 <= selector <= 9:
+                   "condition": _MONITOR_CONDITIONS[condition] if condition < 3 else None,
+                   "conditionValue": condition, "appliesInNormalPlay": condition == 0,
+                   "selector": selector, "mode": None}
+            if condition < 2 and 0 <= selector <= 9:
                 if selector < 3:
-                    row["mode"] = ("original", "movie", "renderTarget")[selector]
+                    row["mode"] = _MONITOR_MODES[selector]
                 else:
                     row.update(mode="logo", logoIndex=selector - 3)
             commands.append(row)

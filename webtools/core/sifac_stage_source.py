@@ -13,7 +13,7 @@ import zlib
 
 from PIL import Image
 
-from . import (model_viewer, sifac_stage_cues, sifac_stage_emission, sifac_stage_geometry,
+from . import (model_viewer, sifac_song_movie, sifac_stage_cues, sifac_stage_emission, sifac_stage_geometry,
                sifac_stage_lighting, sifac_stage_material_curves, sifac_stage_special_controls,
                sifac_stage_spotlight_motion)
 
@@ -299,6 +299,26 @@ def read_common_material_palette(path):
         return sifac_stage_emission.parse_image_color_palette(params)
     except (KeyError, IndexError, struct.error, lzma.LZMAError, zlib.error) as error:
         raise ValueError("The SIFAC common PAC is missing its character image color palette.") from error
+
+
+def read_common_song_movie(path, music_id, stage_id=None):
+    """Read the original common PAC's monitor movie for a song and, for a chosen stage, its strip letter."""
+    if path.suffix.casefold() != ".pac":
+        raise ValueError("Choose the original SIFAC common PAC.")
+    raw, _ = _read_pac(path, None)
+    native, *_ = decoder_modules()
+    tables = []
+    try:
+        common = _arc(raw, native)
+        for pack, name in (("live_common.pac", "live_datas.bin"), ("stage_common.pac", "stage_datas.bin")):
+            table = _arc(common[pack], native)[name]
+            tables.append(_decompress(table, native) if table.startswith(b"cmp\0") else table)
+    except (KeyError, IndexError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC common PAC is missing its live or stage data table.") from error
+    movie = sifac_song_movie.read_song_movie(tables[0], music_id)
+    if stage_id is not None:
+        movie["strip"] = sifac_song_movie.read_stage_movie_strip(tables[1], stage_id)
+    return movie
 
 
 def _stage_model(packs, native, bmarc, *, material_colors=None, bind_palettes=None):
