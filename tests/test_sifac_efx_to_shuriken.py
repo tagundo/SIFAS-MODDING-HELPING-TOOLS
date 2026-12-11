@@ -385,6 +385,26 @@ class AppearanceTests(unittest.TestCase):
         self.assertIn("colour mode 2", _reasons(system, "colour", sh.EXACT))
         self.assertIn("random alpha with a random two-colour start", _reasons(system, "colour", sh.APPROXIMATE))
 
+    def test_colour_mode_4_reads_the_curves_at_a_raw_u(self):
+        # 0x4d99a9..0x4d99dc: u = r/32768 goes straight to 0x4bccb0, whatever the time mode or the life
+        ramp = ((0.0, 0.0, 0), (1.0, 1.0, 0))
+        cases = {
+            "mode 1 under a constant life": ((), ((0x302, 1, 30.0, ramp),)),
+            "mode 1 with length 0 under a random life": ((_rng(0x448, 240.0, 144.0),), ((0x303, 1, 0.0, ramp),)),
+            "mode 0 on an endless particle": ((_rng(0x448, 0.0),), ((0x304, 0, 0.0, ramp),)),
+        }
+        for label, (poke, curves) in cases.items():
+            with self.subTest(label):
+                system = _system(((0x528, "<I", 4),) + poke, curves=curves)
+                channel = curves[0][0] - 0x302
+                start = system["main"]["startColor"]
+                self.assertEqual(start["mode"], "RandomColor")
+                keys = start["gradient"]["colorKeys"]
+                self.assertEqual([k["time"] for k in keys], [0.0, 1.0])
+                self.assertEqual([k["color"][channel] for k in keys], [0.0, 1.0])
+                self.assertIn("raw curve time u", _reasons(system, "colour", sh.EXACT))
+                self.assertNotEqual(system["ledger"]["class"], sh.IMPOSSIBLE)
+
     def test_alpha_curve_is_a_gradient(self):
         system = _system((_rng(0x4EC, 1.0, 0.5),), curves=((0x300, 0, 0.0, ((0.0, 1.0, 0), (1.0, 0.0, 0))),))
         gradient = system["colorOverLifetime"]["color"]["gradient"]

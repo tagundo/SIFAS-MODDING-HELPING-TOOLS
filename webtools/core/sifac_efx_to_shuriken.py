@@ -505,10 +505,27 @@ def _source_value(curve, u, life, libc):
         return float(curve.keys[0].value)
     life_frames = 1.0 if life is None else float(life)
     tau = efx.curve_time(curve.time_mode, F(u * life_frames), F(life_frames), curve.length)
+    return _evaluate_held(curve, tau, libc)
+
+
+def _evaluate_held(curve, tau, libc):
     try:
-        return float(efx.evaluate_curve(curve.keys, tau, libc_5ddd90=libc))
+        return float(efx.evaluate_curve(curve.keys, F(tau), libc_5ddd90=libc))
+    except easing.UnprovenLibcError:
+        raise
     except ValueError:
         return float(curve.keys[-1].value)          # the eboot reads past the keys; held (noted)
+
+
+def _raw_curve_values(curve, libc):
+    """(values on the SAMPLES grid of raw curve time tau, notes): 0x4bccb0 called with tau directly.
+
+    Raises ValueError (or UnprovenLibcError) when the curve has no keys or needs the libc stand-in.
+    """
+    _, notes, _ = efx_pieces(curve.keys, libc=libc)
+    if len(curve.keys) == 1:
+        return [float(curve.keys[0].value)] * SAMPLES, notes
+    return [_evaluate_held(curve, float(tau), libc) for tau in np.linspace(0.0, 1.0, SAMPLES)], notes
 
 
 def fit_gradient(channels, *, max_keys=GRADIENT_KEYS):
@@ -1180,16 +1197,26 @@ class _Node:
         start = {"mode": "Color", "color": rgb + [1.0]}
         base_rgb = rgb
         if mode == 4:
-            # one random point u on the color_r/g/b curves at spawn (0x4d9963..0x4d9a25)
-            fits = {i: self._fit(c, efx.CHANNELS[0x302 + i]) for i, c in rgb_curves.items()}
-            if any(f is None for f in fits.values()):
-                return
-            channels = [fits[i].values if i in fits else [rgb[i]] * SAMPLES for i in range(3)]
-            times, error = fit_gradient(channels)
-            start = {"mode": "RandomColor", "gradient": _gradient(times, channels, [1.0] * SAMPLES)}
-            self.add("colour", APPROXIMATE if error > GRADIENT_TOLERANCE else EXACT,
-                     "colour mode 4: RGB of the color_r/g/b curves at one random point (0x4d9963) as a RandomColor "
-                     "gradient (%d keys, max error %.3g)" % (len(times), error), assumes=("U5",))
+            # One random u = r/32768 in [0, 1) at spawn, passed straight to the curve evaluator 0x4bccb0 for
+            # every color_r/g/b curve (0x4d99a9..0x4d99dc): no curve_time, so the time mode, the length and
+            # the particle life play no part.
+            try:
+                raw = {i: _raw_curve_values(c, self.libc) for i, c in rgb_curves.items()}
+            except ValueError as error:          # UnprovenLibcError included
+                self.add("colour", APPROXIMATE, "colour mode 4: a color_r/g/b curve cannot be evaluated (%s); "
+                         "the base colour is used" % error)
+                raw = None
+            if raw is not None:
+                channels = [raw[i][0] if i in raw else [rgb[i]] * SAMPLES for i in range(3)]
+                times, error = fit_gradient(channels)
+                start = {"mode": "RandomColor", "gradient": _gradient(times, channels, [1.0] * SAMPLES)}
+                self.add("colour", APPROXIMATE if error > GRADIENT_TOLERANCE else EXACT,
+                         "colour mode 4: RGB of the color_r/g/b curves at one raw curve time u in [0, 1) drawn at "
+                         "spawn (0x4d99a9..0x4d99dc, whatever the time mode) as a RandomColor gradient (%d keys, "
+                         "max error %.3g)" % (len(times), error), assumes=("U5",))
+                for i, (_, notes) in sorted(raw.items()):
+                    for note in notes:
+                        self.add("colour", APPROXIMATE, "%s: %s" % (efx.CHANNELS[0x302 + i], note))
             if rgb_curves:
                 self.add("colour", APPROXIMATE, "colour mode 4 is taken as spawn-only: whether the per-frame "
                          "update also applies color_r/g/b over age is unread (0x4dd120 colour block)")
@@ -1207,6 +1234,7 @@ class _Node:
         multiplier_fits = [self._fit(c, efx.CHANNELS[c.channel]) for c in multipliers]
         if any(f is None for f in fits.values()) or (alpha_curve is not None and alpha_fit is None) or \
                 any(f is None for f in multiplier_fits):
+            main["startColor"] = start           # the failed curve is ledgered by _fit
             return
         lifetime = bool(fits or multiplier_fits or alpha_fit)
         alpha_random = alpha.random and not (alpha_fit is not None and not alpha.range.flags & 1)
