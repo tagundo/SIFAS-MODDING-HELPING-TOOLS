@@ -530,6 +530,39 @@ class SourceBlendedFlagTests(unittest.TestCase):
 
 
 @unittest.skipUnless(_PACS, "Set SIFAC_TEST_STAGE_PAC_DIR (and SIFAC_TOOLS_DIR) to the original stage PAC folder.")
+class SourceSecondUvTests(unittest.TestCase):
+    """ANALYSIS2 1.1 / A9: 84 stage draws take engine key bit 11 (MESH +0x61 bit 2, 0x472305..0x472311), and with it
+    the ll3model vertex programs put IN.TexCoord1 into the TexCoord0.zw interpolant; each needs its uv1."""
+
+    EXPECTED = {"st001": 7, "st002": 7, "st014": 7, "st016": 2, "st018": 5, "st019": 1, "st102": 14, "st103": 18,
+                "st104": 11, "st106": 4, "st108": 8}
+
+    def test_every_draw_with_a_second_uv_set_keeps_uv1(self):
+        from collections import Counter
+        from webtools.core import sifac_shader_table
+        found = {}
+        for name, count in self.EXPECTED.items():
+            with self.subTest(stage=name):
+                path = Path(_PACS) / f"{name}.pac"
+                draws = sifac_shader_table.read_stage_mad(path)["draws"]
+                wanted = Counter(draw["material"] for draw in draws if draw["meshFlags"] & 4)
+                stage = sifac_stage_source.load_native(path, skinned_draws=True)
+                materials = stage["hierarchy"]["materials"]
+                submeshes = [submesh for node in stage["hierarchy"]["nodes"] for submesh in node.get("submeshes", ())]
+                submeshes += [row["submesh"] for row in stage.get("skinnedDraws", ())]
+                self.assertEqual(len(submeshes), len(draws))
+                with_uv1 = [submesh for submesh in submeshes if "uv1" in submesh]
+                self.assertEqual(Counter(materials[submesh["material"]]["name"] for submesh in with_uv1), wanted)
+                for submesh in with_uv1:
+                    uv1 = np.asarray(submesh["uv1"])
+                    self.assertEqual(uv1.shape, (len(submesh["positions"]), 2))
+                    self.assertTrue(np.isfinite(uv1).all())
+                found[name] = len(with_uv1)
+        self.assertEqual(found, self.EXPECTED)
+        self.assertEqual(sum(found.values()), 84)
+
+
+@unittest.skipUnless(_PACS, "Set SIFAC_TEST_STAGE_PAC_DIR (and SIFAC_TOOLS_DIR) to the original stage PAC folder.")
 class SourceRepeatedNodeNameTests(unittest.TestCase):
     """st019: house_a_001/roof_a_001 x5 and house_b_001/roof_b_001 x6 under different house_set_* parents."""
 

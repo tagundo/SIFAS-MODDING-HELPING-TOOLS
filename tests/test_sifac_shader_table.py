@@ -569,6 +569,29 @@ class StageFiles(unittest.TestCase):
         self.assertEqual(sum(map(len, undrawn.values())), 12)
 
 
+@unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to the original sh_custom.pac.")
+class SecondUvRouting(unittest.TestCase):
+    def test_key_bit_11_puts_texcoord1_into_texcoord0_zw(self):
+        """A9: the consumer of the second UV set. With key bit 11 the stage ll3model vertex programs write
+        IN.TexCoord1 to main.TexCoord0.zw; without it .zw comes from IN.TexCoord0."""
+        sh_custom = Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes()
+        names = {"ll3model-000", "ll3model-001", "ll3model-010", "ll3model-020", "ll3model-030", "ll3model-031",
+                 "ll3model-100", "ll3model-130"}                   # every stage ll3model vertex program
+        table = T.build_table(sh_custom, programs=names)
+        for name in sorted(names):
+            prog = table["programs"][name]
+            for key in ("0x0", "0x800"):
+                with self.subTest(program=name, key=key):
+                    row = next(v for v in prog["variants"] if v["key"] == key)
+                    start = int(row["shp"], 16)
+                    record, _ = T.variant_record(sh_custom[start:start + struct.unpack_from("<I", sh_custom, start + 4)[0]],
+                                                 start)
+                    uv = {c: sorted(r for r in roots if r.startswith("I:IN.TexCoord"))
+                          for c, roots in record["exports"]["main.TexCoord0"]["channels"].items()}
+                    second = ["I:IN.TexCoord1"] if key == "0x800" else ["I:IN.TexCoord0"]
+                    self.assertEqual(uv, {"x": ["I:IN.TexCoord0"], "y": ["I:IN.TexCoord0"], "z": second, "w": second})
+
+
 _ORIGINALS = [os.environ.get(n) for n in ("SIFAC_TEST_SH_CUSTOM_PAC", "SIFAC_TEST_COMMON_SHADER_TEX_PAC",
                                           "SIFAC_TEST_STAGE_PAC_DIR")]
 
