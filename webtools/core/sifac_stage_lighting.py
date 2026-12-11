@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 import math
+import re
 from struct import Struct, iter_unpack
 
 
@@ -215,7 +216,7 @@ def standard_beam(words):
 
 
 POINT_LIGHT_RULE = (
-    "SIFAC stage point lights by draw path (r21 E6-E10). Forward path (water-00/01/11 and blended lit ll3model "
+    "SIFAC stage point lights by draw path (r21 E8-E10). Forward path (water-00/01/11 and blended lit ll3model "
     "variants): SetLights 0x482880 packs up to 4 lights, and record +0x48/+0x4c are zeroed (0x482a06), so the spot "
     "block the 1.0472 word enables computes NaN, clamped to 0 (DX10_CLAMP): the forward point term is 0 and these "
     "draws get no point light. Prepass path (opaque lit ll3model, prepass key bit 9, and sea-1011): the prepass gather "
@@ -228,25 +229,39 @@ POINT_LIGHT_RULE = (
     "changes nothing, because a culled light's sphere covers no visible pixel; which LGT fields feed the engine's "
     "enable (+0xac), intensity (+0xd0) and range (+0x7c) words is not traced, so every point light in a non-zero "
     "group with LGT rangeMax > 0 counts as active; prepass key bit 9 for opaque lit "
-    "ll3model draws is inferred (ANALYSIS2 7.1). The per-pixel prepass point formula is not known")
-# Pixel programs outside ll3model whose point-light path is decoded (POINT_LIGHT_RULE).
-_POINT_LIGHT_PROGRAMS = {"water-00": "forward", "water-01": "forward", "water-11": "forward", "sea-1011": "prepass"}
+    "ll3model draws is inferred (ANALYSIS2 7.1). The per-pixel prepass point formula is not known. Unlit path (no "
+    "point light, exact): the lighting flag off (F & 2 = 0) clears variant key bit 4 in the shared key builder "
+    "0x4eef60 ([rdi+0x6e0] && [rdi+0x6e4]); in sh_custom.pac d96d2034 every ll3model, ll3model_nofog and fur_simple "
+    "variant with bit 4 clear reads vAmbientColor only (no vPointLights, no tLightPrepass*), and the program-less "
+    "builtin unlit fsh (0x1, 0x101, 0x800001) has no light term (st011 DECISIONS 1.1/1.2: rgb = (sat(T*C) + E.rgb) * "
+    "E.a); ll3monitor reads no light input in any of its 4 variants, whatever the flag. Not decoded (None): the lit "
+    "program-less builtin, lit ll3model_nofog and fur_simple draws, sea-1000 and any other program")
+# Pixel programs whose point-light path does not depend on the MAD lighting flag (POINT_LIGHT_RULE).
+_POINT_LIGHT_PROGRAMS = {"water-00": "forward", "water-01": "forward", "water-11": "forward", "sea-1011": "prepass",
+                         "ll3monitor": "unlit"}
+# Program families whose variants with key bit 4 clear (lighting flag off) read no point light (POINT_LIGHT_RULE).
+_FLAG_UNLIT_PROGRAM = re.compile(r"(?:ll3model|ll3model_nofog|fur_simple)-[0-9]+")
 
 
 def point_light_route(fragment_program, render_state):
     """The point-light path of a draw (``POINT_LIGHT_RULE``): "prepass" (every active group light), "forward" (none:
-    the forward point term is 0), "unlit" (an ll3model draw without the lighting flag: none) or None when the path is
-    not decoded (another program, a program-less draw, or an ll3model blend preset outside the table).
+    the forward point term is 0), "unlit" (none: a draw without the lighting flag on ll3model, ll3model_nofog,
+    fur_simple or the program-less builtin, and every ll3monitor draw) or None when the path is not decoded (the lit
+    program-less builtin, lit ll3model_nofog / fur_simple, another program, or a lit ll3model blend preset outside
+    the table).
 
-    ``render_state`` is ``sifac_stage_emission.decode_mad_render_state`` of the draw's MAD row (only read for
-    ll3model programs).
+    ``fragment_program`` is the draw's MAD pixel program name, None for a program-less draw. ``render_state`` is
+    ``sifac_stage_emission.decode_mad_render_state`` of the draw's MAD row (or of the constructor default of a later
+    record of a repeated MATE name); a draw with no fragment program and ``programLess`` False is not decoded.
     """
     if fragment_program in _POINT_LIGHT_PROGRAMS:
         return _POINT_LIGHT_PROGRAMS[fragment_program]
-    if fragment_program is None or not fragment_program.startswith("ll3model-") or render_state["blend"] is None:
-        return None
-    if not render_state["lit"]:
+    if fragment_program is None:
+        return "unlit" if render_state["programLess"] and not render_state["lit"] else None
+    if _FLAG_UNLIT_PROGRAM.fullmatch(fragment_program) and not render_state["lit"]:
         return "unlit"
+    if not fragment_program.startswith("ll3model-") or render_state["blend"] is None:
+        return None
     return "forward" if render_state["blend"]["enabled"] else "prepass"
 
 

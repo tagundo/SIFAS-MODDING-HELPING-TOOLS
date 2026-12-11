@@ -788,6 +788,48 @@ class StageFiles(unittest.TestCase):
         self.assertEqual(uv1, {"st001": 7, "st002": 7, "st014": 7, "st016": 2, "st018": 5, "st019": 1, "st102": 14,
                                "st103": 18, "st104": 11, "st106": 4, "st108": 8})
 
+    @unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to read the programs.")
+    def test_light_inputs_of_the_stage_pixel_programs_match_the_point_light_routes(self):
+        """sifac_stage_lighting.POINT_LIGHT_RULE against the code: with key bit 4 clear (lighting flag off) every
+        ll3model, ll3model_nofog and fur_simple variant reads vAmbientColor only; ll3monitor reads no light at all;
+        water-00/01/11 read vPointLights and sea-1011 the light prepass in their one variant; a lit ll3model variant
+        reads the prepass with bit 9 and without bit 23, else vPointLights. sea-1000 also reads the prepass, but r21
+        E9 does not cover it, so its route stays undecoded."""
+        from webtools.core import sifac_stage_emission, sifac_stage_lighting
+
+        def state(lit):
+            return sifac_stage_emission.decode_mad_render_state({
+                "flags": 0, "renderBits": 0x10, "renderValues": 0x10 if lit else 0, "descriptor": [128, 1, 127, 6],
+                "programs": 2, "group": 0, "headerFlagMask": 0, "headerFlagValue": 0})
+
+        lights = {"ambient", "directional_lights", "point_lights", "light_prepass"}
+        routes = {}
+        for key, prog in self.stage_table()["programs"].items():
+            if prog["stage"] != "fragment":
+                continue
+            name = key.split("@")[0]
+            family = sifac_stage_emission.program_family(name)
+            routes[name] = route = (sifac_stage_lighting.point_light_route(name, state(False)),
+                                    sifac_stage_lighting.point_light_route(name, state(True)))
+            for variant in prog["variants"]:
+                bits, found = int(variant["key"], 16), lights & set(variant["features"])
+                if route[0] == "unlit" and (name == "ll3monitor" or not bits & 0x10):
+                    self.assertLessEqual(found, set() if name == "ll3monitor" else {"ambient"}, (name, variant["key"]))
+                if family in ("ll3model", "ll3model_nofog") and bits & 0x10:
+                    prepass = bool(bits & 0x200) and not bits & 0x800000
+                    self.assertEqual(("light_prepass" in found, "point_lights" in found), (prepass, not prepass),
+                                     (name, variant["key"]))
+                if family in ("water", "sea"):
+                    self.assertEqual((bits, "point_lights" in found, "light_prepass" in found),
+                                     (0, family == "water", family == "sea"), name)
+        self.assertEqual({name: route for name, route in routes.items() if not name.startswith("ll3model-")}, {
+            "fur_simple-10000": ("unlit", None), "ll3model_nofog-000": ("unlit", None),
+            "ll3monitor": ("unlit", "unlit"), "sea-1000": (None, None), "sea-1011": ("prepass", "prepass"),
+            "water-00": ("forward", "forward"), "water-01": ("forward", "forward"),
+            "water-11": ("forward", "forward")})
+        self.assertEqual({route for name, route in routes.items() if name.startswith("ll3model-")},
+                         {("unlit", "prepass")})
+
     @unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to gate all stages.")
     def test_gate_all_stages(self):
         """No reachable stage variant has key bit 3 or 10; light_prepass is unhandled on every stage (exit 1 until

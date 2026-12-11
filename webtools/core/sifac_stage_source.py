@@ -55,7 +55,7 @@ UNBOUND_TEXTURE_REASON = (
     "not checked")
 
 ENVIRONMENT_RULE = (
-    "SIFAC environment texture kind and water/sea environment term (r21 E1-E5). A tEnvMap texture is a cube only "
+    "SIFAC environment texture kind and water/sea environment term (r21 E1-E6). A tEnvMap texture is a cube only "
     "when its BTX header byte 0x17 == 1 (eboot 0x4e8152..0x4e8165: flag 0x80 -> GNM type 0xb, else 2D type 9). "
     "water-00 adds F * (env.rgb * gEnvironmentColor.xyz) * L with F = (1 - max(0, N.V))^5 * (1 - rim.w) + rim.w "
     "(rim = gRimLightParameter) and L = saturate(ambient + directional + point); water-01 and water-11 also multiply "

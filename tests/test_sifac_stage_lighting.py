@@ -134,14 +134,14 @@ class SifacStageLightingTests(unittest.TestCase):
             self.assertIn(effective_color([value], [value])[0], (value, value - 1))
 
 
-def _state(flags=0, bits=0, values=0, preset=1):
+def _state(flags=0, bits=0, values=0, preset=1, programs=2):
     return sifac_stage_emission.decode_mad_render_state({
         "flags": flags, "renderBits": bits, "renderValues": values, "descriptor": [128, preset, 127, 6],
-        "programs": 2, "group": 0, "headerFlagMask": 0, "headerFlagValue": 0})
+        "programs": programs, "group": 0, "headerFlagMask": 0, "headerFlagValue": 0})
 
 
 class PointLightRouteTests(unittest.TestCase):
-    """r21 E6-E10: no point-light cap; prepass draws take every active group light, forward draws none."""
+    """r21 E8-E10: no point-light cap; prepass draws take every active group light, forward and unlit draws none."""
 
     def test_route_by_program_and_render_state(self):
         route = sifac_stage_lighting.point_light_route
@@ -156,9 +156,30 @@ class PointLightRouteTests(unittest.TestCase):
         for program in ("water-00", "water-01", "water-11"):
             self.assertEqual(route(program, opaque_lit), "forward")
             self.assertEqual(route(program, blended_lit), "forward")
-        for program in (None, "sea-1000", "ll3monitor", "fur_simple-10000", "ll3model_nofog-000"):
+        for program in (None, "sea-1000", "fur_simple-10000", "ll3model_nofog-000", "other-00"):
             self.assertIsNone(route(program, opaque_lit), program)
         self.assertIsNone(route("ll3model-00000000", _state(flags=2, preset=14)))
+
+    def test_unlit_draws_take_no_point_light(self):
+        """Lighting flag off clears variant key bit 4: ll3model, ll3model_nofog, fur_simple and the program-less builtin
+        read no point light; ll3monitor reads no light at all, whatever the flag (POINT_LIGHT_RULE)."""
+        route = sifac_stage_lighting.point_light_route
+        unlit, opaque_lit = _state(bits=0x10, values=0), _state()
+        for program in ("ll3model-00000000", "ll3model_nofog-000", "fur_simple-10000"):
+            self.assertEqual(route(program, unlit), "unlit", program)
+        # The blend preset does not matter once bit 4 is clear, even outside the preset table.
+        self.assertEqual(route("ll3model-00003000", _state(flags=2, bits=0x10, values=0, preset=14)), "unlit")
+        for state in (unlit, opaque_lit, _state(flags=2, preset=0)):
+            self.assertEqual(route("ll3monitor", state), "unlit")
+        builtin_unlit, builtin_lit = _state(bits=0x10, values=0, programs=0), _state(programs=0)
+        self.assertEqual((builtin_unlit["programLess"], builtin_unlit["lit"]), (True, False))
+        self.assertEqual(route(None, builtin_unlit), "unlit")
+        self.assertIsNone(route(None, builtin_lit))
+        # A row with programs but no pixel program is not the builtin.
+        self.assertIsNone(route(None, unlit))
+        # Water and sea read their lights whatever the flag.
+        self.assertEqual((route("water-00", unlit), route("sea-1011", unlit)), ("forward", "prepass"))
+        self.assertIsNone(route("sea-1000", unlit))
 
     def test_prepass_draws_take_every_active_group_light_without_a_cap(self):
         point = pack("<III8fII", 1, 2, 0xffffffff, 0, 0, 2, 3, 4, 5, 6, 1., 0, 0)
@@ -200,6 +221,49 @@ class OriginalStagePointLightTests(unittest.TestCase):
         self.assertEqual(groups, {1})
         self.assertEqual({stage: count for stage, count in counts.items() if count > 2}, {"st009": 5})
         self.assertEqual((counts["st011"], counts["st001"], "st004" in counts, "st019" in counts), (2, 1, False, False))
+
+    def test_point_light_route_of_every_stage_draw(self):
+        """Every drawn material of the 4 rebuild stages (st001, st004, st011, st019) has a decoded point-light route;
+        the draws still undecoded on the 30 stages are the lit program-less builtin, lit fur_simple and sea-1000."""
+        undecoded, routes = {}, {}
+        for path in sorted(Path(_PACS).glob("st*.pac")):
+            members = sifac_stage_source.read_model_members(path)
+            materials = sifac_stage_emission.read_model_materials(members["bml"], members["mad"])
+            states = sifac_stage_emission.read_mad_render_states(members["mad"])
+            for name, material in sorted(materials.items()):
+                if material.get("bmlRecords") == []:
+                    continue  # MAD-only: no draw.
+                fragments = [row["shader"] for row in material.get("madPrograms", ()) if row["kind"] == "fragment"]
+                self.assertLessEqual(len(fragments), 1, (path.stem, name))
+                draws = [(name, fragments[0] if fragments else None,
+                          sifac_stage_emission.decode_mad_render_state(states[name]))]
+                draws += [(f"{name}#{row['mate']}", None, sifac_stage_emission.decode_mad_render_state(row["renderState"]))
+                          for row in material.get("repeatedName", {}).get("programLessRecords", ())]
+                for draw, program, state in draws:
+                    route = sifac_stage_lighting.point_light_route(program, state)
+                    routes.setdefault(path.stem, {})[draw] = route
+                    if route is None:
+                        undecoded.setdefault(path.stem, []).append((draw, program, state["lit"]))
+        for stage in ("st001", "st004", "st011", "st019"):
+            self.assertNotIn(stage, undecoded)
+        # The unlit draws that had no route before: program-less unlit (builtin), ll3monitor (lit or not) and unlit
+        # ll3model_nofog.
+        unlit = (("st001", "mon_dotmask_mt"), ("st001", "monitor_001"), ("st004", "mon_dotmask_mt"),
+                 ("st004", "monitor_001"), ("st011", "candleflare_mt"), ("st011", "godray01_mt"),
+                 ("st011", "shadow_mt"), ("st011", "stendgrass_ray_mt"), ("st019", "tree_1"), ("st019", "tree_2"),
+                 ("st019", "tree_4"), ("st101", "monitor_001_floor"), ("st112", "build_window"), ("st112", "monitor"))
+        self.assertEqual([routes[stage][name] for stage, name in unlit], ["unlit"] * len(unlit))
+        self.assertEqual(undecoded, {
+            "st007": [("s07_shibafu_mt", "fur_simple-10000", True)],
+            "st008": [("s08_BGyuka_mt", "fur_simple-10000", True)],
+            "st017": [("Material__373", None, True)],
+            "st018": [("water2_mt", None, True), ("water_mt", None, True)],
+            "st102": [("light_bulb#63", None, True), ("move_head_01#64", None, True)],
+            "st103": [("light_bulb#59", None, True), ("move_head_01#60", None, True)],
+            "st104": [("light_bulb#60", None, True), ("move_head_01#61", None, True)],
+            "st106": [("waterlight_mt", "sea-1000", True)],
+            "st109": [("water2_mt", None, True), ("water_mt", None, True)],
+            "st111": [("trs", None, True)]})
 
 
 @unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
