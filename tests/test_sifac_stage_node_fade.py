@@ -203,7 +203,7 @@ class NearFadeNodeTests(unittest.TestCase):
                          (2, 1, "godray01_mt", 5.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [], 0.0))
         self.assertEqual(first["chain"], ["Godray_01", "stage_mesh", "bml_axisNode"])
         self.assertNotIn("origin", first)
-        self.assertEqual(found["inert"], [])
+        self.assertEqual((found["inert"], found["unresolved"]), ([], []))
 
     def test_rows_without_a_node_or_draw_apply_to_nothing(self):
         bml = _stage(extra_nodes=[_ray("Godray_03")])
@@ -296,9 +296,19 @@ class NearFadeNodeTests(unittest.TestCase):
             # The time-varying check runs before the pose check (st002 balloons: drifted T, moving rotation).
             "time-varying rotation track at 'Godray_01'": {"Godray_01": {0: [(0, (0, 0, 1))], **moving}},
         }
+        bml = _bml(nodes, ["m"], [(len(nodes) - 1, 0, 0)])
         for message, tracks in refused.items():
-            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
-                _one(nodes, {"take": _take(tracks)})
+            with self.subTest(message):
+                # The node is listed as unresolved (not returned); compiling the stage refuses it as a whole.
+                found = fade.near_fade_nodes(bml, _mad(NEAR[:1]), motions={"take": _take(tracks)})
+                self.assertEqual(found["nodes"], [])
+                (row,) = found["unresolved"]
+                self.assertEqual((row["node"], row["nodeIndex"]), ("Godray_01", 2))
+                self.assertRegex(row["reason"], message)
+                with self.assertRaisesRegex(ValueError, "1 near-fade node.s. of the stage have an unresolved centre, "
+                                                        "so the stage is refused as a whole. First: .*" + message):
+                    fade.compile_near_fades(bml, _mad(NEAR[:1]), CompileTests.camera(80),
+                                            motions={"take": _take(tracks)}, camera_start_frame=5, frames=60)
         # Constant tracks equal to the pose are accepted; the tracked nodes are built from their quaternions
         # (0x231610), within about 1e-7 of the euler pose. A moving track on another node does not matter.
         static = _one(nodes)
@@ -360,7 +370,8 @@ class RuleTests(unittest.TestCase):
 
 
 class CompileTests(unittest.TestCase):
-    def camera(self, frames, offset=.25):
+    @staticmethod
+    def camera(frames, offset=.25):
         # x walks from -20 to +20 (plus ``offset``) through the origin from camera frame 10 to 50, then stays at 30.
         return _bscm([(0, 0, -20.0 + offset, 0.0, 0.0), (10, 0, -20.0 + offset, 0.0, 0.0),
                       (50, 0, 20.0 + offset, 0.0, 0.0), (frames, 0, 30.0, 0.0, 0.0)])
@@ -485,25 +496,17 @@ class SourceCentreTests(unittest.TestCase):
                             and row["chain"][1:] == ["bml_axisNode"] for row in rows.values()))
         self.assertEqual(len(motions), 5)
 
-    def test_st002_animated_balloons_stay_refused(self):
-        """20 balloons have rotation tracks that vary (002_taiikukan_balloon_move): unresolved, refused. The pole and
-        the star hold one-key tracks equal to their pose, so their centres are static."""
-        members, motions = _source("st002")
-        with self.assertRaisesRegex(ValueError, "time-varying rotation track at 'balloon_052' "
-                                                r"\(motion.pac/002_taiikukan_balloon_move.bmarc\).*unresolved"):
-            fade.near_fade_nodes(members["bml"], members["mad"], motions=motions)
-        nodes = fade.read_bml_nodes(members["bml"])["nodes"]
+    def test_st002_static_nodes_and_unresolved_balloons(self):
+        """20 balloons have rotation tracks that vary (002_taiikukan_balloon_move): unresolved, listed per node. The
+        pole and the star hold one-key tracks equal to their pose, so their centres are static and returned."""
+        members, motions, found = self.nodes("st002")
         rows = [name for name, row in fade.read_mad_node_rows(members["mad"]).items() if row["flags"] & 0xC]
-        tracks = fade._motion_tracks(motions, {node["name"] for node in nodes})
-        refused, centres = [], {}
-        for name in rows:
-            index = [at for at, node in enumerate(nodes) if node["name"] == name][0]
-            try:
-                centres[name] = fade._sphere_centre(nodes, index, tracks)
-            except ValueError as error:
-                self.assertIn("time-varying rotation track", str(error))
-                refused.append(name)
-        self.assertEqual((len(rows), len(refused)), (22, 20))
+        self.assertEqual((len(rows), len(found["unresolved"]), found["inert"]), (22, 20, []))
+        for row in found["unresolved"]:
+            self.assertRegex(row["reason"], f"time-varying rotation track at '{row['node']}' "
+                                            r"\(motion.pac/002_taiikukan_balloon_move.bmarc\).*unresolved")
+        self.assertIn("balloon_052", [row["node"] for row in found["unresolved"]])
+        centres = {row["node"]: row for row in found["nodes"]}
         self.assertEqual(sorted(centres), ["balloon_pole004", "balloon_star004"])
         for name, row in centres.items():
             self.assertEqual(row["centre"], VERIFIED_CENTRES[name])

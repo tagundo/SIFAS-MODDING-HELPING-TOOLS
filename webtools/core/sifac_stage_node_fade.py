@@ -36,12 +36,15 @@ Read-only. The rule is the eboot's (R18 D1c c14 trace, eboot 4a4205fe; anchors a
 - camera+0x3d4 = BSCM channel-0 position (0x441ef0 -> 0x4426e8; float32 lerp p = t*b + (1-t)*a at 0x4427d1..
   0x442839, held when the key mode byte is 2). No root matrix (player+0x60 & 1 is never set on the live path).
 
-Refused for the centre: a NODE chain with a time-varying motion track (the stage motion clock and the 0x474620 key
-sampling are not traced: st002's 20 animated balloons), a constant track that differs from the NODE pose, and a
-decision closer to the near distance than the node's centre tolerance (``compile_near_fades``; PS4 sincosf and the
-constant-track sampling are not proven bit-exact here). Structural refusals: an inconsistent parent, a parent after
-its child (0x4ed870 runs in node order), and a chain node type outside 0, 1, 2, 7 (flag 0x100: its world matrix is
-built outside 0x4ed870, not decoded).
+Unresolved centres: a NODE chain with a time-varying motion track (the stage motion clock and the 0x474620 key
+sampling are not traced: st002's 20 animated balloons) or a constant track that differs from the NODE pose.
+``near_fade_nodes`` lists such a node under 'unresolved' with the reason and still returns the other nodes (st002:
+the static balloon_pole004 and balloon_star004); ``compile_near_fades`` refuses the stage while any node is
+unresolved (whether a stage may be ported without some of its near-fade nodes is a maintainer decision). Also
+refused: a decision closer to the near distance than the node's centre tolerance (``compile_near_fades``; PS4
+sincosf and the constant-track sampling are not proven bit-exact here). Structural refusals: an inconsistent
+parent, a parent after its child (0x4ed870 runs in node order), and a chain node type outside 0, 1, 2, 7 (flag
+0x100: its world matrix is built outside 0x4ed870, not decoded).
 
 Not modelled here (separate gaps): the far fade (w2 & 8, refused; 0x46bffd reads the same centre), and the frustum
 cull that 0x46bd50 also applies (entry+0xac = 1, 0x46bfbb) to the box around this centre with radius NODE+0x58 x the
@@ -310,11 +313,15 @@ def _chain(nodes, index):
         index = parent
 
 
+class UnresolvedCentre(ValueError):
+    """The centre of one near-fade node is not decidable from the traced rules (a motion track on its chain)."""
+
+
 def _pose_tracks(nodes, chain, name, tracks):
     """The constant track quaternions per chain node and motion.
 
     Refuses first any time-varying (or untraced) channel on the chain, then any constant channel that differs from
-    the NODE pose: translation and scale exactly, rotation by POSE_TOLERANCE on the rows.
+    the NODE pose: translation and scale exactly, rotation by POSE_TOLERANCE on the rows (UnresolvedCentre).
     """
     channels = [(index, motion, code, keys)
                 for index in chain for motion, codes in tracks.get(nodes[index]["name"], ())
@@ -322,11 +329,11 @@ def _pose_tracks(nodes, chain, name, tracks):
     for index, motion, code, keys in channels:
         kind, where = _TRACK_NAMES.get(code, f"code-{code}"), f"'{nodes[index]['name']}' ({motion})"
         if code not in _TRACK_VALUES:
-            raise ValueError(f"The near-fade node chain of '{name}' has an untraced {kind} track at {where}.")
+            raise UnresolvedCentre(f"The near-fade node chain of '{name}' has an untraced {kind} track at {where}.")
         if len({values for _, values in keys}) != 1:
-            raise ValueError(f"The near-fade node chain of '{name}' has a time-varying {kind} track at {where}. Its "
-                             "centre moves with the stage motion clock and the 0x474620 key sampling, which are not "
-                             "traced: the rule for this node is unresolved.")
+            raise UnresolvedCentre(f"The near-fade node chain of '{name}' has a time-varying {kind} track at {where}. "
+                                   "Its centre moves with the stage motion clock and the 0x474620 key sampling, which "
+                                   "are not traced: the rule for this node is unresolved.")
     found = []
     for index, motion, code, keys in channels:
         node, value = nodes[index], keys[0][1]
@@ -338,8 +345,9 @@ def _pose_tracks(nodes, chain, name, tracks):
         else:
             matches = list(value) == node[kind]
         if not matches:
-            raise ValueError(f"The near-fade node chain of '{name}' has a constant {kind} track at '{node['name']}' "
-                             f"({motion}) that differs from the NODE pose; which stage motions play is not traced.")
+            raise UnresolvedCentre(f"The near-fade node chain of '{name}' has a constant {kind} track at "
+                                   f"'{node['name']}' ({motion}) that differs from the NODE pose; which stage motions "
+                                   "play is not traced.")
     return found
 
 
@@ -376,15 +384,19 @@ def _motion_tracks(motions, names):
 
 
 def near_fade_nodes(bml: bytes, mad: bytes, *, motions) -> dict:
-    """Return the BML nodes whose MAD row gives their draw entry the near fade, and the rows that apply to nothing.
+    """Return the BML nodes whose MAD row gives their draw entry the near fade, the rows that apply to nothing and
+    the near-fade nodes whose centre is unresolved.
 
     ``motions`` maps a name to each decoded BMA member the stage may play (``sifac_stage_source.read_motion_members``).
     Each row: node, nodeIndex, drawEntry (DRAW ordinal), material (MATE name), near, centre (the entry+0x80 sphere
     centre), localCentre (c), chain, poseTracks (constant tracks equal to the NODE pose; such a node is built from
     its track quaternion), poseDeviation (metres between the centre with and without those tracks), sincosUlpShift
     (metres the centre can move for one ulp in every sincosf result of the euler-built chain), row words.
+    'unresolved': {node, nodeIndex, reason} per node whose chain has a time-varying motion track or a constant track
+    that differs from its pose (UnresolvedCentre); the other nodes are still returned.
     Refused (not traced): a far fade (w2 & 8) on a drawn node, a near/far node with several draw entries (only the
-    first gets the distance, every entry steps the shared node alpha), and the centre cases in the module notes.
+    first gets the distance, every entry steps the shared node alpha), and the structural centre cases in the module
+    notes.
     """
     model = read_bml_nodes(bml)
     rows = read_mad_node_rows(mad)
@@ -399,7 +411,7 @@ def near_fade_nodes(bml: bytes, mad: bytes, *, motions) -> dict:
             linked.add(index)
             index = nodes[index]["parentIndex"]
     tracks = _motion_tracks(motions, {nodes[index]["name"] for index in linked})
-    faded, inert = [], []
+    faded, inert, unresolved = [], [], []
     for name, row in rows.items():
         if not row["flags"] & (NEAR_FLAG | FAR_FLAG):
             continue
@@ -420,13 +432,17 @@ def near_fade_nodes(bml: bytes, mad: bytes, *, motions) -> dict:
             raise ValueError(f"The near-fade node '{name}' has {len(entries)} draw entries; only one is supported.")
         if not math.isfinite(row["near"]):
             raise ValueError(f"The MAD node row '{name}' has an invalid near distance.")
-        sphere = _sphere_centre(nodes, index, tracks)
+        try:
+            sphere = _sphere_centre(nodes, index, tracks)
+        except UnresolvedCentre as error:
+            unresolved.append({"node": name, "nodeIndex": index, "reason": str(error)})
+            continue
         draw = draws[entries[0]]
         faded.append({"node": name, "nodeIndex": index, "drawEntry": entries[0],
                       "material": model["materials"][draw["material"]], "near": row["near"], **sphere,
                       "row": {key: row[key] for key in ("index", "flags", "renderBits", "renderValues", "far",
                                                         "near")}})
-    return {"nodes": faded, "inert": inert}
+    return {"nodes": faded, "inert": inert, "unresolved": unresolved}
 
 
 def read_bscm_positions(data: bytes) -> list:
@@ -527,7 +543,8 @@ def compile_near_fades(bml: bytes, mad: bytes, camera: bytes, *, motions, camera
                        frames: int) -> dict:
     """Simulate every near-fade node on the MV camera: song frame n uses camera frame ``camera_start_frame + n``.
 
-    ``motions`` as for ``near_fade_nodes``. The alpha entering song frame 0 is 255 only when no earlier camera frame
+    ``motions`` as for ``near_fade_nodes``. A stage with any unresolved near-fade node (``near_fade_nodes``
+    'unresolved') is refused as a whole: porting it without those nodes is a maintainer decision. The alpha entering song frame 0 is 255 only when no earlier camera frame
     (0 .. start - 1, the frames a pre-roll could render) is inside any near distance; otherwise it depends on what
     the engine rendered before the song, which is not traced, so the call is refused. It is also refused when any
     of those frames or a song frame is not farther from the near distance than the node's centre tolerance
@@ -537,6 +554,10 @@ def compile_near_fades(bml: bytes, mad: bytes, camera: bytes, *, motions, camera
     if type(camera_start_frame) is not int or camera_start_frame < 0 or type(frames) is not int or frames <= 0:
         raise ValueError("Choose the MV camera start frame and a positive song frame count.")
     found = near_fade_nodes(bml, mad, motions=motions)
+    if found["unresolved"]:
+        first = found["unresolved"][0]
+        raise ValueError(f"{len(found['unresolved'])} near-fade node(s) of the stage have an unresolved centre, so the "
+                         f"stage is refused as a whole. First: {first['reason']}")
     keys = read_bscm_positions(camera)
     last = camera_start_frame + frames - 1
     if last > keys[-1][0]:
