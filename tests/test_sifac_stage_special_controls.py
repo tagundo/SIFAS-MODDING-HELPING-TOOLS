@@ -63,6 +63,87 @@ class StageSpecialControlTests(unittest.TestCase):
         self.assertEqual([(row["start"], row["clipIn"], row["motion"]) for row in payload],
                          [(10., 0., "fixture_move"), (17., 5., "fixture_move")])
         self.assertEqual(payload[1]["bindings"], [{"anchor": "fixture_anchor_1", "material": None}])
+        # The defaults carry no shaft or light field.
+        self.assertEqual(set(payload[0]), {"id", "start", "duration", "effect", "parameters", "bindings", "motion",
+                                           "repeat", "clipIn", "sourceOrder"})
+
+    def test_registered_shaft_windows_use_rig_paths_and_clip_to_score(self):
+        effect = _spotlight()
+        effect["spotlight"].update(rendererMode=1, alternateTargetSelector=0)
+        events = [{"id": str(start), "start": start, "duration": 5., "stageSourceCue": effect, "values": {}}
+                  for start in (1., 6., 15.)]
+        cues = controls.compile_spotlight_cues([{"events": events}], ["fixture_anchor_1"], [], [], shafts=True)
+        paths = {"fixture_anchor_1": "root/light/fixture_anchor_1"}
+        windows = controls.compile_shaft_windows(cues, paths, 8.)
+        self.assertEqual([(window["start"], window["end"]) for window in windows], [(1., 6.), (6., 8.)])
+        self.assertEqual(windows[0]["targets"], ["root/light/fixture_anchor_1"])
+        self.assertEqual(windows[0]["baseLightRgba"], [1., 1., 1., 1.])
+        self.assertEqual(windows[0]["baseLightIntensity"], 1.)
+        self.assertEqual(windows[0]["shaft"]["length"], 22.)
+        self.assertEqual(set(windows[0]), {"start", "end", "targets", "shaft", "baseLightRgba", "baseLightIntensity"})
+        with self.assertRaisesRegex(ValueError, "fixture_anchor_1"):
+            controls.compile_shaft_windows(cues, {}, 8.)
+        with self.assertRaisesRegex(ValueError, "shaft light rule"):
+            controls.compile_shaft_windows(cues, paths, 8., light="fade")
+        with self.assertRaisesRegex(ValueError, "light_values=True"):
+            controls.compile_shaft_windows(cues, paths, 8., light="kind3")
+        with self.assertRaisesRegex(ValueError, "kind3='fade_driven'"):
+            controls.compile_spotlight_cues([{"events": events}], ["fixture_anchor_1"], [], [], light_values=True)
+        effect["spotlight"]["rendererMode"] = 0  # not a registered shaft: no window
+        cues = controls.compile_spotlight_cues([{"events": events}], ["fixture_anchor_1"], [], [], shafts=True)
+        self.assertEqual([cue["registeredShaft"] for cue in cues], [None] * 3)
+        self.assertEqual(controls.compile_shaft_windows(cues, paths, 8.), [])
+
+    def test_kind3_light_track_drives_the_shaft_windows(self):
+        """SPOTLIGHT_LIGHT_RULE on compile_cues(kind3='fade_driven') activations of one loop-mode 3 ANSK-only
+        spotlight: on at 1.0, a re-fire before the expiry update cuts the fade (on again at 1.0, the run carries),
+        an 8-frame fade 1 - j/8 from lane frame ceil(W x 60) - 1, and after a completed fade the clip phase resets."""
+        from tests.test_sifac_stage_program import _timeline
+        from webtools.core.sifac_stage_program import compile_cues
+
+        effect = _spotlight()
+        effect["spotlight"].update(rendererMode=1, alternateTargetSelector=0)
+        effect["unknownIds"] = [-1, 0, -1]
+        take = effect["clip"]
+        tracks = compile_cues(_timeline([[(60, 120, 0), (180, 60, 0), (600, 60, 0)]]), [effect], audio_lead=2400,
+                              tempos=[(0, 300000)], source_id="stage", duration=30, take_names=[take],
+                              motion_entries=[take], rate="engine_double", kind3="fade_driven", anmt_takes=[],
+                              take_fps={take: 60.}, take_end_frames={take: 960.})
+        plain = controls.compile_spotlight_cues(tracks, ["fixture_anchor_1"], [], [take])
+        cues = controls.compile_spotlight_cues(tracks, ["fixture_anchor_1"], [], [take], shafts=True,
+                                               light_values=True)
+        self.assertEqual([round(cue["clipIn"], 9) for cue in plain], [0, 2, 3.034])  # 1x lane time, no reset
+        # The engine phase (KIND3_FADE_RULE, 2x): the re-fire 120 updates in carries 4 s of take time; the fire
+        # after the completed fade starts at 0.
+        self.assertEqual([round(cue["clipIn"], 9) for cue in cues], [0, 4, 0])
+        self.assertEqual([cue["clipSpeed"] for cue in cues], [2.] * 3)
+        self.assertEqual([cue.get("lightsEndRule") for cue in cues], ["restarted", None, None])
+        self.assertEqual([cue["lightPlayValue"] for cue in cues], [1.] * 3)
+        expiry = 62  # W = 1034 ms: ceil(62.04) - 1
+        self.assertAlmostEqual(cues[1]["lightsOffAt"], 5.4 + (expiry + 8) / 60, places=12)
+        self.assertEqual(cues[1]["lightStop"], cues[1]["lightsOffAt"])
+        self.assertEqual(cues[0]["lightStop"], 5.4)
+        paths = {"fixture_anchor_1": "root/fixture_anchor_1"}
+        nominal = controls.compile_shaft_windows(cues, paths, 30.)
+        windows = controls.compile_shaft_windows(cues, paths, 30., light="kind3")
+        self.assertEqual([(round(row["start"], 9), round(row["end"], 9)) for row in nominal],
+                         [(3.4, 5.4), (5.4, 6.434), (12.4, 13.434)])
+        self.assertEqual([(round(row["start"], 9), round(row["end"], 9)) for row in windows],
+                         [(3.4, 5.4), (5.4, round(5.4 + 70 / 60, 9)), (12.4, round(12.4 + 70 / 60, 9))])
+        self.assertEqual(windows[0]["intensityKeys"], [[3.4, 1.], [5.4, 1.]])
+        keys = windows[1]["intensityKeys"]
+        self.assertEqual([value for _, value in keys], [1., 1., .875, .75, .625, .5, .375, .25, .125, 0.])
+        self.assertEqual([round((time - 5.4) * 60, 6) for time, _ in keys], [0, *range(expiry, expiry + 9)])
+        self.assertEqual({row["lightRule"] for row in windows}, {"kind3"})
+        self.assertEqual([{key: row[key] for key in ("targets", "shaft", "baseLightRgba", "baseLightIntensity")}
+                          for row in windows],
+                         [{key: row[key] for key in ("targets", "shaft", "baseLightRgba", "baseLightIntensity")}
+                          for row in nominal])
+        # A duration inside the fade cuts the window with the interpolated value (frame 65.5: (0.625 + 0.5) / 2).
+        cut = controls.compile_shaft_windows(cues, paths, 5.4 + 65.5 / 60, light="kind3")
+        self.assertEqual(len(cut), 2)
+        self.assertAlmostEqual(cut[1]["intensityKeys"][-1][1], .5625, places=9)
+        self.assertEqual(len(cut[1]["intensityKeys"]), 6)
 
     def test_monitor_keeps_game_state_condition_and_maps_native_selectors(self):
         raw = _monitor_timeline([(0, 0, 3), (60, 0, 0), (120, 1, 1), (180, 0, 2), (240, 0, 9), (300, 0, -1),
@@ -206,3 +287,59 @@ class OriginalStageMonitorMaterialTests(unittest.TestCase):
         # In logo mode every 'monitor_' material gets (0, 0, 0, 1); 'monitor' and 'mon_002' keep their MAD value.
         self.assertEqual({key[1]: key[4] for key in found if key[2] == "ll3monitor" and not key[1].startswith("monitor_")},
                          {"mon_002": "MAD", "monitor": "MAD"})
+
+
+@unittest.skipUnless(_SONGS and Path(_SONGS).is_file() and _PACS and os.environ.get("SIFAC_TOOLS_DIR"),
+                     "Set SIFAC_TEST_SONG_ZIP, SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class OriginalRebuildShaftLightTests(unittest.TestCase):
+    def test_kind3_light_track_of_the_rebuild_songs(self):
+        """The 4 rebuild songs under the engine scene options (ENGINE_SCENE_OPTIONS, kind3 'fade_driven', success
+        ending): only 0550 (st001) has an op299 kind-3 spotlight lane, spotlightBack (record 39, group 1,
+        001_stageoflive_spot_mot_circle, a registered shaft at 9 anchors). r13 K12: on at frame 4177, re-fired at
+        5056 before its expiry update (the run carries), then the fade-out and lights off."""
+        from tests import sifac_unit_real_data as real
+        from webtools.core import sifac_stage_program as program
+
+        native = sifac_stage_source.decoder_modules()[0]
+        found = {}
+        with zipfile.ZipFile(_SONGS) as archive:
+            for song, stage in {"0510": "st011", "0540": "st004", "0550": "st001", "0340": "st019"}.items():
+                timeline, lead, tempos, *_ = real.song_inputs(archive, song)
+                live = sifac_stage_source._arc(archive.read(f"live/{song}/{song}.pac"), native)
+                appeal, = set(program.chart_appeal_frames(sifac_stage_source._arc(live["score.pac"], native)).values())
+                path = Path(_PACS) / f"{stage}.pac"
+                _, options, engine = real.stage_inputs(path)
+                source = sifac_stage_source.load_native(path, skinned_draws=True)
+                tracks = program.compile_cues(
+                    timeline, source["sourceCues"], audio_lead=lead, tempos=tempos, source_id="stage", duration=3600,
+                    **program.ENGINE_SCENE_OPTIONS, kind3="fade_driven", motion_entries=engine["motion_entries"],
+                    anmt_takes=engine["anmt_takes"], take_fps=engine["take_fps"],
+                    take_end_frames=engine["take_end_frames"], take_names=options["take_names"], ending="success",
+                    appeal_frame=appeal)
+                names = [node["name"] for node in source["hierarchy"]["nodes"]]
+                cues = controls.compile_spotlight_cues(tracks, names, source["sourceMaterialEmission"],
+                                                       source["sourceSpotlightRotations"], shafts=True,
+                                                       light_values=True)
+                paths = {binding["anchor"]: "rig/" + binding["anchor"] for cue in cues for binding in cue["bindings"]}
+                found[song] = cues, controls.compile_shaft_windows(cues, paths, 3600., light="kind3"), \
+                    controls.compile_shaft_windows(cues, paths, 3600.)
+        self.assertEqual({song: len(rows[0]) for song, rows in found.items()},
+                         {"0510": 0, "0540": 0, "0550": 2, "0340": 0})
+        cues, windows, nominal = found["0550"]
+        self.assertEqual({cue["effect"] for cue in cues}, {"spotlightBack"})
+        self.assertTrue(all(cue["registeredShaft"] is not None and cue["registeredShaft"]["core"] is None
+                            and len(cue["bindings"]) == 9 for cue in cues))
+        first, second = cues
+        self.assertEqual((round(first["start"], 3), first["lightsEndRule"], round(first["lightStop"], 3)),
+                         (73.281, "restarted", 87.931))
+        # 3664 ms lead + frame 4177 / 5056 on the BTL clock; the re-fire carries the 2x run (clipIn 2 frames + 2 x
+        # 14.65 s), so no phase reset here.
+        self.assertEqual([round(cue["start"], 3) for cue in cues], [73.281, 87.931])
+        self.assertAlmostEqual(second["clipIn"], 1 / 30 + 2 * 14.65, places=9)
+        self.assertEqual(round((second["lightsOffAt"] - second["start"]) * 60, 6), 1874)  # expiry 1866 + 8
+        self.assertEqual([round(row["end"], 4) for row in windows], [87.931, 119.1643])
+        self.assertEqual([round(row["end"], 4) for row in nominal], [87.931, 119.047])
+        self.assertEqual({value for _, value in windows[0]["intensityKeys"]}, {1.})
+        keys = windows[1]["intensityKeys"]
+        self.assertEqual([value for _, value in keys], [1., 1., .875, .75, .625, .5, .375, .25, .125, 0.])
+        self.assertEqual(round((keys[1][0] - second["start"]) * 60, 6), 1866)

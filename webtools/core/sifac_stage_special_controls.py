@@ -4,6 +4,7 @@ from math import isfinite
 from struct import Struct
 
 from .sifac_stage_timeline import read_timeline
+from .sifac_stage_volume_beam import registered_shaft
 
 
 _SPOTLIGHT = Struct("<3f4BI")
@@ -101,8 +102,30 @@ def spotlight_bindings(effect, node_names, material_names):
     return bindings
 
 
-def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names):
-    """Join ordinary score windows to exact stage spotlight attachments and takes."""
+SPOTLIGHT_LIGHT_RULE = (
+    "kind-3 spotlight light track (research r13 K5/K7/K9/K10, r18 Q4 = sifac_stage_program.KIND3_LIGHT_RULE; "
+    "approved r13 7(b) item 2 for the 4-song rebuild: lights on, 8-frame fade-out, phase reset after the fade-out): "
+    "play switches every light of the record on at once at the fade value 1.0 (op299 records: fade-in 0, blink mode "
+    "0), each stage update sets on = value > 0 and intensity = value, the window W (duration + 34 ms) expires on "
+    "lane frame ceil(W x 60) - 1, the value then falls 1/8 per frame to 0 and the gimmick stops (lights off); a "
+    "re-fire of the same cue cuts the fade and switches the lights on at 1.0 again. compile_spotlight_cues("
+    "light_values=True) reads these values from compile_cues(kind3='fade_driven') activations: each cue gains "
+    "lightPlayValue, lightKeys (fadeValueKeys: [soundtrack seconds, value], linear between keys), lightsOffAt or "
+    "lightsEndRule 'restarted', and lightStop (lightsOffAt, or the re-fire's onset, the last key); a cue with an "
+    "engine kind-3 clip (kind3Clip) takes clipIn and clipSpeed from KIND3_FADE_RULE, whose clipIn is 0 (plus the take "
+    "advance) after a completed fade-out: the phase reset. compile_shaft_windows(light='kind3') ends each window at "
+    "min(lightStop, duration) instead of the cue window and gives it intensityKeys, the light keys clipped to the "
+    "window (a key interpolated at a cut), which multiply baseLightIntensity")
+
+
+def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names, *, shafts=False,
+                           light_values=False):
+    """Join ordinary score windows to exact stage spotlight attachments and takes.
+
+    ``shafts`` (default off): every cue gains ``registeredShaft``, ``sifac_stage_volume_beam.registered_shaft`` of
+    its spotlight fields (None when the record is no registered shaft), for ``compile_shaft_windows``.
+    ``light_values`` (default off): ``SPOTLIGHT_LIGHT_RULE``; needs cue tracks compiled with
+    ``compile_cues(kind3='fade_driven')`` and refuses a kind-3 activation without its light values."""
     node_names = tuple(node_names)
     material_names = set(material_names)
     take_names = set(take_names)
@@ -118,16 +141,94 @@ def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names):
                 continue
             motion = effect.get("clip")
             repeat = effect.get("loopMode") in (1, 3)
-            result.append({"id": event["id"], "start": event["start"], "duration": duration,
-                           "effect": effect["name"], "parameters": effect["spotlight"],
-                           "bindings": spotlight_bindings(effect, node_names, material_names),
-                           "motion": motion if motion in take_names else None,
-                           "repeat": repeat, "clipIn": phase if repeat else 0.,
-                           "sourceOrder": event["values"].get("sourceCueOrder", [len(result), 0]),
-                           # compile_cues(rate="engine_double") marks the kind-3 clip time it does not replay at 1x.
-                           **({"kind3Clip": event["values"]["kind3Clip"]} if "kind3Clip" in event["values"] else {})})
+            cue = {"id": event["id"], "start": event["start"], "duration": duration,
+                   "effect": effect["name"], "parameters": effect["spotlight"],
+                   "bindings": spotlight_bindings(effect, node_names, material_names),
+                   "motion": motion if motion in take_names else None,
+                   "repeat": repeat, "clipIn": phase if repeat else 0.,
+                   "sourceOrder": event["values"].get("sourceCueOrder", [len(result), 0]),
+                   # compile_cues(rate="engine_double") marks the kind-3 clip time it does not replay at 1x.
+                   **({"kind3Clip": event["values"]["kind3Clip"]} if "kind3Clip" in event["values"] else {})}
+            if shafts:
+                cue["registeredShaft"] = registered_shaft(effect["spotlight"])
+            if light_values:
+                cue.update(_light_values(event))
+            result.append(cue)
             phase += duration
     return sorted(result, key=lambda event: (event["start"], event["sourceOrder"]))
+
+
+def _light_values(event):
+    """The ``SPOTLIGHT_LIGHT_RULE`` fields of one kind-3 activation."""
+    values = event["values"]
+    keys = values.get("fadeValueKeys")
+    if ("lightPlayValue" not in values or not keys
+            or ("lightsOffAt" in values) == (values.get("lightsEndRule") == "restarted")):
+        raise ValueError("The SIFAC spotlight light track needs the kind-3 light values of every activation "
+                         "(compile_cues with kind3='fade_driven', KIND3_LIGHT_RULE).")
+    if any(not all(map(isfinite, key)) for key in keys) or any(
+            later[0] < earlier[0] for earlier, later in zip(keys, keys[1:])) or keys[0][0] != event["start"]:
+        raise ValueError("Invalid SIFAC kind-3 light keys.")
+    light = {"lightPlayValue": values["lightPlayValue"], "lightKeys": [list(key) for key in keys]}
+    if "lightsOffAt" in values:
+        light.update(lightsOffAt=values["lightsOffAt"], lightStop=values["lightsOffAt"])
+    else:
+        light.update(lightsEndRule="restarted", lightStop=keys[-1][0])
+    if "kind3Clip" in values and "clipIn" in values:  # KIND3_FADE_RULE: the engine clip phase, reset after a fade
+        light.update(clipIn=values["clipIn"], clipSpeed=values["speed"])
+    return light
+
+
+SHAFT_LIGHT_RULES = ("window", "kind3")
+
+
+def _clipped_keys(keys, first, last):
+    """The linear keys inside [first, last], with interpolated keys at a cut boundary."""
+    def value_at(time):
+        if time <= keys[0][0]:
+            return keys[0][1]
+        for (left, low), (right, high) in zip(keys, keys[1:]):
+            if left <= time <= right:
+                return low if right == left else low + (high - low) * (time - left) / (right - left)
+        return keys[-1][1]
+
+    inside = [[time, value] for time, value in keys if first < time < last]
+    return [[first, value_at(first)], *inside, [last, value_at(last)]]
+
+
+def compile_shaft_windows(spotlight_cues, path_by_name, duration, *, light="window"):
+    """Resolve registered shaft emitters to rig paths and half-open score windows.
+
+    Needs ``compile_spotlight_cues(shafts=True)`` cues. ``light`` (default ``"window"``: the cue window at a constant
+    baseLightIntensity, as before): ``"kind3"`` applies ``SPOTLIGHT_LIGHT_RULE`` (cues from
+    ``compile_spotlight_cues(shafts=True, light_values=True)``): the window runs to the light stop and gains
+    ``intensityKeys`` ([seconds, value] linear keys from 1.0 at the start through the 8-frame fade) and
+    ``lightRule`` 'kind3'."""
+    if not isfinite(duration) or duration <= 0:
+        raise ValueError("Invalid SIFAC shaft playback duration.")
+    if light not in SHAFT_LIGHT_RULES:
+        raise ValueError("Choose a supported SIFAC shaft light rule.")
+    windows = []
+    for cue in spotlight_cues:
+        shaft = cue["registeredShaft"]
+        stop = cue["start"] + cue["duration"]
+        if light == "kind3":
+            if "lightStop" not in cue:
+                raise ValueError("The kind-3 shaft light rule needs compile_spotlight_cues(light_values=True).")
+            stop = cue["lightStop"]
+        first, last = max(0., cue["start"]), min(duration, stop)
+        if shaft is None or last <= first or not cue["bindings"]:
+            continue
+        try:
+            targets = [path_by_name[binding["anchor"]] for binding in cue["bindings"]]
+        except KeyError as error:
+            raise ValueError(f"SIFAC shaft anchor is absent from the rig: {error.args[0]}") from error
+        window = {"start": first, "end": last, "targets": targets, "shaft": shaft,
+                  "baseLightRgba": [1., 1., 1., 1.], "baseLightIntensity": 1.}
+        if light == "kind3":
+            window.update(intensityKeys=_clipped_keys(cue["lightKeys"], first, last), lightRule="kind3")
+        windows.append(window)
+    return windows
 
 
 def _brightness_command(track, event, fps):
