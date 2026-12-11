@@ -423,6 +423,13 @@ class St011(unittest.TestCase):
         assumed = T.gate(self.mad, self.table, T.load_coverage(), 0, 0x200)
         self.assertEqual((T.gate_exit_code(assumed), assumed["unhandled"]), (0, []))
 
+    def test_ssao_reads_one_in_live(self):
+        """ANALYSIS2 4.1 / A6: SSAO is off in Live, tSsaoMap reads 1, so the converter's missing multiply is exact."""
+        self.assertEqual(self.rep["features"]["ssao"]["status"], "handled")
+        self.assertEqual(self.rep["features"]["ssao"]["always"], len(self.rep["features"]["ssao"]["materials"]))
+        self.assertIn("reads 1", T.texture_source("tSsaoMap", {}, {})["from"])
+        self.assertIn("B channel", T.load_coverage()["features"]["mask_map"]["note"])
+
     def test_global_fallback_without_draws(self):
         """Without BML draws the gate keeps bits 5-7 and 11 open and fixes the rest as --assume-set 0x200
         --assume-clear 0x408 would."""

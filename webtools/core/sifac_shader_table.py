@@ -1083,7 +1083,8 @@ ENGINE_CAT = [
     (r"^vFogParam$", "fog (engine, from the stage LGT fogData)"),
     (r"^vTimeCount$", "time (engine)"),
     (r"^vAtest$", "alpha test (engine; MAD w3/w4 bit 0x08, w7 bytes 2/3)"),
-    (r"^tSsaoMap$", "SSAO buffer (engine)"),
+    (r"^tSsaoMap$", "SSAO buffer (engine): the 'ssaoGaus' RT, cleared to (1, 1, 1, 1); SSAO is off in Live (0x81b53, "
+                    "0x8f152, 0x8f203, 0x903d7), so every stage variant reads 1"),
     (r"^(vResolutionInfo2?|vViewportAdjustRatio(Prev)?|vViewOfs|vDisplayGamma|vDitherParam|vPbrParam)$", "screen/view (engine)"),
 ]
 

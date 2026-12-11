@@ -155,11 +155,13 @@
    ]
   },
   "ssao": {
-   "status": "ledgered",
+   "status": "handled",
    "new": false,
    "refs": [
-    "ledger records[551] layer/R5-cube-orientation note: 'Not traced: the SSAO multiply (tSsaoMap)'"
-   ]
+    "ledger records[551] layer/R5-cube-orientation note: 'Not traced: the SSAO multiply (tSsaoMap)'",
+    "ANALYSIS2 2026-12-11 4.1 / A6: tSsaoMap is the ssaoGaus RT (clear colour (1,1,1,1), 0x4969bf <- 0x6330e0); SSAO is switched off at boot (0x81b53) and by the Live task (0x8f152, 0x8f203, 0x903d7), only debug scenes switch it on, and while off the RT is only cleared every frame (0x4978bf, flag word 0xffffffff from the RT ctor 0x483768), so every stage variant reads tSsaoMap = 1"
+   ],
+   "note": "SSAO = 1 in Live: the multiply is the identity, so drawing without SSAO is exact (A6)"
   },
   "rim_light": {
    "status": "ledgered",
@@ -191,7 +193,7 @@
    "refs": [
     "R18c draft ledger gap C22 (open): row mad/stndgrass_mt/tMaskMap status 'missing', deferred to R19"
    ],
-   "note": "named in neither PLAN.txt nor the R18 ledger (R18b verify:2 (C)); only the R18c draft ledger (C22) names it",
+   "note": "named in neither PLAN.txt nor the R18 ledger (R18b verify:2 (C)); only the R18c draft ledger (C22) names it. With SSAO = 1 in Live the B channel of the stndgrass mask (ll3model-00000010, where tMaskMap.b meets tSsaoMap) has no effect, so that part of C22 is closed (ANALYSIS2 A6). The G channel (gProgramParam.x * tMaskMap.g on the emission sum, ANALYSIS2 2.1) stays open under C22.",
    "gap": "C22 (R18c draft, open)"
   },
   "shadow_receive": {
