@@ -12,6 +12,10 @@ _MONITOR_COMMAND = Struct("<Hh")
 # the selector indexes the jump table at 0x5e9220.
 _MONITOR_CONDITIONS = ("normal", "state4", "brightness")
 _MONITOR_MODES = ("original", "rendererTexture", "movie")
+# Opcode 115 is the same type-7 event with condition 2 (eboot 0x99b45 "movabs rsi, 0x200000007"); its
+# value is the signed word at payload +0 and its start and length are the command's own frame and
+# duration. Handler 0xbdc6d: brightness = (value - 1) / 99.0 (float at 0x5e91c0), clamped to 0..1.
+_BRIGHTNESS_COMMAND = Struct("<h2x")
 
 
 def decode_spotlight_fields(row):
@@ -71,19 +75,44 @@ def compile_spotlight_cues(cue_tracks, node_names, material_names, take_names):
     return sorted(result, key=lambda event: (event["start"], event["sourceOrder"]))
 
 
-def read_monitor_commands(raw):
+def _brightness_command(track, event, fps):
+    payload = bytes.fromhex(event["payload"])
+    if len(payload) != _BRIGHTNESS_COMMAND.size:
+        raise ValueError("Invalid SIFAC monitor brightness payload.")
+    value, = _BRIGHTNESS_COMMAND.unpack(payload)
+    start, length = event["sourceFrame"], event["sourceDuration"]
+    return {"sourceTrack": track["id"], "sourceFrame": start, "sourceDuration": length,
+            "sourceIndex": event["index"], "sourceOpcode": 115, "condition": "brightness",
+            "conditionValue": 2, "appliesInNormalPlay": True, "selector": value, "mode": None,
+            "value": value, "brightness": min(max((value - 1) / 99., 0.), 1.),
+            "startFrame": start, "lengthFrames": length, "startSeconds": start / fps,
+            "lengthSeconds": length / fps, "appliesAtOnce": start == 0}
+
+
+def read_monitor_commands(raw, fps=60):
     """Preserve authored monitor events, including unknown conditions and selectors.
 
     Condition 0 applies in normal play (game state other than 4), 1 only in game state 4, 2 is the
     brightness fade path (its selector is kept raw) and larger values are ignored by the game.
     Selector 0 is the material's own texture, 1 a renderer texture, 2 the song's monitor movie and
     3..9 the logo texture monitor_logo_NN with NN = selector - 3; other selectors are ignored.
+
+    Opcode 115 rows are brightness fades (condition 2, no game-state gate): the game fades from the
+    current brightness to clamp((value - 1) / 99, 0, 1) over lengthFrames source frames, and applies
+    it at once when startFrame is 0 (also when the song is already past start + length or the length
+    is at most a quarter of an engine counter read through 0x38df00). Seconds use the stage
+    timeline clock of 60 frames per second.
     """
+    if not fps > 0:
+        raise ValueError("Choose a positive SIFAC timeline frame rate.")
     commands = []
     for track in read_timeline(raw):
         if track["kind"] != 4:
             continue
         for event in track["events"]:
+            if event["opcode"] == 115:
+                commands.append(_brightness_command(track, event, fps))
+                continue
             if event["opcode"] != 114:
                 continue
             payload = bytes.fromhex(event["payload"])
