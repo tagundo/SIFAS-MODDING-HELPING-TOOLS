@@ -17,8 +17,11 @@ parameter block (0xc2281..0xc22b8, 0xc242e):
 - ``key`` (int32): the flare's id within the scene.
 - ``textureNo`` (int32): index into the resource table (resourceMgr +0xa0,
   read at 0x83a31); label "textureNo:" printed with %d.
-- ``intensity`` (float): the alpha is intensity * fade * colour A / 255
-  (draw 0x83fce..0x83ff3).
+- ``intensity`` (float): the draw multiplies intensity * fade by the colour
+  A byte looked up in a float table at 0xe8bcb4 (draw 0x83fce..0x83ff3), so
+  alpha = intensity * fade * A / 255. That table is not in the eboot file:
+  the "/ 255" is read from the static initializer 0x42a970, which fills it
+  with i / 255.0f for i = 0..255 (0x42aa20..0x42aa6d); no test runs that code.
 - ``posX`` and ``posY`` (float): the quad's centre on screen; labels "posX"
   and "posY" printed with %5.2f, sliders -10..10 in steps of 0.05 (0x8414a).
   The placement scales posX by 8/9 (16/9 * 0.5) and posY by 0.5 at the depth
@@ -38,10 +41,17 @@ parameter block (0xc2281..0xc22b8, 0xc242e):
   the elapsed time (0x83cf5); the dt unit is not traced here. Every shipped
   value is 0.
 
+Which cue of a key comes first is the order in which the timeline player
+hands the cues to the listener (listener_events): by source frame, then by
+track in file order (the loader 0x4ac660 keeps it; seek 0x4acb00 and advance
+0x4acbd0 walk the tracks in order), then by the track's reference order
+(0x4ab630 builds the entries in that order; 0x4ac330 and 0x503ee0 walk them).
+
 The census of the 130 original song pacs (research r12) found opcode 100 254
 times in 127 songs, every cue at frame 0, with exactly the two parameter sets
-in SHIPPED_FLARE_PARAMETERS. Opcode 101 (key, fade-out time; 0xc1d3c ->
-0x83c60) appears in no shipped song; sifac_source_op_census reports it.
+in SHIPPED_FLARE_PARAMETERS (read-only). Opcode 101 (key, fade-out time;
+0xc1d3c -> 0x83c60) appears in no shipped song; sifac_source_op_census reports
+it.
 
 The colour comes from s_camera_stage_env_datas in camera_env_datas.bin: the row
 of the stage's environment, then its entry with the flare's key. A missing
@@ -51,7 +61,9 @@ s_stage_datas row in stage_datas.bin. The song does not choose the stage.
 """
 
 import math
-from struct import Struct
+from collections.abc import Mapping
+from struct import Struct, error as StructError
+from types import MappingProxyType
 
 from . import sifac_stage_lighting
 from .sifac_stage_timeline import read_timeline
@@ -72,12 +84,12 @@ def _f32(value):
 
 
 # The two parameter sets of every opcode 100 cue in the original songs, by key (research r12 census).
-SHIPPED_FLARE_PARAMETERS = {
-    0: {"textureNo": 2, "intensity": _f32(0.35), "posX": 0.0, "posY": _f32(1.1), "rotZ": 0.0, "sizeW": 1.0,
-        "sizeH": _f32(0.35), "blend": 2, "scale": 1.0, "fadeIn": 0.0},
-    1: {"textureNo": 2, "intensity": _f32(0.15), "posX": 0.0, "posY": _f32(-1.1), "rotZ": 0.0, "sizeW": 1.0,
-        "sizeH": _f32(0.35), "blend": 0, "scale": 1.0, "fadeIn": 0.0},
-}
+SHIPPED_FLARE_PARAMETERS = MappingProxyType({
+    0: MappingProxyType({"textureNo": 2, "intensity": _f32(0.35), "posX": 0.0, "posY": _f32(1.1), "rotZ": 0.0,
+                         "sizeW": 1.0, "sizeH": _f32(0.35), "blend": 2, "scale": 1.0, "fadeIn": 0.0}),
+    1: MappingProxyType({"textureNo": 2, "intensity": _f32(0.15), "posX": 0.0, "posY": _f32(-1.1), "rotZ": 0.0,
+                         "sizeW": 1.0, "sizeH": _f32(0.35), "blend": 0, "scale": 1.0, "fadeIn": 0.0}),
+})
 _STAGE_SYMBOL = "s_stage_datas"
 _STAGE_ROW = Struct("<II320x")  # stage id, environment id
 _ENV_SYMBOL = "s_camera_stage_env_datas"
@@ -98,26 +110,52 @@ def unpack_flare_payload(payload: bytes) -> tuple[int, dict]:
     return key, dict(zip(FLARE_FIELDS, values))
 
 
-def pack_flare_payload(key: int, fields: dict) -> bytes:
-    """Build the 44-byte opcode 100 payload of a key and its named fields."""
-    return _FLARE_PAYLOAD.pack(key, *(fields[name] for name in FLARE_FIELDS))
+def pack_flare_payload(key: int, fields) -> bytes:
+    """Build the 44-byte opcode 100 payload of a key and its named fields.
+
+    ``fields`` maps exactly the names in FLARE_FIELDS to numbers; ``key``,
+    ``textureNo`` and ``blend`` are int32. Raises ValueError otherwise, or when
+    a float does not fit in float32."""
+    if not isinstance(fields, Mapping) or set(fields) != set(FLARE_FIELDS):
+        raise ValueError("Give every SIFAC flare field by name.")
+    try:
+        return _FLARE_PAYLOAD.pack(key, *(fields[name] for name in FLARE_FIELDS))
+    except (StructError, OverflowError, TypeError):
+        raise ValueError("Invalid SIFAC flare field value.") from None
+
+
+def listener_events(timeline: bytes, opcodes) -> list[dict]:
+    """Return the kind-0 events with these opcodes in the order the game hands them to the listener.
+
+    Each event is read_timeline's record plus ``track`` (the track index). The
+    timeline player fires an entry once the clock reaches its frame; one frame's
+    entries go out track by track in file order and, within a track, in
+    reference order (see the module notes). This is a stable sort by source frame
+    of read_timeline's order, which is the player's order when the clock reaches
+    the frames one at a time; frame 0, where every original cue is, has a seek
+    of its own (the stage init 0xbf605 seeks to 0.0 first, and 0x503ee0 fires
+    exactly that frame). Two limits: a clock jump over
+    several frames fires each track's due entries before the next track's, and
+    0x4ac330 stops at a track's first entry that is not yet due, so a reference
+    listed after a later one waits for it (no original timeline has one).
+    """
+    events = [dict(event, track=track["index"]) for track in read_timeline(timeline)
+              if track["kind"] == _FLARE_TRACK_KIND for event in track["events"] if event["opcode"] in opcodes]
+    events.sort(key=lambda event: event["sourceFrame"])
+    return events
 
 
 def parse_flare_events(timeline: bytes) -> list[dict]:
-    """Return the flare cues of a scene timeline in playback order.
+    """Return the flare cues of a scene timeline in the game's order (listener_events).
 
     ``action`` is "create" for the first cue of a key, which carries the payload
     fields, and "enable" for a later cue of that key, whose other words the game
-    ignores. Playback order is source frame, then track and reference order; no
-    shipped song repeats a key, so the order of equal frames is unverified.
+    ignores.
     """
-    cues = [(track["index"], event) for track in read_timeline(timeline) if track["kind"] == _FLARE_TRACK_KIND
-            for event in track["events"] if event["opcode"] == _FLARE_OPCODE]
-    cues.sort(key=lambda cue: cue[1]["sourceFrame"])
     flares, created = [], set()
-    for track, event in cues:
+    for event in listener_events(timeline, (_FLARE_OPCODE,)):
         key, fields = unpack_flare_payload(bytes.fromhex(event["payload"]))
-        flare = {"track": track, "event": event["index"], "sourceFrame": event["sourceFrame"],
+        flare = {"track": event["track"], "event": event["index"], "sourceFrame": event["sourceFrame"],
                  "sourceDuration": event["sourceDuration"], "key": key}
         if key in created:
             flare["action"] = "enable"

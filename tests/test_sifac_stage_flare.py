@@ -4,15 +4,22 @@ from collections import Counter, defaultdict
 import os
 from pathlib import Path
 import re
-from struct import pack, pack_into, unpack
+from struct import pack, pack_into, unpack, unpack_from
 import unittest
 import zipfile
 
+from webtools.core import sifac_ps4_easing as easing
 from webtools.core import sifac_shader_table
+from webtools.core import sifac_stage_dof_schedule as dof
 from webtools.core.sifac_stage_flare import (BLEND_NAMES, BLEND_PRESETS, FLARE_FIELDS, SHIPPED_FLARE_PARAMETERS,
-                                             flare_color, pack_flare_payload, parse_environment_colors,
-                                             parse_flare_events, parse_stage_environments, resolve_flare_colors,
-                                             unpack_flare_payload)
+                                             flare_color, listener_events, pack_flare_payload,
+                                             parse_environment_colors, parse_flare_events, parse_stage_environments,
+                                             resolve_flare_colors, unpack_flare_payload)
+
+try:
+    from tests import sifac_eboot_unicorn as emu
+except ImportError:                                  # run from tests/
+    import sifac_eboot_unicorn as emu
 
 
 def _chunk(data, tag, body, alignment=4):
@@ -75,12 +82,38 @@ def _timeline(tracks):
     return header + b"".join(table) + b"".join(references) + b"".join(events)
 
 
+def _timeline_refs(events, tracks):
+    """events: (frame, opcode, payload) in table order; tracks: (kind, [event index in reference order])."""
+    blobs, offsets, position = [], [], 0
+    for frame, opcode, payload in events:
+        blobs.append(pack("<IIHHI", frame, 1, opcode, len(payload), 0) + payload)
+        offsets.append(position)
+        position += len(blobs[-1])
+    table, references = [], []
+    for kind, order in tracks:
+        table.append(pack("<4I", kind, len(table) + 1, len(order), len(references) * 8))
+        references += [pack("<II", 1, offsets[index]) for index in order]
+    header = pack("<4s5I", b"BTL\0", len(table), len(references), len(events), 0, 0)
+    return header + b"".join(table) + b"".join(references) + b"".join(blobs)
+
+
 def _f32(value):
     return unpack("<f", pack("<f", value))[0]
 
 
 A = _payload(1, 2, 0.15, 0, -1.1, 0, 1.0, 0.35, 0, 1.0, 0)
 B = _payload(0, 2, 0.35, 0, 1.1, 0, 1.0, 0.35, 2, 1.0, 0)
+B_MOD = _payload(0, 2, 0.99, 0, 1.1, 0, 1.0, 0.35, 2, 1.0, 0)
+A_MOD = _payload(1, 3, 0.5, 0, -1.1, 0, 1.0, 0.35, 0, 1.0, 0)
+C = _payload(7, 1, 0.25, 0.5, 0.5, 45.0, 1.0, 1.0, 1, 2.0, 0)
+# Cues whose creating cue depends on the order of one frame's cues (frame, opcode, payload in table order;
+# then each kind-0 track's references). The expected creators are what the eboot's player hands out first.
+ORDER_CASES = {
+    "references": ([(0, 100, B), (0, 100, B_MOD)], [(0, [1, 0])], {0: B_MOD}),
+    "tracks": ([(0, 100, B_MOD), (0, 100, B)], [(0, [1]), (0, [0])], {0: B}),
+    "frames": ([(3, 100, B_MOD), (1, 100, B), (1, 100, A), (1, 100, A_MOD), (0, 100, C), (2, 100, C)],
+               [(0, [0]), (0, [2, 1]), (0, [4, 3, 5])], {7: C, 1: A, 0: B}),
+}
 # The two op 100 payloads of every original song (research r12 census), as stored.
 SHIPPED_HEX = {1: "01000000020000009a99193e00000000cdcc8cbf000000000000803f3333b33e000000000000803f00000000",
                0: "00000000020000003333b33e00000000cdcc8c3f000000000000803f3333b33e020000000000803f00000000"}
@@ -136,6 +169,33 @@ class FlareEventTests(unittest.TestCase):
 
     def test_timelines_without_flares(self):
         self.assertEqual(parse_flare_events(_timeline([(0, [(0, 50, bytes(4))])])), [])
+
+    def test_one_frame_s_cues_go_by_track_then_reference_order(self):
+        # Not by event table order: the creating cue of a key is the one the player hands out first.
+        for name, (events, tracks, creators) in ORDER_CASES.items():
+            with self.subTest(name):
+                raw = _timeline_refs(events, tracks)
+                created = {f["key"]: _payload(f["key"], *f["fields"].values())
+                           for f in parse_flare_events(raw) if f["action"] == "create"}
+                self.assertEqual(created, creators)
+                self.assertEqual([(f["track"], f["event"]) for f in parse_flare_events(raw)],
+                                 [(e["track"], e["index"]) for e in listener_events(raw, (100,))])
+        order = listener_events(_timeline_refs(*ORDER_CASES["frames"][:2]), (100,))
+        self.assertEqual([(e["sourceFrame"], e["track"], e["index"]) for e in order],
+                         [(0, 2, 4), (1, 1, 2), (1, 1, 1), (1, 2, 3), (2, 2, 5), (3, 0, 0)])
+
+    def test_shipped_sets_are_read_only_and_packing_raises_value_error(self):
+        with self.assertRaises(TypeError):
+            SHIPPED_FLARE_PARAMETERS[2] = {}
+        with self.assertRaises(TypeError):
+            SHIPPED_FLARE_PARAMETERS[0]["intensity"] = 1.0
+        good = dict(SHIPPED_FLARE_PARAMETERS[0])
+        self.assertEqual(pack_flare_payload(0, good), B)
+        bad = [(0, {}), (0, dict(good, extra=1)), (0, dict(good, intensity=1e40)), (0, dict(good, blend=2 ** 31)),
+               (0, dict(good, textureNo=1.5)), (0, dict(good, posX="0")), (2 ** 31, good), ("0", good), (0, None)]
+        for key, fields in bad:
+            with self.subTest(key=key, fields=fields), self.assertRaisesRegex(ValueError, "SIFAC flare field"):
+                pack_flare_payload(key, fields)
 
 
 class FlareColorTests(unittest.TestCase):
@@ -231,6 +291,112 @@ class OriginalFlareColorTests(unittest.TestCase):
         self.assertEqual(out["colors"][0]["source"], "white")
 
 
+_EBOOT = _file("SIFAC_TEST_EBOOT")
+
+
+def _rip_target(eboot, address, length):
+    """The address a RIP-relative instruction of ``length`` bytes at ``address`` names (disp32 last)."""
+    return address + length + unpack_from("<i", eboot, emu.IMAGE_OFFSET + address + length - 4)[0]
+
+
+def _file_offset(eboot, address):
+    """The file offset of a run-time address: the ELF program headers inside the SELF, then its segment table."""
+    segments = unpack_from("<H", eboot, 0x18)[0]
+    elf = 0x20 + 0x20 * segments
+    phoff, = unpack_from("<Q", eboot, elf + 0x20)
+    size, count = unpack_from("<HH", eboot, elf + 0x36)
+    for index in range(count):
+        kind, _, _, start, _, length, _, _ = unpack_from("<IIQQQQQQ", eboot, elf + phoff + index * size)
+        if kind in (1, 0x61000010) and start <= address < start + length:
+            for segment in range(segments):
+                flags, offset, _, _ = unpack_from("<4Q", eboot, 0x20 + 0x20 * segment)
+                if flags & 0x800 and flags >> 20 == index:
+                    return offset + address - start
+    raise LookupError(f"{address:#x} is not in the eboot file")
+
+
+def _c_string(eboot, address):
+    start = _file_offset(eboot, address)
+    return eboot[start:eboot.index(b"\0", start)].decode()
+
+
+@unittest.skipUnless(_EBOOT, "Set SIFAC_TEST_EBOOT to the CUSA24620 eboot.bin.")
+class EbootFlareTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.eboot = _EBOOT.read_bytes()
+
+    def _code(self, address, hex_bytes):
+        start = emu.IMAGE_OFFSET + address
+        self.assertEqual(self.eboot[start:start + len(hex_bytes) // 2].hex(), hex_bytes, hex(address))
+
+    def test_blend_presets(self):
+        # draw: lea rcx, [0x5e6d84] (0x84001); movsxd rax, [rdi + 0xe8] (blend); mov al, [rax + rcx]
+        self.assertEqual(_rip_target(self.eboot, 0x84001, 7), 0x5E6D84)
+        self._code(0x8402D, "486387e8000000" "8a0408")
+        start = _file_offset(self.eboot, 0x5E6D84)
+        self.assertEqual(tuple(self.eboot[start:start + 4]), BLEND_PRESETS)
+
+    def test_blend_names(self):
+        # debug menu: movsxd rax, [rbx + 0xe8] (0x845d2); lea rcx, [table] (0x845d9); mov r8, [rcx + rax * 8].
+        # The table is relocated data at run time 0xc02770 (file VA 0xa22320); it points at 0x5e6e62.. .
+        self._code(0x845D2, "486383e8000000")
+        table = _rip_target(self.eboot, 0x845D9, 7)
+        self._code(0x845ED, "4c8b04c1")
+        self.assertEqual((table, _file_offset(self.eboot, table) - emu.IMAGE_OFFSET), (0xC02770, 0xA22320))
+        pointers = unpack_from("<4Q", self.eboot, _file_offset(self.eboot, table))
+        self.assertEqual(pointers, (0x5E6E62, 0x5E6E69, 0x5E6E6D, 0x5E6E71))
+        self.assertEqual(tuple(_c_string(self.eboot, pointer) for pointer in pointers), BLEND_NAMES)
+
+    def test_colour_bytes_go_through_a_table_of_i_over_255(self):
+        """Read, not run: the draw's float table at 0xe8bcb4 (bss) and the static initializer that fills it."""
+        self.assertEqual(_rip_target(self.eboot, 0x83FB2, 7), 0xE8BCB4)        # draw: lea rcx, [table]
+        self._code(0x83FF3, "c5fa590499")                                       # vmulss xmm0, [rcx + rbx * 4]
+        self.assertEqual(_rip_target(self.eboot, 0x42A998, 7), 0xE8BCB4)       # 0x42a970: lea rcx, [table]
+        constant = {address: _file_offset(self.eboot, _rip_target(self.eboot, address, 8))
+                    for address in (0x42A970, 0x42A988, 0x42A990)}
+        self.assertEqual(unpack_from("<8i", self.eboot, constant[0x42A970]), tuple(range(8)))    # ymm0: i
+        self.assertEqual(unpack_from("<4i", self.eboot, constant[0x42A990]), (8,) * 4)          # step
+        self.assertEqual(unpack_from("<8f", self.eboot, constant[0x42A988]), (255.0,) * 8)      # ymm3
+        self._code(0x42AA5A, "c5d45eeb")                                        # vdivps ymm5, ymm5, ymm3
+        self._code(0x42AA67, "483d00040000")                                    # 0x400 bytes: i = 0..255
+
+
+class _CueMachine(emu.DofMachine if emu.available() else object):
+    """The eboot's timeline player (0x4ac660 load, 0x4acb00 seek, 0x4acbd0 advance), loaded with every track as
+    the DoF tests do, recording each op 100 payload it hands to the listener."""
+
+    def _listen(self, machine):
+        message = machine.arg(1)
+        if unpack("<I", machine.read(message + 0x10, 4))[0] == 100:
+            header = machine.u64(machine.u64(message + 8))         # message +8: entry; entry +0: the event
+            size = unpack("<H", machine.read(header + 0xA, 2))[0]
+            self.cues.append(bytes(machine.read(header + 0x10, size)))
+            return None
+        return super()._listen(machine)
+
+
+@unittest.skipUnless(_EBOOT and emu.available(), "Set SIFAC_TEST_EBOOT and install unicorn and capstone.")
+class EbootCueOrderTests(unittest.TestCase):
+    def test_the_player_hands_out_the_cues_in_listener_events_order(self):
+        machine = _CueMachine(_EBOOT.read_bytes(), sincosf=easing.msun_sincosf, libc_5ddd90=lambda x: 2.0 ** x)
+        for name, (events, tracks, creators) in ORDER_CASES.items():
+            with self.subTest(name):
+                raw = _timeline_refs(events, tracks)
+                machine.cues = []
+                machine.put_state(dof.DofSimulator([1.0, 3.0, 0.5, 10.0, 40.0, 0.25]))
+                machine.load_timeline(raw)
+                machine.seek(0, 0.0)                                # the stage init's seeks (0xbf605)
+                machine.seek(1, 0.0)
+                for frame in range(1, 6):                           # then one frame at a time
+                    machine.advance(float(frame))
+                self.assertEqual(machine.cues, [bytes.fromhex(e["payload"]) for e in listener_events(raw, (100,))])
+                first = {}
+                for cue in machine.cues:
+                    first.setdefault(unpack_from("<i", cue)[0], cue)
+                self.assertEqual(first, creators)
+
+
 @unittest.skipUnless(_SONGS, "Set SIFAC_TEST_SONG_ARCHIVE to the song pack zip.")
 class OriginalFlareEventTests(unittest.TestCase):
     def test_song_0540(self):
@@ -242,9 +408,12 @@ class OriginalFlareEventTests(unittest.TestCase):
         self.assertEqual([_payload(f["key"], *f["fields"].values()) for f in flares], [A, B])
 
     def test_every_song_uses_the_two_shipped_sets(self):
-        """r12 census: op 100 254 times in 127 of the 130 song pacs, all creating at frame 0, in two sets."""
+        """r12 census: op 100 254 times in 127 of the 130 song pacs, all creating at frame 0, in two sets.
+
+        Every track lists its references (start and end entries) in time order, so listener_events is the
+        player's order for them."""
         sets, songs = defaultdict(set), set()
-        cues = Counter()
+        cues, tracks, unordered = Counter(), 0, 0
         with zipfile.ZipFile(_SONGS) as archive:
             members = sorted(name for name in archive.namelist() if re.fullmatch(r"live/(\d{4})/\1\.pac", name))
             for member in members:
@@ -255,6 +424,10 @@ class OriginalFlareEventTests(unittest.TestCase):
                     for flare in parse_flare_events(raw):
                         cues[(flare["action"], flare["sourceFrame"])] += 1
                         sets[(flare["key"], tuple(flare["fields"].items()))].add(song)
+                    for track in dof.read_timeline_player(raw).tracks:
+                        tracks += 1
+                        unordered += any(a.time > b.time for a, b in zip(track.entries, track.entries[1:]))
+        self.assertEqual((tracks, unordered), (3688, 0))
         self.assertEqual(len(songs), 130)
         self.assertEqual(cues, {("create", 0): 254})
         self.assertEqual({key: dict(fields) for key, fields in sets}, SHIPPED_FLARE_PARAMETERS)
