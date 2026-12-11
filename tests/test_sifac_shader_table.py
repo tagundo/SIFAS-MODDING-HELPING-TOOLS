@@ -17,7 +17,6 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest import mock
 
 from webtools.core import sifac_shader_archive
 from webtools.core import sifac_shader_gcn as gcn
@@ -61,19 +60,23 @@ _S_ENDPGM = struct.pack("<I", 0xBF810000)
 
 
 def _orbshdr(buffers, constants, samplers, inputs):
-    """OrbShdr block: records from +0x38, then the strings; relative pointers count from the pointer field."""
+    """OrbShdr block: records from +0x38, then the default value block (+0x30 bytes), then the strings; relative
+    pointers count from the pointer field. A constant is (offset, size, name) or (offset, size, name, default f32s)."""
     head = bytearray(b"OrbShdr".ljust(0x38, b"\0"))
     struct.pack_into("<I", head, 0x1c, len(buffers))
     struct.pack_into("<II", head, 0x24, len(constants), len(samplers))
     head[0x2c], head[0x2d] = len(inputs), 0
-    records, fixups = bytearray(), []
+    records, fixups, defaults = bytearray(), [], bytearray()
     for slot, size, nconst, first, name in buffers:
         at = len(head) + len(records)
         records += struct.pack("<6I", slot, size, 0, nconst, first, 0)
         fixups.append((at + 0x14, name))
-    for offset, size, name in constants:
+    for offset, size, name, *default in constants:
         at = len(head) + len(records)
-        records += struct.pack("<4I", 0, offset, size, 0) + bytes(0x14)
+        index = len(defaults) // 4 if default else 0xFFFFFFFF
+        if default:
+            defaults += struct.pack("<%df" % len(default[0]), *default[0])
+        records += struct.pack("<5I", 0, offset, size, 0, index) + bytes(0x10)
         fixups += [(at + 0x1c, name), (at + 0x20, "")]
     for slot, name in samplers:
         at = len(head) + len(records)
@@ -83,16 +86,18 @@ def _orbshdr(buffers, constants, samplers, inputs):
         at = len(head) + len(records)
         records += bytes((0, 0, 0, semid)) + bytes(12)
         fixups += [(at + 8, name), (at + 0xc, semantic)]
-    block = head + records
+    struct.pack_into("<I", head, 0x30, len(defaults))
+    block = head + records + defaults
     for at, text in fixups:
         struct.pack_into("<I", block, at, len(block) - at)
         block += text.encode() + b"\0"
     return bytes(block)
 
 
-def pixel_program(key, alpha_test):
+def pixel_program(key, alpha_test, extra_constants=()):
     """A pixel program: colour = tColorMap0(uv) * v2f.Color.x + vEmissionColor.x (red), tColorMap0.gba; with
-    alpha_test it also kills where vAtest.x > tColorMap0.a."""
+    alpha_test it also kills where vAtest.x > tColorMap0.a. ``extra_constants``: more declared constants
+    (offset, size, name[, default f32s]) that the code does not read."""
     usage = [(0, 0, 0, 0), (1, 0, 8, 0), (2, 0, 12, 0)]           # T#0 s[0:7], S#0 s[8:11], CB#0 s[12:15]
     header = bytearray(0x78)
     struct.pack_into("<I", header, 0, key)
@@ -112,8 +117,9 @@ def pixel_program(key, alpha_test):
             + _vop2(3, 8, 16, 8)                                   # v_add_f32 v8, s16, v8
             + (_v_cmpx_gt(20, 7) if alpha_test else b"")           # kill: vAtest.x > alpha
             + _exp_mrt0((8, 5, 6, 7)) + _S_ENDPGM)
-    meta = _orbshdr(buffers=[(0, 32, 2, 0, "__GLOBAL_CB__")],
-                    constants=[(0, 16, "vEmissionColor"), (16, 16, "vAtest")],
+    constants = [(0, 16, "vEmissionColor"), (16, 16, "vAtest"), *extra_constants]
+    meta = _orbshdr(buffers=[(0, 16 * len(constants), len(constants), 0, "__GLOBAL_CB__")],
+                    constants=constants,
                     samplers=[(0, "tColorMap0")],
                     inputs=[(0, "v2f.TexCoord0", "TEXCOORD"), (1, "v2f.Color", "COLOR")])
     blob = bytes(header) + code + meta
@@ -140,11 +146,12 @@ def arc(name, entries):
     return bytes(out)
 
 
-def shader_archive():
+def shader_archive(extra_constants=()):
     sarc = bytearray(0x108)
     struct.pack_into("<II", sarc, 0x100, 2, 0x100)                 # two variants, key mask = alpha-test bit 8
-    group = arc("BlShaderGroup", [("SARC", "", 0, bytes(sarc)), ("SHP", "", 0, pixel_program(0, False)),
-                                  ("SHP", "", 0, pixel_program(0x100, True))])
+    group = arc("BlShaderGroup", [("SARC", "", 0, bytes(sarc)),
+                                  ("SHP", "", 0, pixel_program(0, False, extra_constants)),
+                                  ("SHP", "", 0, pixel_program(0x100, True, extra_constants))])
     archive = arc("BlShaderArchive", [("SHG", "testfx-01", 0x1234abcd, group)])
     pack = arc("testfx.pac", [("bin", "testfx", 0x99, archive)])
     return arc("sh_custom", [("bin", "testfx", 0x99, pack)])
@@ -364,8 +371,8 @@ class SyntheticGate(unittest.TestCase):
         self.assertEqual(T.gate_exit_code(rep), 1)
 
     def test_absent_parameters_take_the_engine_value_or_zero(self):
-        """ANALYSIS2 3.1 / A10: a declared parameter no MAD row gives is zero unless the engine writes it; a non-zero
-        default without an engine write fails."""
+        """ANALYSIS2 3.1 / A10: a declared parameter no MAD row gives is zero unless the engine writes it. A table
+        that records no program defaults leaves the default check undone."""
         table = copy.deepcopy(self.table)
         table["programs"]["testfx-01"]["constants"].update({"gProgramParam": {}, "gUnknownParam": {}})
         rep = T.gate(self.mad, table, T.load_coverage())
@@ -373,13 +380,40 @@ class SyntheticGate(unittest.TestCase):
         self.assertEqual({n: (r["entries"], r["value"]) for n, r in absent.items()},
                          {"gProgramParam": (4, [1.0, 1.0, 0.0, 0.0]), "gUnknownParam": (4, None)})
         self.assertEqual(absent["gUnknownParam"]["from"], "no MAD value: zero fill (0x49385b)")
+        self.assertEqual((rep["madBinding"]["programDefaultsChecked"], rep["madBinding"]["programDefaultsUnrecorded"]),
+                         (False, ["testfx-01"]))
         self.assertEqual(T.gate_exit_code(rep), 0)
         for name in ("gProgramParam", "sShadowCastId", "gProgramEmissionParam", "gUnknownParam"):
-            self.assertFalse(T.absent_param(name)["nonZeroDefault"], name)
-        with mock.patch.dict(T.ABSENT_PARAMS, {"gUnknownParam": {"from": "no source", "value": [0.5, 0, 0, 0]}}):
-            rep = T.gate(self.mad, table, T.load_coverage())
-        self.assertEqual(len(rep["problems"]), 4)
-        self.assertIn("non-zero without an engine write", rep["problems"][0])
+            self.assertIsNone(T.absent_param(name)["nonZeroDefault"], name)
+        self.assertTrue(self.report()["madBinding"]["programDefaultsChecked"])
+
+    def test_absent_parameter_with_a_non_zero_program_default_fails(self):
+        """ANALYSIS2 3.1 / 3.3 / A10: the table records each constant's OrbShdr default. An absent parameter without
+        an engine write whose program default is non-zero fails (the source draws the zero fill); an engine-written
+        one (gProgramParam) and a zero default do not."""
+        one = (1.0, 0.0, 0.0, 0.0)
+        table = T.build_table(shader_archive([(32, 16, "gProgramParam", (1.0, 1.0, 0.0, 0.0)),
+                                              (48, 16, "gUnknownParam", (0.5, 0.0, 0.0, 0.0)),
+                                              (64, 16, "gZeroParam", (0.0, 0.0, 0.0, 0.0)),
+                                              (80, 16, "gProgramEmissionParam", one), (96, 16, "gNoDefault")]))
+        constants = table["programs"]["testfx-01"]["constants"]
+        self.assertEqual({n: c["defaults"] for n, c in constants.items()},
+                         {"vEmissionColor": [], "vAtest": [], "gProgramParam": [struct.pack("<4f", 1, 1, 0, 0).hex()],
+                          "gUnknownParam": [struct.pack("<4f", .5, 0, 0, 0).hex()], "gZeroParam": ["00" * 16],
+                          "gProgramEmissionParam": [struct.pack("<4f", *one).hex()], "gNoDefault": []})
+        rep = T.gate(self.mad, table, T.load_coverage())
+        absent = rep["madBinding"]["absent"]
+        self.assertTrue(rep["madBinding"]["programDefaultsChecked"])
+        self.assertEqual({n: r["programDefaults"] for n, r in absent.items()},
+                         {"gNoDefault": [], "gProgramEmissionParam": [list(one)], "gProgramParam": [[1.0, 1.0, 0.0, 0.0]],
+                          "gUnknownParam": [[0.5, 0.0, 0.0, 0.0]], "gZeroParam": []})
+        self.assertEqual(len(rep["problems"]), 8)                     # 4 shader entries x 2 parameters
+        self.assertEqual({p.split(" declares ")[1].split(",")[0] for p in rep["problems"]},
+                         {"gProgramEmissionParam", "gUnknownParam"})
+        self.assertIn("program default is [[0.5, 0.0, 0.0, 0.0]]", rep["problems"][1])
+        self.assertEqual(T.gate_exit_code(rep), 1)
+        self.assertEqual(T.absent_param("gProgramParam", constants["gProgramParam"]["defaults"])["nonZeroDefault"],
+                         False)
 
     def test_bma_material_curve_codes(self):
         """ANALYSIS2 3.1 / A10: BMA codes 7, 8, 13 and 14 are not ported, so the gate fails on them."""
@@ -644,16 +678,20 @@ class StageFiles(unittest.TestCase):
     def test_gate_all_stages(self):
         """No reachable stage variant has key bit 3 or 10; light_prepass is unhandled on every stage (exit 1 until
         ANALYSIS2 A3 is decided); texcoord1 is needed exactly on the stages with second-UV draws; the 12 MAD
-        materials no DRAW uses need no feature."""
+        materials no DRAW uses need no feature. The only problem is the non-zero ll3monitor gProgramEmissionParam
+        program default (1, 0, 0, 0), which the source does not draw (zero fill; ANALYSIS2 3.1, 3.3, A10)."""
         programs = set().union(*(T.stage_inputs(m)["programs"] for m in self.mads.values()))
         table = T.build_table(Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes(), programs=programs)
         cov = T.load_coverage()
-        always_uv1, uv1, undrawn = set(), set(), {}
+        always_uv1, uv1, undrawn, problems = set(), set(), {}, {}
         dropped, absent, entries, fileless = collections.Counter(), collections.Counter(), 0, collections.Counter()
         for st, mad_ in self.mads.items():
             rep = T.gate(mad_, table, cov)
             self.assertEqual((rep["errors"], T.gate_exit_code(rep)), ([], 1), st)
-            self.assertEqual((rep["problems"], rep["madBinding"]["registryNamed"]), ([], {}), st)
+            self.assertEqual((rep["madBinding"]["registryNamed"], rep["madBinding"]["programDefaultsChecked"]),
+                             ({}, True), st)
+            if rep["problems"]:
+                problems[st] = rep["problems"]
             if "texcoord1" in rep["features"]:
                 uv1.add(st)
             entries += rep["madBinding"]["shaderEntries"]
@@ -685,6 +723,11 @@ class StageFiles(unittest.TestCase):
                                       "st106", "st108"})
         self.assertEqual(uv1, always_uv1)
         self.assertEqual(sum(map(len, undrawn.values())), 12)
+        monitor = ("ll3monitor@fragment declares gProgramEmissionParam, which no MAD row gives and no engine code "
+                   "writes: the source draws the zero fill (0x49385b), but the program default is [[1.0, 0.0, 0.0, "
+                   "0.0]] (copied only with descriptor +0x59, which nothing is seen to set: ANALYSIS2 3.3)")
+        self.assertEqual(problems, {st: [monitor] for st in ("st001", "st004", "st005", "st006", "st007", "st017",
+                                                             "st101", "st112")})
         # ANALYSIS2 3.1 (madcb-14, corrected counts): MAD rows dropped as undeclared, and the only absent parameters.
         self.assertEqual(entries, 2414)
         self.assertEqual(dropped, {"gTestParameter": 1176, "gRimLightColor": 1116, "gRimLightParameter": 1116,
@@ -721,6 +764,45 @@ class StageFiles(unittest.TestCase):
                 stages[int(code)] += 1
         self.assertEqual(channels, {4: 525, 5: 525, 6: 525, 9: 525, 10: 481})
         self.assertEqual(stages, {4: 28, 5: 28, 6: 28, 9: 28, 10: 27})
+
+
+@unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to the original sh_custom.pac.")
+class OrbShdrDefaults(unittest.TestCase):
+    def test_default_value_block_of_every_program_variant(self):
+        """A10: the OrbShdr default value block (+0x30 bytes) sits right after the attribute arrays and right before
+        the strings, and a constant's +0x10 dword index points inside it, in every SHP of sh_custom.pac. The non-zero
+        defaults of the ll3model, ll3model_nofog and ll3monitor programs are gProgramParam (1, 1, 0, 0), written by
+        the engine, gMeshDir (0, 0, 1, 0) (ll3model-002/012/102/112*, nofog-02*/12*; no stage program declares it)
+        and ll3monitor gProgramEmissionParam (1, 0, 0, 0), which no source writes (test_gate_all_stages)."""
+        from webtools.core import sifac_shader_orb as orb
+
+        data = Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes()
+        shps, defaults = 0, collections.defaultdict(set)
+        for name, groups in sifac_shader_archive._groups(data).items():
+            for _, _, start, blob in groups:
+                for tag, _, _, _, child, size in sifac_shader_archive._entries(blob, start):
+                    if tag != "SHP":
+                        continue
+                    shp, shps = data[child:child + size], shps + 1
+                    meta = orb.orb(shp)
+                    targets = [orb.rel(shp, row["at"] + at) for rows, ats in (
+                        (meta["buffers"], (0x14,)), (meta["constants"], (0x1c, 0x20)), (meta["samplers"], (0xc,)),
+                        (meta["inputs"] + meta["outputs"], (8, 0xc))) for row in rows for at in ats]
+                    self.assertEqual(min(targets), meta["defaults_at"] + meta["defaults_size"], (name, hex(child)))
+                    self.assertEqual(meta["defaults_size"], max((4 * c["default_index"] + c["size"] for c in
+                                                                 meta["constants"] if c["default"] is not None),
+                                                                default=0), (name, hex(child)))
+                    for c in meta["constants"]:
+                        if c["default"] is not None and any(c["default"]):
+                            defaults[(name.split("-")[0], c["name"])].add(
+                                struct.unpack("<%df" % (len(c["default"]) // 4), c["default"]))
+        self.assertEqual(shps, 26196)
+        stage = {key: values for key, values in defaults.items() if key[0] in ("ll3model", "ll3model_nofog", "ll3monitor")}
+        self.assertEqual(stage, {("ll3model", "gProgramParam"): {(1.0, 1.0, 0.0, 0.0)},
+                                 ("ll3model", "gMeshDir"): {(0.0, 0.0, 1.0, 0.0)},
+                                 ("ll3model_nofog", "gProgramParam"): {(1.0, 1.0, 0.0, 0.0)},
+                                 ("ll3model_nofog", "gMeshDir"): {(0.0, 0.0, 1.0, 0.0)},
+                                 ("ll3monitor", "gProgramEmissionParam"): {(1.0, 0.0, 0.0, 0.0)}})
 
 
 @unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to the original sh_custom.pac.")

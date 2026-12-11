@@ -14,10 +14,16 @@ Layouts (derived from the sh_custom.pac ll3model-000 key 0 / ll3model-00000000 k
   OrbShdr @o: +0x1c u32 numBuffers, +0x24 u32 numConstants, +0x28 u32 numSamplers, +0x2c u8 numInputs,
          +0x2d u8 numOutputs, arrays from o+0x38:
          buffer  0x18: u32 apiSlot, u32 size, u32 type, u32 nConst, u32 firstConst, u32 rel name(@+0x14)
-         const   0x24: u32 type, u32 offset, u32 size, u32 arrayLen, ..., rel name @+0x1c, rel parent @+0x20
+         const   0x24: u32 type, u32 offset, u32 size, u32 arrayLen, u32 default dword index @+0x10 (0xffffffff =
+                 none), ..., rel name @+0x1c, rel parent @+0x20
          sampler 0x10: u32, u32, u32 apiSlot @+8, rel name @+0xc
          attr    0x10: u8 type, u8 ?, u8 semIndex, u8 semId; u32 0; rel name @+8; rel semantic @+0xc
          (relative pointers are relative to the field's own address).
+         default value block: u32 size @+0x30; the bytes sit right after the attribute arrays, before the strings.
+         A constant's default is the block bytes from 4 x its index, its size long. Read from all 26,196 SHPs of
+         sh_custom.pac: the block size always equals the extent of the indexed constants and the strings start right
+         after it (ll3model gProgramParam (1, 1, 0, 0), ll3monitor gProgramEmissionParam (1, 0, 0, 0)). Which engine
+         code, if any, copies these defaults is not traced here (sifac_shader_table ABSENT_PARAMS).
 """
 import re
 import struct
@@ -46,9 +52,9 @@ def orb(b):
         bufs.append(dict(at=p, slot=slot, size=size, type=typ, nconst=nc, first=fc, name=cstr(b, rel(b, p + 0x14))))
         p += 0x18
     for _ in range(ncon):
-        typ, off, size, arr = struct.unpack_from("<IIII", b, p)
+        typ, off, size, arr, dflt = struct.unpack_from("<IIIII", b, p)
         cons.append(dict(at=p, type=typ, offset=off, size=size, array=arr, name=cstr(b, rel(b, p + 0x1c)),
-                         parent=cstr(b, rel(b, p + 0x20))))
+                         parent=cstr(b, rel(b, p + 0x20)), default_index=None if dflt == 0xFFFFFFFF else dflt))
         p += 0x24
     for _ in range(nsam):
         a, c, slot = struct.unpack_from("<III", b, p)
@@ -60,7 +66,16 @@ def orb(b):
             lst.append(dict(at=p, type=t, flags=f, semindex=si, semid=sid, name=cstr(b, rel(b, p + 8)),
                             semantic=cstr(b, rel(b, p + 0xc))))
             p += 0x10
-    return dict(at=o, buffers=bufs, constants=cons, samplers=sams, inputs=ins, outputs=outs)
+    dsize, = struct.unpack_from("<I", b, o + 0x30)
+    if p + dsize > len(b):
+        raise ValueError("Truncated OrbShdr default value block.")
+    for c in cons:
+        i = c["default_index"]
+        if i is not None and 4 * i + c["size"] > dsize:
+            raise ValueError("OrbShdr default of %s lies outside the default value block." % c["name"])
+        c["default"] = None if i is None else bytes(b[p + 4 * i:p + 4 * i + c["size"]])
+    return dict(at=o, buffers=bufs, constants=cons, samplers=sams, inputs=ins, outputs=outs, defaults_at=p,
+                defaults_size=dsize)
 
 
 def shdr(b):

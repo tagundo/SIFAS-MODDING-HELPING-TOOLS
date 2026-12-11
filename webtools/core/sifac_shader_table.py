@@ -677,6 +677,7 @@ def variant_record(blob, abs_off=0):
     rec["declared"] = {
         "samplers": {s["name"]: s["slot"] for s in meta["samplers"]},
         "constants": {c["name"]: ["%#x" % c["offset"], "%#x" % c["size"]] for c in meta["constants"]},
+        "constantDefaults": {c["name"]: c["default"].hex() for c in meta["constants"] if c["default"] is not None},
         "inputs": [[i["name"], i["semantic"] + str(i["semindex"])] for i in meta["inputs"]],
         "outputs": [[o["name"], o["semantic"] + str(o["semindex"])] for o in meta["outputs"]]}
     outname = {}
@@ -1092,7 +1093,11 @@ ENGINE_CAT = [
 # Non-registry material parameters that no stage MAD supplies (ANALYSIS2 3.1). A MAD
 # property is copied once at load into the material's own parameter slot by name (0x462c20..0x462cfc -> 0x46eb60);
 # a parameter no MAD row and no engine code writes stays all zero (the slot buffer is zero-filled and the shader's
-# own default is copied only for descriptor byte +0x59, which nothing sets: 0x493852..0x49388c).
+# own default is copied only for descriptor byte +0x59, which nothing sets: 0x493852..0x49388c). The table records
+# each declared constant's program default (OrbShdr default value block, sifac_shader_orb; constants[n]["defaults"],
+# hex bytes per distinct value over the variants). That nothing sets +0x59 rests on byte writes only (ANALYSIS2
+# 3.3), so the gate fails where an absent parameter without an engine write has a non-zero program default: there
+# the zero fill and the program's own default differ (ll3monitor gProgramEmissionParam (1, 0, 0, 0)).
 ABSENT_PARAMS = {
     "gProgramParam": {
         "from": "engine (stage model, every update)", "value": [1.0, 1.0, 0.0, 0.0],
@@ -1114,17 +1119,28 @@ ABSENT_PARAMS = {
         "detail": "no MAD property names it and neither the name nor its hash occurs in the eboot, so the zero fill of "
                   "an absent parameter holds (0x49385b). ll3monitor multiplies its whole emission sum by .x, so the "
                   "ll3monitor emission term is 0 (8 stage materials). Open: no data-driven name lookup outside the "
-                  "eboot was searched."},
+                  "eboot was searched. The ll3monitor program's own default is (1, 0, 0, 0) (OrbShdr default block), "
+                  "copied only with descriptor +0x59 (ANALYSIS2 3.3), so the gate fails on these materials."},
 }
 ZERO_FILL = {"from": "no MAD value: zero fill (0x49385b)", "value": None}
 
 
-def absent_param(name):
+def absent_param(name, defaults=None):
     """Source value of a declared non-registry parameter that a MAD shader entry does not give: the engine write of
-    ABSENT_PARAMS, else the zero fill (value None = all zero, or an engine counter). 'nonZeroDefault' is True when
-    the value is non-zero without an engine write: the gate fails on it (ANALYSIS2 3.1, A10)."""
+    ABSENT_PARAMS, else the zero fill (value None = all zero, or an engine counter).
+
+    ``defaults``: the program's declared defaults of the parameter (table constants[name]["defaults"], hex bytes),
+    None when the table records none. 'programDefaults' lists the non-zero ones as float32 values; 'nonZeroDefault'
+    is True when there is one and no engine code writes the parameter: the source draws the zero fill, not that
+    default, and the gate fails on it (ANALYSIS2 3.1, 3.3, A10). It is None when the table records no defaults (not
+    checked)."""
     out = dict(ABSENT_PARAMS.get(name, ZERO_FILL))
-    out["nonZeroDefault"] = bool(out["value"] and any(out["value"])) and not out["from"].startswith("engine")
+    if defaults is None:
+        out["programDefaults"], out["nonZeroDefault"] = None, None
+        return out
+    nonzero = [bytes.fromhex(d) for d in defaults if any(bytes.fromhex(d))]
+    out["programDefaults"] = [list(struct.unpack("<%df" % (len(d) // 4), d[:len(d) // 4 * 4])) for d in nonzero]
+    out["nonZeroDefault"] = bool(nonzero) and not out["from"].startswith("engine")
     return out
 
 
@@ -1364,6 +1380,7 @@ def _table_program(p, mad_props, mad_slots, mad_filled):
     keys = set()
     pf = {}
     declared_s, declared_c, inputs, outputs = {}, collections.defaultdict(set), {}, {}
+    declared_d = collections.defaultdict(set)
     vrows = []
     for v in p["variants"]:
         k = int(v["key"], 16)
@@ -1378,6 +1395,8 @@ def _table_program(p, mad_props, mad_slots, mad_filled):
             declared_s[n] = sl
         for n, (o, z) in v["declared"]["constants"].items():
             declared_c[n].add(o)
+        for n, d in v["declared"]["constantDefaults"].items():
+            declared_d[n].add(d)
         for n, sem in v["declared"]["inputs"]:
             inputs[n] = sem
         for n, sem in v["declared"]["outputs"]:
@@ -1423,7 +1442,8 @@ def _table_program(p, mad_props, mad_slots, mad_filled):
         "shgRecord": p["shgRecord"], "shgData": p["shgData"], "sarc": p.get("sarc"), "sarcMask": p.get("sarcMask"),
         "sarcMaskAt": p.get("sarcMaskAt"), "variantCount": len(p["variants"]), "usedByStages": p["usedByStages"],
         "samplers": {n: {"slot": sl, "source": texture_source(n, mad_slots, mad_filled)} for n, sl in sorted(declared_s.items())},
-        "constants": {n: {"cbOffsets": sorted(o), "source": constant_source(n, mad_props)} for n, o in sorted(declared_c.items())},
+        "constants": {n: {"cbOffsets": sorted(o), "defaults": sorted(declared_d.get(n, ())),
+                          "source": constant_source(n, mad_props)} for n, o in sorted(declared_c.items())},
         "inputs": inputs, "outputs": outputs,
         "features": feats, "variantBits": bits,
         "formula_key0": _short_formula(p.get("formula_0x0")) if p["stage"] == "fragment" else p.get("formula_0x0"),
@@ -1941,7 +1961,8 @@ def _engine_constant(name):
 def _mad_binding(key, sh, prog, problems, binding):
     """MAD properties of one shader entry against the constants its program declares (ANALYSIS2 3.1, A10). Returns
     (dropped property names, absent declared parameter names); adds to the report totals in 'binding' and appends a
-    problem for a property that names a registry constant or an absent parameter with a non-zero default."""
+    problem for a property that names a registry constant or an absent parameter without an engine write whose
+    program default (table constants[n]["defaults"]) is non-zero."""
     declared = prog.get("constants", {})
     names = [p["name"] for p in sh["props"]]
     binding["shaderEntries"] += 1
@@ -1955,14 +1976,19 @@ def _mad_binding(key, sh, prog, problems, binding):
             binding["dropped"][n] += 1
     absent = sorted(n for n in declared if n not in names and not _engine_constant(n))
     for n in absent:
-        source = absent_param(n)
+        source = absent_param(n, declared[n].get("defaults"))
         row = binding["absent"].setdefault(n, {"entries": 0, "programs": set(), "from": source["from"],
-                                               "value": source["value"]})
+                                               "value": source["value"], "programDefaults": set()})
         row["entries"] += 1
         row["programs"].add(key)
+        if source["programDefaults"] is None:
+            binding["defaultsUnrecorded"].add(key)
+        else:
+            row["programDefaults"].update(tuple(d) for d in source["programDefaults"])
         if source["nonZeroDefault"]:
-            problems.append("%s declares %s, which no MAD row gives: the assumed value %s is non-zero without an engine "
-                            "write (zero fill 0x49385b)" % (key, n, source["value"]))
+            problems.append("%s declares %s, which no MAD row gives and no engine code writes: the source draws the zero "
+                            "fill (0x49385b), but the program default is %s (copied only with descriptor +0x59, which "
+                            "nothing is seen to set: ANALYSIS2 3.3)" % (key, n, source["programDefaults"]))
     return sorted(n for n in names if n not in REGISTRY and n not in declared), absent
 
 
@@ -2012,15 +2038,17 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
     ('draws' 0): it reaches no variant and needs no feature; its MAD shader entries still count in 'madBinding'.
 
     'madBinding' (ANALYSIS2 3.1, A10): MAD property rows dropped because the program does not declare them, declared
-    parameters no row gives (absent_param) and the BMA material curve codes. A property that names a registry
-    constant, an absent parameter with a non-zero default and BMA code 7, 8, 13 or 14 are problems. It also counts
+    parameters no row gives (absent_param, with the program defaults the table records) and the BMA material curve
+    codes. A property that names a registry constant, an absent parameter without an engine write whose program
+    default is non-zero, and BMA code 7, 8, 13 or 14 are problems. A table without recorded defaults (built before
+    they were read) leaves that check undone: 'programDefaultsChecked' is False. It also counts
     the declared samplers the MAD gives no file (ANALYSIS2 4.1, A11; _fileless_samplers), without failing on them."""
     cov = load_coverage() if cov is None else cov
     feats_cov = cov["features"]
     default = cov["default"]
     mats_out, errors = [], []
     binding = {"shaderEntries": 0, "properties": 0, "dropped": collections.Counter(),
-               "registryNamed": collections.Counter(), "absent": {},
+               "registryNamed": collections.Counter(), "absent": {}, "defaultsUnrecorded": set(),
                "filelessSamplers": {"sampled": collections.Counter(), "declaredOnly": collections.Counter()}}
     shaders = mad["shaders"]
     header_flags = _header_flags(mad)
@@ -2132,7 +2160,12 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
     mad_binding = {"shaderEntries": binding["shaderEntries"], "properties": binding["properties"],
                    "dropped": dict(sorted(binding["dropped"].items(), key=lambda kv: (-kv[1], kv[0]))),
                    "registryNamed": dict(sorted(binding["registryNamed"].items())),
-                   "absent": {n: {**r, "programs": sorted(r["programs"])} for n, r in sorted(binding["absent"].items())},
+                   "absent": {n: {**r, "programs": sorted(r["programs"]),
+                                  "programDefaults": [list(d) for d in sorted(r["programDefaults"])]}
+                              for n, r in sorted(binding["absent"].items())},
+                   "programDefaultsChecked": not binding["defaultsUnrecorded"],
+                   **({"programDefaultsUnrecorded": sorted(binding["defaultsUnrecorded"])}
+                      if binding["defaultsUnrecorded"] else {}),
                    "filelessSamplers": {k: dict(sorted(c.items())) for k, c in binding["filelessSamplers"].items()},
                    "materialCurves": _material_curve_check(mad.get("materialCurves"), problems)}
     return {"schema": GATE_SCHEMA, "source": mad.get("source"), "table": table["inputs"]["sh_custom.pac"],
@@ -2211,6 +2244,9 @@ def _cmd_gate(a):
             b["properties"], b["shaderEntries"], ", ".join("%s %d" % kv for kv in b["dropped"].items()) or "none"))
         print("absent declared parameters:", ", ".join("%s %d (%s)" % (n, r["entries"], r["from"])
                                                        for n, r in b["absent"].items()) or "none")
+        if not b["programDefaultsChecked"]:
+            print("program defaults: not recorded in the table for %s; not checked"
+                  % ", ".join(b["programDefaultsUnrecorded"]))
         fileless = b["filelessSamplers"]
         print("declared samplers with no MAD file: sampled by a reachable variant %s; declared only %s" % tuple(
             ", ".join("%s %d" % kv for kv in fileless[k].items()) or "none" for k in ("sampled", "declaredOnly")))
