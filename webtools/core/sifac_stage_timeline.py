@@ -15,13 +15,22 @@ _MAX_SECONDS = 3600
 # Op 60 sets the stage brightness B (GfxScene+0x148): listener 0x99650 -> event type 6 -> 0xc0e80 with value =
 # the payload s16 (event +0x10) and target (value - 1) / 99, applied at once when the frame is 0 and faded
 # otherwise. B scales gProgramParam.x (x = I + (1 - I) * B, 0x875d0) and every light colour
-# (w11 + B * (w2 - w11), 0x868dc). The port draws B = 1, which only value 100 at frame 0 gives.
+# (w11 + B * (w2 - w11), 0x868dc). The port draws B = 1, which only value 100 at frame 0 gives
+# (check_stage_brightness).
 STAGE_BRIGHTNESS_OPCODE = 60
 _STAGE_BRIGHTNESS = Struct("<h")
 
 
-def _check_stage_brightness(tracks):
-    for track in tracks:
+def check_stage_brightness(raw):
+    """The stage brightness gate of the stage port (ANALYSIS2 2.1, A7): reject a referenced op 60 event other than
+    value 100 at frame 0, because the port draws the stage at brightness B = 1 (gProgramParam (1, 1, 0, 0) and the
+    B = 1 light colours). Returns the number of op 60 events checked.
+
+    Call it where a song's stage is drawn by the port. ``read_timeline`` does not apply it, so the readers that do
+    not depend on B (MV Studio tracks, the stage cue program, monitor commands, DOF, flare, face and lip commands)
+    still read scene_stage 0410 / 0440, whose op 60 starts at frame 3."""
+    checked = 0
+    for track in read_timeline(raw):
         for event in track["events"]:
             if event["opcode"] != STAGE_BRIGHTNESS_OPCODE:
                 continue
@@ -32,14 +41,13 @@ def _check_stage_brightness(tracks):
             if (value, event["sourceFrame"]) != (100, 0):
                 raise ValueError("The SIFAC timeline sets the stage brightness (op 60) to %d at frame %d; only value "
                                  "100 at frame 0 (brightness 1) is ported." % (value, event["sourceFrame"]))
+            checked += 1
+    return checked
 
 
 def read_timeline(raw):
-    """Read the start references and payloads without interpreting commands.
-
-    The one exception is the stage brightness gate: a referenced op 60 event other than value 100 at frame 0
-    is rejected, because the port draws the stage at brightness 1 (STAGE_BRIGHTNESS_OPCODE).
-    """
+    """Read the start references and payloads without interpreting commands (the stage brightness gate is
+    ``check_stage_brightness``)."""
     if not isinstance(raw, bytes) or not _HEADER.size <= len(raw) <= MAX_FILE_BYTES:
         raise ValueError("Choose a SIFAC stage timeline up to 2 MiB.")
     magic, track_count, reference_count, event_count, _, _ = _HEADER.unpack_from(raw)
@@ -79,7 +87,6 @@ def read_timeline(raw):
                 selected.append(events[relative])
                 seen.add(relative)
         tracks.append({"index": index, "id": source_id, "kind": kind, "events": selected})
-    _check_stage_brightness(tracks)
     return tracks
 
 

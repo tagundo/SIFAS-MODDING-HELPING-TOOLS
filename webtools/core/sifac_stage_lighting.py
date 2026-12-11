@@ -142,9 +142,9 @@ def effective_color(color, color2, brightness=STAGE_BRIGHTNESS):
 
     Per byte, in f32: s = LUT[color2] + B * (LUT[color] - LUT[color2]); byte = trunc(s * 255.0) & 0xff
     (vcvttss2si, movzx); the light then holds LUT[byte]. B is the stage brightness GfxScene+0x148, 1 unless an
-    op 60 changes it (sifac_stage_timeline rejects that). At B = 1 the f32 rounding still makes 22 of the 164
-    stage light colours 1 lower in a channel (st005 #0 ambient 60 -> 59). All four bytes are computed; the alpha
-    byte is never uploaded to a shader constant.
+    op 60 changes it (sifac_stage_timeline.check_stage_brightness rejects that). At B = 1 the f32 rounding still
+    makes 22 of the 164 stage light colours 1 lower in a channel (st005 #0 ambient 60 -> 59). All four bytes are
+    computed; the alpha byte is never uploaded to a shader constant.
     """
     brightness = _f32(brightness)
     out = []

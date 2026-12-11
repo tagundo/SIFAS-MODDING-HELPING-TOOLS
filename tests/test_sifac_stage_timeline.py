@@ -63,19 +63,25 @@ class StageTimelineTests(unittest.TestCase):
             sifac_stage_timeline.build_tracks(timeline(), track_id="authored", first_frame=46, fps=60)
 
     def test_stage_brightness_gate_accepts_only_value_100_at_frame_0(self):
-        """ANALYSIS2 2.1 / A7: op 60 sets the stage brightness B = (value - 1) / 99; the port draws B = 1."""
-        tracks = sifac_stage_timeline.read_timeline(_brightness_timeline([(0, 100), (0, 100)]))
+        """ANALYSIS2 2.1 / A7: op 60 sets the stage brightness B = (value - 1) / 99; the port draws B = 1. The gate is
+        check_stage_brightness; read_timeline reads every op 60 event."""
+        raw = _brightness_timeline([(0, 100), (0, 100)])
+        tracks = sifac_stage_timeline.read_timeline(raw)
         self.assertEqual([event["opcode"] for event in tracks[0]["events"]], [60, 60])
+        self.assertEqual(sifac_stage_timeline.check_stage_brightness(raw), 2)
         for events, text in (([(0, 99)], "to 99 at frame 0"), ([(3, 100)], "to 100 at frame 3"),
                              ([(0, 100), (120, 1)], "to 1 at frame 120")):
-            with self.subTest(events=events), self.assertRaisesRegex(ValueError, text):
-                sifac_stage_timeline.read_timeline(_brightness_timeline(events))
+            with self.subTest(events=events):
+                raw = _brightness_timeline(events)
+                self.assertEqual(len(sifac_stage_timeline.read_timeline(raw)[0]["events"]), len(events))
+                with self.assertRaisesRegex(ValueError, text):
+                    sifac_stage_timeline.check_stage_brightness(raw)
         # An event no track references is never played, so it is not gated.
-        self.assertEqual(sifac_stage_timeline.read_timeline(_brightness_timeline([(30, 1)], mark=0))[0]["events"], [])
+        self.assertEqual(sifac_stage_timeline.check_stage_brightness(_brightness_timeline([(30, 1)], mark=0)), 0)
         short = bytearray(_brightness_timeline([(0, 100)]))
         pack_into("<H", short, 24 + 16 + 8 + 10, 1)
         with self.assertRaisesRegex(ValueError, "brightness .op 60. payload"):
-            sifac_stage_timeline.read_timeline(bytes(short[:-3]))
+            sifac_stage_timeline.check_stage_brightness(bytes(short[:-3]))
 
 
 _SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
@@ -86,7 +92,8 @@ _SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
 class OriginalSongBrightnessGateTests(unittest.TestCase):
     def test_op_60_of_every_song_timeline(self):
         """95 scene_stage timelines carry op 60, all value 100 on kind 7 tracks; 0410 and 0440 start it at frame 3
-        (fade to 1 over 7 frames), which the gate rejects because only frame 0 is proven to give B = 1."""
+        (fade to 1 over 7 frames), which the gate rejects because only frame 0 is proven to give B = 1. read_timeline
+        reads all 518 timelines."""
         native = sifac_stage_source.decoder_modules()[0]
         found, rejected, files = Counter(), {}, 0
         with zipfile.ZipFile(_SONGS) as archive:
@@ -99,18 +106,18 @@ class OriginalSongBrightnessGateTests(unittest.TestCase):
                     if not file.endswith(".btlb"):
                         continue
                     files += 1
+                    tracks = sifac_stage_timeline.read_timeline(raw)
                     try:
-                        tracks = sifac_stage_timeline.read_timeline(raw)
+                        sifac_stage_timeline.check_stage_brightness(raw)
                     except ValueError as error:
                         rejected[file] = str(error)
-                        continue
                     for track in tracks:
                         for event in track["events"]:
                             if event["opcode"] == 60:
                                 value, = unpack_from("<h", bytes.fromhex(event["payload"]))
                                 found[(file.startswith("scene_stage_"), track["kind"], value, event["sourceFrame"])] += 1
         self.assertEqual(files, 518)
-        self.assertEqual(found, {(True, 7, 100, 0): 93})
+        self.assertEqual(found, {(True, 7, 100, 0): 93, (True, 7, 100, 3): 2})
         self.assertEqual(rejected, {f"scene_stage_{song}_00.btlb": "The SIFAC timeline sets the stage brightness "
                                     "(op 60) to 100 at frame 3; only value 100 at frame 0 (brightness 1) is ported."
                                     for song in ("0410", "0440")})
