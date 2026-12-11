@@ -15,11 +15,13 @@ STAGES = tuple(f"st{number}" for number in range(101, 113))
 
 
 def song_inputs(archive, song):
-    """``(timeline, audio_lead, tempos, score_name, tempo_maps_agree)`` of one song of the open song ZIP.
+    """``(timeline, audio_lead, tempos, score_name, tempo_maps_agree, chart_tempo_map)`` of one song of the open song
+    ZIP.
 
-    The timing comes from the first ``score_<song>_00_*_ch1.scd`` in name order; ``tempo_maps_agree`` says whether
-    every channel 1 score of the song (charts, lyrics and scene score) carries the same tempo rows, the comparison of
-    the research r11 verifier (vcensus tempo_inconsistent).
+    The timing and the chart tempo map (``sifac_stage_unit_program.read_chart_tempo_map``, the map of the op 212 auto
+    blink period) come from the first ``score_<song>_00_*_ch1.scd`` in name order, chart 00 as in research r20 C7.
+    ``tempo_maps_agree`` says whether the chart channel 1 scores of every chart (``score_<song>_NN_*_ch1.scd``, the
+    scores the engine reads; never the lyrics or the scene score, r20 C7) carry the same ppqn and tempo rows.
     """
     native = source.decoder_modules()[0]
     live = source._arc(archive.read(f"live/{song}/{song}.pac"), native)
@@ -30,14 +32,27 @@ def song_inputs(archive, song):
         if len(stages) != 1:
             raise ValueError(f"Song {song} has no single scene_stage timeline.")
         raw = stages[0]
-    clocks = {}
-    for member in ("score.pac", "scene.pac"):
-        for name, data in source._arc(live[member], native).items() if member in live else ():
-            if name.endswith("_ch1.scd"):
-                clocks[name] = _read_score(source._decompress(data, native) if data.startswith(b"cmp\0") else data)
-    name = sorted(name for name in clocks if re.fullmatch(rf"score_{song}_00_.+_ch1\.scd", name))[0]
-    lead, tempos = clocks[name]
-    return raw, lead, tempos, name, all(clock[1] == tempos for clock in clocks.values())
+    charts = {}
+    for name, data in source._arc(live["score.pac"], native).items():
+        if re.fullmatch(rf"score_{song}_\d\d_.+_ch1\.scd", name):
+            charts[name] = source._decompress(data, native) if data.startswith(b"cmp\0") else data
+    name = sorted(name for name in charts if re.fullmatch(rf"score_{song}_00_.+_ch1\.scd", name))[0]
+    lead, tempos = _read_score(charts[name])
+    maps = {chart: unit.read_chart_tempo_map(data) for chart, data in charts.items()}
+    return raw, lead, tempos, name, all(chart == maps[name] for chart in maps.values()), maps[name]
+
+
+def scene_tempo_map(archive, song):
+    """The tempo map of the song's scene channel 1 score in the ``chart_tempo_map`` shape: the map the engine does
+    NOT use for the op 212 auto blink period (research r20 C7), for negative checks."""
+    native = source.decoder_modules()[0]
+    live = source._arc(archive.read(f"live/{song}/{song}.pac"), native)
+    scenes = [data for name, data in source._arc(live["scene.pac"], native).items()
+              if re.fullmatch(r"score_scene_\d{4}_\d\d_ch1\.scd", name)]
+    if len(scenes) != 1:
+        raise ValueError(f"Song {song} has no single scene channel 1 score.")
+    data = source._decompress(scenes[0], native) if scenes[0].startswith(b"cmp\0") else scenes[0]
+    return unit.read_chart_tempo_map(data)
 
 
 def stage_inputs(path):
