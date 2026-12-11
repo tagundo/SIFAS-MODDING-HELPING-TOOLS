@@ -181,6 +181,10 @@ if unicorn is not None:
     _XMM = {f"xmm{n}": getattr(UX, f"UC_X86_REG_XMM{n}") for n in range(16)}
     _YMM = {f"ymm{n}": getattr(UX, f"UC_X86_REG_YMM{n}") for n in range(16)}
 _MOVES = frozenset(("vmovups", "vmovaps", "vmovdqu", "vmovdqa"))
+# 256-bit forms the particle code (0x4bde10, 0x4dd120, 0x4d7cf0 ...) uses besides the moves.
+_WIDE = _MOVES | frozenset(("vinsertf128", "vextractf128", "vcmptrueps", "vbroadcastsd", "vblendps", "vsubps",
+                            "vpermilps", "vmulps", "vaddsubps", "vaddps", "vxorps"))
+_LANES8 = struct.Struct("<8I")
 
 
 class VexUnit:
@@ -199,7 +203,7 @@ class VexUnit:
                 if name in _XMM:
                     ops.append(_Op("x", 16, reg=_XMM[name], wide=_YMM["y" + name[1:]]))
                 elif name in _YMM:
-                    if ins.mnemonic not in _MOVES:
+                    if ins.mnemonic not in _WIDE:
                         raise EmulationError(f"unsupported 256-bit {ins.mnemonic} at {ins.address:#x}")
                     ops.append(_Op("y", 32, reg=_YMM[name]))
                 elif name in _GPR64:
@@ -252,6 +256,17 @@ class VexUnit:
 
     def scalar(self, op):
         return _U32.unpack(self.read(op, 4)[:4])[0]
+
+    def lanes8(self, op):
+        """Eight dword lanes of a YMM register or a 32-byte memory operand."""
+        return list(_LANES8.unpack(self.read(op, 32)[:32]))
+
+    def put_lanes8(self, op, lanes):
+        self.uc.reg_write(op.reg, int.from_bytes(_LANES8.pack(*lanes), "little"))
+
+    @staticmethod
+    def _wide(ops):
+        return any(op.kind == "y" for op in ops)
 
     def put_lanes(self, op, lanes):
         """A VEX.128 destination: the lanes, and zero in bits 255:128 of the YMM register."""
@@ -343,6 +358,11 @@ class VexUnit:
         self.write(dst, (fn(x, y) & (2**128 - 1)).to_bytes(16, "little"))
 
     def _vxorps(self, ops):
+        if self._wide(ops):
+            dst, a, b = ops
+            x = int.from_bytes(self.read(a, 32), "little") ^ int.from_bytes(self.read(b, 32), "little")
+            self.write(dst, x.to_bytes(32, "little"))
+            return
         self._bitwise(ops, lambda x, y: x ^ y)
 
     def _vpxor(self, ops):
@@ -397,8 +417,19 @@ class VexUnit:
 
     def _packed(self, ops, fn):
         dst, a, b = ops
+        if self._wide(ops):
+            x, y = self.lanes8(a), self.lanes8(b)
+            self.put_lanes8(dst, [fn(x[i], y[i]) for i in range(8)])
+            return
         x, y = self.lanes(a), self.lanes(b)
         self.put_lanes(dst, [fn(x[i], y[i]) for i in range(4)])
+
+    def _vaddsubps(self, ops):
+        dst, a, b = ops
+        n = 8 if self._wide(ops) else 4
+        x, y = (self.lanes8(a), self.lanes8(b)) if n == 8 else (self.lanes(a), self.lanes(b))
+        out = [_binary32(_add if i & 1 else _sub, x[i], y[i]) for i in range(n)]
+        (self.put_lanes8 if n == 8 else self.put_lanes)(dst, out)
 
     def _vaddps(self, ops):
         self._packed(ops, lambda x, y: _binary32(_add, x, y))
@@ -524,6 +555,10 @@ class VexUnit:
 
     def _vblendps(self, ops):
         dst, a, b, imm = ops
+        if self._wide(ops):
+            x, y = self.lanes8(a), self.lanes8(b)
+            self.put_lanes8(dst, [y[i] if imm.imm >> i & 1 else x[i] for i in range(8)])
+            return
         x, y = self.lanes(a), self.lanes(b)
         self.put_lanes(dst, [y[i] if imm.imm >> i & 1 else x[i] for i in range(4)])
 
@@ -534,6 +569,12 @@ class VexUnit:
 
     def _vpermilps(self, ops):
         dst, src, control = ops
+        if self._wide(ops):
+            if control.kind != "i":
+                raise EmulationError("256-bit vpermilps with a register control")
+            x = self.lanes8(src)
+            self.put_lanes8(dst, [x[4 * (i // 4) + ((control.imm >> (2 * (i % 4))) & 3)] for i in range(8)])
+            return
         x = self.lanes(src)
         if control.kind == "i":
             self.put_lanes(dst, [x[(control.imm >> (2 * i)) & 3] for i in range(4)])
@@ -559,6 +600,99 @@ class VexUnit:
     def _vbroadcastss(self, ops):
         value = self.scalar(ops[1])
         self.put_lanes(ops[0], [value] * 4)
+
+    # -- 256-bit lane moves and the integer shuffles of the particle code ------------------------
+    def _vinsertf128(self, ops):
+        dst, a, b, imm = ops
+        lanes = self.lanes8(a)
+        lanes[4 * (imm.imm & 1):4 * (imm.imm & 1) + 4] = self.lanes(b)
+        self.put_lanes8(dst, lanes)
+
+    def _vextractf128(self, ops):
+        dst, src, imm = ops
+        half = self.lanes8(src)[4 * (imm.imm & 1):4 * (imm.imm & 1) + 4]
+        if dst.kind == "m":
+            self.write(dst, _LANES.pack(*half))
+        else:
+            self.put_lanes(dst, half)
+
+    def _vcmptrueps(self, ops):
+        if self._wide(ops):
+            self.put_lanes8(ops[0], [0xFFFFFFFF] * 8)
+        else:
+            self.put_lanes(ops[0], [0xFFFFFFFF] * 4)
+
+    def _vbroadcastsd(self, ops):
+        value = self.read(ops[1], 8)[:8]
+        self.write(ops[0], value * 4)
+
+    def _vmovddup(self, ops):
+        value = self.read(ops[1], 8)[:8]
+        self.write(ops[0], value * 2)
+
+    def _vmovapd(self, ops):
+        self._move128(ops, True)
+
+    def _vpermilpd(self, ops):
+        dst, src, control = ops
+        if control.kind != "i":
+            raise EmulationError("vpermilpd with a register control")
+        q = [self.read(src, 16)[0:8], self.read(src, 16)[8:16]]
+        self.write(dst, q[control.imm & 1] + q[(control.imm >> 1) & 1])
+
+    def _vpaddq(self, ops):
+        dst, a, b = ops
+        x = struct.unpack("<2Q", self.read(a, 16)[:16])
+        y = struct.unpack("<2Q", self.read(b, 16)[:16])
+        self.write(dst, struct.pack("<2Q", *((x[i] + y[i]) & (2**64 - 1) for i in range(2))))
+
+    def _vpshufd(self, ops):
+        dst, src, imm = ops
+        x = self.lanes(src)
+        self.put_lanes(dst, [x[(imm.imm >> (2 * i)) & 3] for i in range(4)])
+
+    def _vpmovzxdq(self, ops):
+        dst, src = ops
+        x = _LANES.unpack(self.read(src, 16)[:16]) if src.kind != "m" else struct.unpack("<2I", self.read(src, 8))
+        self.put_lanes(dst, [x[0], 0, x[1], 0])
+
+    def _vpextrd(self, ops):
+        dst, src, imm = ops
+        value = self.lanes(src)[imm.imm & 3]
+        if dst.kind == "r":
+            self.put_gpr(dst, value)
+        else:
+            self.write(dst, _U32.pack(value))
+
+    def _vpalignr(self, ops):
+        dst, a, b, imm = ops
+        joined = self.read(b, 16)[:16] + self.read(a, 16)[:16]
+        shift = imm.imm & 0xFF
+        self.write(dst, (joined[shift:] + b"\0" * 32)[:16])
+
+    def _vcmpneqss(self, ops):
+        self._scalar_binary(ops, lambda x, y: 0xFFFFFFFF if _nan32(x) or _nan32(y) or _fv(x) != _fv(y) else 0)
+
+    def _vroundss(self, ops):
+        dst, a, b, imm = ops
+        mode = 0 if imm.imm & 4 else imm.imm & 3              # bit 2: MXCSR (round to nearest)
+        x = self.scalar(b)
+        if _nan32(x):
+            value = x | 0x400000
+        else:
+            f = float(_fv(x))
+            if mode == 0:
+                r = float(np.rint(np.float64(f)))
+            elif mode == 1:
+                r = float(np.floor(f))
+            elif mode == 2:
+                r = float(np.ceil(f))
+            else:
+                r = float(np.trunc(f))
+            value = _fb(F(np.copysign(r, f)))
+        lanes = self.lanes(a)
+        lanes[0] = value
+        self.put_lanes(dst, lanes)
 
     def _bextr(self, ops):                               # BMI1 (VEX-encoded general-purpose op)
         dst, src, control = ops
