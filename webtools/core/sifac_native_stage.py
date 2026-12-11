@@ -473,7 +473,10 @@ SAME_JOINT_RULE = (
     "resolver 0x4ed270: two weight-1 bindings give the arithmetic mean); rotation is blended in place with weight "
     "1, so the binding applied last, the most recently attached one, wins. Lane end (CB15 corrected, 0x22d2c2.."
     "0x22d2f3, stop 0x22ea00): a loop-mode 1/3 main without an ANMT block stops at window expiry and stays attached "
-    "with speed 0 ('freeze', still bound); any other main is detached (loop mode 0 and 2 after playing out). The "
+    "with speed 0 ('freeze', still bound); any other main is detached (loop mode 0 and 2 after playing out: a "
+    "loop-mode 0 main on a lane without laneEnd, a compile_cues(loop0='window') lane that ends at the window, "
+    "detaches at max(lane end, onset + (take length - clipIn) / speed), cut by the next activation of its cue and "
+    "the duration; a loop0='clip_end' lane already ends there). The "
     "detach (0x464740) calls each binding's reset hook 0x474fe0 with the flag anim+0x58 = (loop byte 0 or 3) for a "
     "main clip (1 for sub clips and kind-3 '<clip>04', not compiled here; CB14): with the flag the joint channels the "
     "binding has tracks for return to the BML rest pose ('rest'), without it they keep their last resolved pose "
@@ -498,6 +501,22 @@ def _lane_end_rule(loop_mode, anmt):
     if loop_mode in (1, 3) and not anmt:
         return "freeze"
     return "rest" if loop_mode in (0, 3) else "keep"
+
+
+def _loop0_detach(event, take, later, duration):
+    """``SAME_JOINT_RULE``: when a loop-mode 0 main on a lane without ``laneEnd`` (compile_cues(loop0='window'),
+    which ends at the window) detaches: max(lane end, onset + (take length - clipIn) / speed), cut by the next
+    activation of its cue (``later``, the lane's following events) and the duration."""
+    try:
+        fps, end_frame = float(take.fps), float(take.end_frame)
+    except (AttributeError, TypeError, ValueError):
+        fps = end_frame = math.nan
+    if not 0 < fps <= 1000 or not math.isfinite(end_frame) or end_frame < 0:
+        raise ValueError(f"Stage take '{take.name}' needs its length for the loop-mode 0 detach.")
+    values = event["values"]
+    played = max(0., end_frame / fps - values.get("clipIn", 0)) / values.get("speed", 1)
+    following = later[0]["start"] if later else duration
+    return min(duration, following, max(event["start"] + event["duration"], event["start"] + played))
 
 
 def _engine_channel_poses(spans, rest, rotation, duration):
@@ -602,7 +621,10 @@ def build_motion_curves(stage, cue_tracks, duration, *, bindings="engine"):
                 cached[take] = _constant_channels(takes[take], joints)
             stop = min(duration, event["start"] + event["duration"])
             if engine:
-                end = _lane_end_rule(event["stageSourceCue"].get("loopMode"), take in material_names)
+                mode = event["stageSourceCue"].get("loopMode")
+                end = _lane_end_rule(mode, take in material_names)
+                if mode == 0 and event["values"].get("laneEnd") != "clip_end":
+                    stop = _loop0_detach(event, takes[take], lane["events"][event_index + 1:], duration)
                 order = tuple(event["values"].get("sourceCueOrder", (event_index, lane_index)))
                 for channel, value in cached[take].items():
                     active[channel].append((event["start"], stop, value, (lane_index, take), order, end))

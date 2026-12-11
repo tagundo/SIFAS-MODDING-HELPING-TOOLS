@@ -134,10 +134,12 @@ class NativeSifacStageTests(unittest.TestCase):
 class HeldConstantTakeTests(unittest.TestCase):
     """HOLD_RULE: a constant non-rest take whose every activation has loop mode 1 or 2 is never restored."""
 
-    def _stage(self, takes, material=()):
+    def _stage(self, takes, material=(), *, end_frame=1):
+        """Constant takes of ``end_frame`` 60 fps frames (one frame by default: shorter than every lane here)."""
         model, png, _, _, _ = _fixture()
         stage = sifac_native_stage.build_hierarchy(model, {"Paint": png})
-        stage["motionTakes"] = [NS(name=name, tracks=[NS(bone_name="MovingPanel", **channels)])
+        stage["motionTakes"] = [NS(name=name, fps=60., end_frame=end_frame,
+                                   tracks=[NS(bone_name="MovingPanel", **channels)])
                                 for name, channels in takes.items()]
         stage["materialTakes"] = [{"name": name} for name in material]
         return stage
@@ -230,8 +232,8 @@ class SameJointBindingTests(unittest.TestCase):
     QUARTER = (0, .7071067811865476, 0, .7071067811865476)
     HALF = (.6, 0, 0, .8)
 
-    def _stage(self, takes, material=()):
-        return HeldConstantTakeTests._stage(self, takes, material)
+    def _stage(self, takes, material=(), **options):
+        return HeldConstantTakeTests._stage(self, takes, material, **options)
 
     @staticmethod
     def _cues(*rows):
@@ -302,6 +304,34 @@ class SameJointBindingTests(unittest.TestCase):
         stage = self._stage({"Glow": moved}, ("Glow",))
         self.assertEqual(self._z(stage, self._cues((1., 1., "Glow", 3))), [[0., -3.], [1., -5.], [2., -3.]])
         self.assertEqual(self._z(stage, self._cues((1., 1., "Glow", 1))), [[0., -3.], [1., -5.]])
+
+    def test_a_loop_mode_0_main_plays_out_its_clip_before_it_rests(self):
+        """CB15 corrected: a loop-mode 0 main detaches (to rest) only once it has played its clip, so a
+        compile_cues(loop0='window') lane, which ends at the window, does not end its binding there."""
+        moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
+        stage = self._stage({"Glow": moved}, end_frame=180)  # a 3 s take
+        # Unit rate: the window lane ends at 2, the clip at 1 + 3 = 4.
+        self.assertEqual(self._z(stage, self._cues((1., 1., "Glow", 0))), [[0., -3.], [1., -5.], [4., -3.]])
+        # Engine rate and take advance: 1 + (3 - 1/30) / 2.
+        engine = [{"events": [{"start": 1., "duration": 1., "stageSourceCue": {"loopMode": 0},
+                               "values": {"animationTake": "Glow", "speed": 2., "clipIn": 1 / 30}}]}]
+        self.assertEqual(self._z(stage, engine), [[0., -3.], [1., -5.], [1. + (3 - 1 / 30) / 2, -3.]])
+        # The next activation of the cue (stop(1): detach, then attach again) cuts it; the duration caps it.
+        self.assertEqual(self._z(stage, self._cues((1., 1., "Glow", 0), (3., 1., "Glow", 0))),
+                         [[0., -3.], [1., -5.], [6., -3.]])
+        curve, = sifac_native_stage.build_motion_curves(stage, self._cues((1., 1., "Glow", 0)), 2.5)
+        self.assertEqual([key[:2] for key in curve["keys"]], [[0., -3.], [1., -5.]])
+        # A compile_cues(loop0='clip_end') lane already ends where the clip does: its lane end is kept.
+        clip_end = [{"events": [{"start": 1., "duration": .5, "stageSourceCue": {"loopMode": 0},
+                                 "values": {"animationTake": "Glow", "laneEnd": "clip_end"}}]}]
+        self.assertEqual(self._z(stage, clip_end), [[0., -3.], [1., -5.], [1.5, -3.]])
+        # The previous rule still refuses the non-ANMT loop-mode 0 take.
+        with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
+            sifac_native_stage.build_motion_curves(stage, self._cues((1., 1., "Glow", 0)), 9, bindings="previous")
+        broken = {**stage, "motionTakes": [NS(name="Glow", tracks=stage["motionTakes"][0].tracks)]}
+        with self.assertRaisesRegex(ValueError, "needs its length for the loop-mode 0 detach"):
+            sifac_native_stage.build_motion_curves(broken, self._cues((1., 1., "Glow", 0)), 9)
+        self.assertIn("loop0='window'", sifac_native_stage.SAME_JOINT_RULE)
 
     def test_unknown_removal_and_bad_options_are_refused(self):
         stage = self._stage({"Glow": {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}})

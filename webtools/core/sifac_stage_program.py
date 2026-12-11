@@ -201,7 +201,14 @@ KIND3_FADE_RULE = (
     "already past L (st012 spotLight_01, L = 0) is not wrapped; 0 at j = 8) and values.fadeStop the stop. The lane "
     "duration stays the window; the next activation of the same cue cuts the fade. An ANSK-only re-trigger after "
     "the expiry update and before the stop (inside the fade) is refused; one dispatched by the expiry update "
-    "re-arms the window before it expires (F1: dispatch, then stage update) and carries the run. Expiry frame "
+    "re-arms the window before it expires (F1: dispatch, then stage update) and carries the run. Which of the three a "
+    "re-trigger is (by the expiry update, inside the fade, after the stop) is decided by its 60 Hz update offset "
+    "from the previous dispatch (_update_offset: the time difference x 60 rounded to the nearest update), not by "
+    "comparing times: with clock='btl_fire' an onset is on the ms grid while the expiry and fade frames are on the "
+    "1/60 s grid of the earlier dispatch (a cue at frame 61 with dur 120 has W = 2033 ms and expiry update 121; a "
+    "re-trigger at frame 182 is dispatched 121 updates later, by the expiry update, although its 3034 ms onset is "
+    "0.33 ms after 1017 + 121000/60 ms), and a frame-0 activation starts at the audio start, off the grid of the "
+    "later dispatches (there the rounding is a model choice). Expiry frame "
     "(research r18 F4, confirmed; r20 A5 K3): the dispatch (Live bucket 0) and the gimmick's first window "
     "decrement (Stage bucket 1) run in the same frame, so the window W expires at lane frame ceil(W x 60) - 1 "
     "counted from the dispatch "
@@ -219,8 +226,9 @@ KIND3_LIGHT_RULE = (
     "values.lightPlayValue (1.0), values.fadeValueKeys ([soundtrack seconds, value] on every lane frame from the "
     "expiry frame to the stop, after a key at the onset; linear between keys, as compile_unit_cues), "
     "values.fadeStartFrame (the expiry frame count) and values.lightsOffAt (the stop). A re-activation of the same "
-    "cue (stop(1), then play: on again at 1.0) cuts the keys at its onset with an interpolated key and replaces "
-    "lightsOffAt with values.lightsEndRule = 'restarted'")
+    "cue (stop(1), then play: on again at 1.0) cuts the keys at its onset with a key holding the value of its 60 Hz "
+    "update (the lane frame of _update_offset, as KIND3_FADE_RULE; interpolated between frame keys) and replaces "
+    "lightsOffAt with values.lightsEndRule = 'restarted'; one dispatched by the expiry update keeps 1.0")
 CLOCK_RULES = ("nominal", "btl_fire")
 DISPATCH_PHASE_LIMIT_MS = 17
 WINDOW_PAD_MS = 34
@@ -268,6 +276,25 @@ LEAD_IN_MEMBER_RULE = (
     "BTL is never reset (FRAME0_RULE), so its frame-0 commands fire once in every song. 0540 and 0550 are not "
     "lead-in songs")
 TAKE_ADVANCE_RULES = ("none", "engine")
+TAKE_FREEZE_RULE = (
+    "frozen loop-mode 1/3 takes (take_advance='engine'; research r20 A5 as checked by its verifier, V5/V6/anmt1_v: "
+    "for kind 1/2 with loop mode 1 or 3 the window expiry update does not advance the take, and stop(1) then freezes "
+    "it (no ANMT block: speed 0, still attached) or detaches it, keeping (loop 1) or resetting (loop 3) its channels; "
+    "the frozen t is 2 x the count of updates before the expiry, e.g. t = 2, 4, frozen 4, replay 6, 8): the window W "
+    "(values.windowMilliseconds, from the dispatch) expires at lane frame kx = ceil(W x 60) - 1 (r18 F4, as "
+    "KIND3_FADE_RULE) and only lane frames 0..kx - 1 advance, so the take shows clipIn + speed x k / 60 at lane frame "
+    "k < kx and the pose of lane frame kx - 1 from then on. values.freezeStart = onset + (kx - 1) / 60 (soundtrack "
+    "seconds) and values.freezeClipIn = clipIn + speed x (kx - 1) / 60 (take seconds, not wrapped, like clipIn) are "
+    "the frozen time and take time, held to the lane end (sifac_stage_material_motion follows them, so a "
+    "removal_hold carry keeps the frozen value). Without them the continuous lane ran the take to clipIn + speed x "
+    "W, 2 to 4 clip frames past the frozen pose once the take advance is counted. An activation of the same cue "
+    "dispatched by the expiry update (60 Hz update offset <= kx, _update_offset) re-arms the window first, so the "
+    "take never freezes and freezeStart / freezeClipIn are removed (windowMilliseconds and windowStop stay); a "
+    "cap at the duration at or before freezeStart leaves them out too. "
+    "The next activation's carried clipIn stays speed x the accumulated lane time + the advance (r20 claim 8: within "
+    "0-0.2 clip frames of the engine's frozen t + 2 for the 4 rebuild songs and up to 2.16 frames for 0550 Lightbar, "
+    "whose windows are whole frames; left as r20 recommends). Not verified: kind 4 (its take activations follow the "
+    "kind-1 path here; the verifier ran kinds 1/2)")
 ENDING_RULES = (None, "success", "fail")
 APPEAL_NOTE_TYPE = 69
 ENDING_RULE = (
@@ -592,9 +619,12 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     ``ENGINE_TAKE_ADVANCE_RULE`` (``sifac_stage_engine_rules``): every take activation that gets the advance carries
     ``takeAdvance`` (take seconds, 2 x g+0x228 / 60 with g+0x228 = 1.0 for every op299 record, ENGINE_RATE_RULE)
     added to its clipIn on top of the carried phase (loop modes 1/3: speed x the accumulated lane time + the advance;
-    loop mode 0: the advance; loop mode 2: the carried phase + the advance, and the cycle finish counts it; kind-3
-    ANSK-only clips: the advance at a fresh start, the carried time otherwise); a loop0='clip_end' lane ends at
-    max(window, onset + (take length - advance) / speed). Kind-3 ANMT clips and lasers get no advance.
+    loop mode 0: the advance; loop mode 2: the advance at a fresh start or after the previous run reached its clip
+    end, else the carried phase alone, which already holds the first activation's advance, and the cycle finish
+    counts it; kind-3 ANSK-only clips: the advance at a fresh start, the carried time otherwise); a loop0='clip_end'
+    lane ends at max(window, onset + (take length - advance) / speed). Kind-3 ANMT clips and lasers get no advance.
+    A loop-mode 1/3 take activation also gains ``windowMilliseconds``, ``windowStop``, ``freezeStart`` and
+    ``freezeClipIn`` (``TAKE_FREEZE_RULE``) while its window expires inside its lane.
 
     ``ending`` (default None = the previous output): ``"success"`` / ``"fail"`` apply ``ENDING_RULE``;
     ``"success"`` needs ``appeal_frame`` (F69, ``appeal_note_frame`` / ``score_appeal_frame``). Their activations
@@ -668,7 +698,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
             raise ValueError("The source lane rules need the length of every stage take.")
     engine = rate == "engine_double"
 
-    lanes, active, phases, anim, fades, lights = {}, {}, {}, {}, {}, {}
+    lanes, active, phases, anim, fades, lights, freezes = {}, {}, {}, {}, {}, {}, {}
     if kind3 != "none":
         anmt_takes = set(anmt_takes)
     take_kinds = (1, 4) if engine else (1,)
@@ -729,8 +759,13 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
             previous = active.get(ordinal)
             if previous and previous["start"] + previous["duration"] > onset:
                 previous["duration"] = onset - previous["start"]
-                if "fadeClipIn" in previous["values"] and fades[ordinal][2] >= exact_onset:
+                if "fadeClipIn" in previous["values"] and (
+                        _update_offset(fades[ordinal][0], exact_onset) <= fades[ordinal][2]):
                     for key in ("fadeStart", "fadeClipIn", "fadeStop"):  # stop(1) by the expiry update: no fade
+                        del previous["values"][key]
+                if "freezeStart" in previous["values"] and (
+                        _update_offset(freezes[ordinal][0], exact_onset) <= freezes[ordinal][1]):
+                    for key in ("freezeStart", "freezeClipIn"):  # TAKE_FREEZE_RULE: re-armed before the expiry
                         del previous["values"][key]
             if previous and ordinal in lights:
                 _cut_light_keys(previous["values"], lights.pop(ordinal), exact_onset)
@@ -747,11 +782,23 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
             lane_stop = stop
             if kind in take_kinds and take is not None and mode in (0, 1, 3):
                 if engine:
+                    carried = speed * Fraction(phases.get(ordinal, 0)) + advance
                     values.update(animationTake=take, repeat=mode != 0,
-                                  clipIn=float(speed * Fraction(phases.get(ordinal, 0)) + advance) if mode
+                                  clipIn=float(carried) if mode
                                   else float(advance) if take_advance != "none" else 0, speed=ENGINE_SPEED)
                     if take_advance != "none":
                         values["takeAdvance"] = float(advance)
+                    if take_advance != "none" and mode:  # TAKE_FREEZE_RULE
+                        expiry = ceil(Fraction(window_ms * _FPS, 1000)) - 1
+                        if expiry < 1:
+                            raise ValueError("A SIFAC stage cue window expires on its dispatch update, which the "
+                                             "take freeze rule does not model.")
+                        freeze_start = onset + (expiry - 1) / _FPS
+                        values.update(windowMilliseconds=window_ms, windowStop=window_stop)
+                        if freeze_start < stop:
+                            values.update(freezeStart=freeze_start,
+                                          freezeClipIn=float(carried + speed * Fraction(expiry - 1, _FPS)))
+                            freezes[ordinal] = exact_onset, expiry
                 else:
                     values.update(animationTake=take, repeat=mode != 0, clipIn=phases.get(ordinal, 0) if mode else 0)
                 if mode == 0 and loop0 == "clip_end":
@@ -764,9 +811,15 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
                 length = Fraction(length_of(take, (int, float, Fraction)))
                 window = Fraction(window_ms, 1000)
                 state = anim.get(ordinal)  # (onset, take time at the onset, uncut finish) of the previous activation
-                if engine:  # take time runs at `speed` per soundtrack second, from the carried phase + the advance
-                    phase = advance + ((state[1] + speed * (min(exact_onset, state[2]) - state[0])) % length
-                                       if state else Fraction(0))
+                if engine:  # take time runs at `speed` per soundtrack second
+                    if state is None or exact_onset > state[2]:
+                        # A fresh start, or a re-fire after the previous run reached its clip end and detached: the
+                        # take starts at 0 and the dispatch frame's two advances show it at the take advance.
+                        phase = advance
+                    else:
+                        # A re-fire while attached (stop(1), then play keep t; r20 A5): the run carries. Its phase
+                        # already holds the advance of its first activation, so none is added again.
+                        phase = (state[1] + speed * (exact_onset - state[0])) % length
                     cycles, rest = divmod(phase + speed * window, length)
                 else:
                     phase = (state[1] + min(exact_onset, state[2]) - state[0]) % length if state else Fraction(0)
@@ -825,19 +878,29 @@ def _kind3_light_values(values, onset, exact_onset, window_ms):
     return keys, onset, exact_onset
 
 
+def _update_offset(earlier, later):
+    """The 60 Hz updates from a dispatch at exact soundtrack time ``earlier`` to one at ``later`` (Fractions), rounded
+    to the nearest update (KIND3_FADE_RULE): a clock='btl_fire' onset is on the ms grid, up to 2 ms off the 1/60 s
+    grid of an earlier dispatch, so its update is decided by the offset, never by comparing times."""
+    return round((later - earlier) * _FPS)
+
+
 def _cut_light_keys(values, light, cut):
     """Cut the light keys of an activation at the exact onset ``cut`` of the next one of the same cue (stop(1),
-    then play: the lights stay on at 1.0)."""
+    then play: the lights stay on at 1.0). The cut key holds the value of the cut's 60 Hz update (``_update_offset``
+    lane frames after the activation's dispatch) and sits at ``cut``."""
     keys, onset, exact_onset = light
-    if cut >= keys[-1][0]:
+    frame = exact_onset + Fraction(_update_offset(exact_onset, cut), _FPS)
+    if frame >= keys[-1][0]:
         return
-    kept = [key for key in keys if key[0] < cut]
-    following = next(key for key in keys if key[0] >= cut)
-    if kept and following[0] != cut:
+    kept = [key for key in keys if key[0] < frame]
+    following = next(key for key in keys if key[0] >= frame)
+    if following[0] == frame:
+        value = following[1]
+    else:
         (left, low), (right, high) = kept[-1], following
-        kept.append((cut, low + (high - low) * (cut - left) / (right - left)))
-    elif following[0] == cut:
-        kept.append(following)
+        value = low + (high - low) * (frame - left) / (right - left)
+    kept = [key for key in kept if key[0] < cut] + [(cut, value)]
     values["fadeValueKeys"] = [[onset + float(time - exact_onset), float(value)] for time, value in kept]
     del values["lightsOffAt"]
     values["lightsEndRule"] = "restarted"
@@ -888,9 +951,9 @@ def _controller_advance(time, step, end, loop):
 
 def _kind3_values(take, mode, ordinal, onset, exact_onset, window_ms, fades, *, anmt, fps, end,
                   advance=Fraction(0)):
-    """The ``KIND3_FADE_RULE`` values of one kind-3 activation; ``fades`` keeps (start, clip time, window stop,
-    fade stop) per cue, exact. ``advance`` (``ENGINE_TAKE_ADVANCE_RULE``, take seconds) starts a fresh ANSK-only
-    run; a carried time already holds it, and an ANMT clip never gets it."""
+    """The ``KIND3_FADE_RULE`` values of one kind-3 activation; ``fades`` keeps (start, clip time, expiry update,
+    stop update) per cue, exact, the updates counted from the dispatch. ``advance`` (``ENGINE_TAKE_ADVANCE_RULE``,
+    take seconds) starts a fresh ANSK-only run; a carried time already holds it, and an ANMT clip never gets it."""
     if type(fps) not in (int, float) or not isfinite(fps) or not 0 < fps <= 1000:
         raise ValueError("The kind-3 fade-driven clips need the frame rate of every stage take.")
     if type(end) not in (int, float) or not isfinite(end) or not 0 <= end <= 3600 * 1000:
@@ -905,9 +968,10 @@ def _kind3_values(take, mode, ordinal, onset, exact_onset, window_ms, fades, *, 
     else:
         run_speed = Fraction(ENGINE_SPEED)
         state = fades.get(ordinal)
-        if mode == 0 or state is None or exact_onset >= state[3]:
+        offset = None if state is None else _update_offset(state[0], exact_onset)
+        if mode == 0 or state is None or offset >= state[3]:
             clip_in = Fraction(advance)
-        elif exact_onset <= state[2]:  # dispatched before (or in) the expiry update: the run goes on
+        elif offset <= state[2]:  # dispatched before (or in) the expiry update: the run goes on
             clip_in = state[1] + run_speed * (exact_onset - state[0])
         else:
             raise ValueError("A kind-3 stage cue with an ANSK-only clip re-triggers inside its fade-out, which the "
@@ -919,8 +983,7 @@ def _kind3_values(take, mode, ordinal, onset, exact_onset, window_ms, fades, *, 
                 time = _controller_advance(time, Fraction(1), end, mode != 0)
             fade.append(time / fps)
         fade.append(Fraction(0))
-    fade_start = exact_onset + Fraction(expiry, _FPS)
-    fades[ordinal] = exact_onset, clip_in, fade_start, fade_start + Fraction(count, _FPS)
+    fades[ordinal] = exact_onset, clip_in, expiry, expiry + count
     return {"animationTake": take, "repeat": mode != 0, "clipIn": float(clip_in), "speed": float(run_speed),
             "kind3Clip": "fade" if anmt else "run_then_fade", "windowStop": onset + window_ms / 1000,
             "windowMilliseconds": window_ms, "fadeOutFrames": count,
