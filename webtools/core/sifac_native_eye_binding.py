@@ -48,6 +48,9 @@ SIFAS_EYE_CLOSE_THRESHOLD = .9167
 # the elapsed time to 0. elapsed += dt; when elapsed >= interval it removes the blink layers 1100/1304/1305, adds
 # 1305 if 1102 or 1104 is active, else 1304 if 1103 or 1105 is active, else 1100, at full weight and rate 0.8
 # (0x2bf0d), and draws the next interval (0x2b760). The first interval is 300 (0x5e4250 = {0, 300, 300, 60}).
+# op 20 (empty payload) turns the timer off for its window: its start calls listener vtable +0x28 (0xb8df0) with
+# 1 (0x9c3ef, after the +0xc4 end slot store) and its end with 0 (0x9b91c); the functor 0xb9c60 calls 0x2c2b0 with
+# enable = (argument == 0).
 BLINK_TIMER_FIRST_INTERVAL = 300.
 BLINK_TIMER_MAX_INTERVAL = 300.
 BLINK_TIMER_MIN_INTERVAL = 60.
