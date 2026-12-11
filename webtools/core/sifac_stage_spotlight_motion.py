@@ -12,19 +12,22 @@ _QUATERNION = Struct("<4f")
 _FLOAT = Struct("<f")
 _WORD = Struct("<I")
 _KEY_LIMIT = 100_000
-MAX_CHANNEL_KEYS = 1 << 16
+MAX_CHANNEL_KEYS = 0xffff
 MAX_CHANNEL_KEYS_RULE = (
     "the original's key locator (eboot 0x4f0090) keeps its left/right key cursors as 16-bit indices (0x4f0128 movzx "
-    "eax, word [rdi+0x22]; 0x4f0136 movzx esi, cx; 0x4f015b/0x4f0176/0x4f01a4 word stores), so one channel holds at "
-    "most 65536 keys; the skeletal evaluator 0x474620 reaches the keys only through it (0x4746ea), and no locator, "
+    "eax, word [rdi+0x22]; 0x4f0136 movzx esi, cx; 0x4f015b/0x4f0176/0x4f01a4 word stores); its forward scan "
+    "leaves only when the 16-bit cursor + 1 exceeds count - 1 (0x4f0130..0x4f013c), so with 65536 keys the cursor "
+    "wraps to 0 and the scan never ends once the time reaches the last key: one channel holds at most 65535 keys; "
+    "the skeletal evaluator 0x474620 reaches the keys only through it (0x4746ea), and no locator, "
     "evaluator or player (0x466190) code counts the keys of a take (traced for Elichika 2eb5d8df), so a take has no "
-    "key budget beyond the 8 MiB BMA member cap; Elichika stage_scene_takes.read_take_channels uses the same bound")
+    "key budget beyond the 8 MiB BMA member cap; Elichika stage_scene_takes.read_take_channels (a7ca337a) still "
+    "allows 65536 keys and needs the same bound")
 
 
 def read_bma_rotations(data):
     """Read ANSK quaternion keys, including the source interpolation flags.
 
-    Key limit (``MAX_CHANNEL_KEYS_RULE``): only a rotation channel with more than 65536 keys is refused; a take has
+    Key limit (``MAX_CHANNEL_KEYS_RULE``): only a rotation channel with more than 65535 keys is refused; a take has
     no key budget of its own. A joint whose rotation is bound twice in one take is refused on its own.
     """
     if not 24 <= len(data) <= bma._MAX_BYTES or data[:8] != b"ANHD\x0c\0\0\0":

@@ -131,16 +131,34 @@ class StageSpotlightMotionTests(unittest.TestCase):
 
     def test_key_limit_is_per_channel_like_the_original_16_bit_cursor(self):
         """MAX_CHANNEL_KEYS_RULE: a take with 80000 keys over two channels reads (it used to hit the 64000-key
-        material preview budget); a channel with 65537 keys is refused; a joint bound twice has its own message."""
-        self.assertEqual(motion.MAX_CHANNEL_KEYS, 65536)
+        material preview budget); a channel with 65535 keys reads; a channel with 65536 keys is refused, because
+        the original's key locator never leaves its forward scan there (16-bit cursor + 1 wraps to 0 at 0x4f0136
+        while count - 1 = 65535 at 0x4f0139); a joint bound twice has its own message."""
+        self.assertEqual(motion.MAX_CHANNEL_KEYS, 65535)
         take = motion.read_bma_rotations(_many_key_take([40_000, 40_000]))
         self.assertEqual({joint: len(keys) for joint, keys in take["rotations"].items()},
                          {"Pivot0": 40_000, "Pivot1": 40_000})
-        self.assertEqual(len(motion.read_bma_rotations(_many_key_take([65_536]))["rotations"]["Pivot0"]), 65_536)
-        with self.assertRaisesRegex(ValueError, "65537 keys, more than the 65536"):
-            motion.read_bma_rotations(_many_key_take([65_537]))
+        self.assertEqual(len(motion.read_bma_rotations(_many_key_take([65_535]))["rotations"]["Pivot0"]), 65_535)
+        with self.assertRaisesRegex(ValueError, "65536 keys, more than the 65535"):
+            motion.read_bma_rotations(_many_key_take([65_536]))
         with self.assertRaisesRegex(ValueError, "binds the rotation of joint 'Pivot' twice"):
             motion.read_bma_rotations(_many_key_take([2, 2], joints=["Pivot", "Pivot"]))
+
+    def test_key_limit_matches_the_original_locator_forward_scan(self):
+        """A literal model of the forward scan 0x4f0117..0x4f0165 (cursor at [rdi+0x22] = count - 1 as the
+        binary-search end path 0x4f0166/0x4f01a4 stores it, time past every key): it reaches the clamp exit
+        0x4f016e for every count up to MAX_CHANNEL_KEYS and spins for one key more."""
+        def scan_exits(count, steps=200_000):
+            last, eax = count - 1, count - 1          # 0x4f012c dec r8d; 0x4f0128 movzx eax, word [rdi+0x22]
+            for _ in range(steps):
+                ecx = eax + 1                         # 0x4f0130 lea ecx, [rax+1]
+                esi = ecx & 0xffff                    # 0x4f0136 movzx esi, cx
+                if last < esi:                        # 0x4f0139 cmp r8d, esi; jb 0x4f016e
+                    return True
+                eax = ecx                             # 0x4f0153; t >= key[esi] keeps looping (0x4f0155)
+            return False
+        self.assertTrue(all(scan_exits(count) for count in (1, 2, 1000, motion.MAX_CHANNEL_KEYS)))
+        self.assertFalse(scan_exits(motion.MAX_CHANNEL_KEYS + 1))
 
     def test_zero_length_clip_keeps_its_key_and_timing_limits(self):
         with self.assertRaisesRegex(ValueError, "key reference"):
