@@ -67,7 +67,7 @@ class StageSpecialControlTests(unittest.TestCase):
         self.assertEqual(rows[7]["conditionValue"], 4)
         self.assertNotIn("enabled", rows[0])
 
-    def test_brightness_command_maps_value_to_clamped_fade(self):
+    def test_brightness_command_clamps_only_the_fade(self):
         # Opcode 115 payload is u32 100 in the songs; the game reads the low signed word.
         events = [(0, 100, 0), (30, 1, 0), (60, 50, 0), (90, 0, 0), (120, 0xFFFF, 0)]
         rows = controls.read_monitor_commands(_monitor_timeline(events, opcode=115))
@@ -78,6 +78,11 @@ class StageSpecialControlTests(unittest.TestCase):
         self.assertEqual([row["appliesAtOnce"] for row in rows], [True, False, False, False, False])
         self.assertEqual((rows[1]["startFrame"], rows[1]["lengthFrames"]), (30, 4))
         self.assertEqual((rows[1]["startSeconds"], rows[1]["lengthSeconds"]), (0.5, 4 / 60))
+        self.assertEqual([row["fadeBrightness"] for row in rows], [1.0, 0.0, 49 / 99, 0.0, 0.0])
+        # The at-once path (start 0, eboot 0xbddbd) stores (value - 1) / 99 without clamping.
+        at_once = controls.read_monitor_commands(_monitor_timeline([(0, 0xFFFF, 0), (0, 200, 0)], opcode=115))
+        self.assertEqual([row["brightness"] for row in at_once], [-2 / 99, 199 / 99])
+        self.assertEqual([row["fadeBrightness"] for row in at_once], [0.0, 1.0])
         mixed = controls.read_monitor_commands(_monitor_timeline([(0, 0, 2)]))
         self.assertNotIn("brightness", mixed[0])
         self.assertEqual(mixed[0]["mode"], "movie")

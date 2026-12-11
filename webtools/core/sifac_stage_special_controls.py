@@ -14,7 +14,8 @@ _MONITOR_CONDITIONS = ("normal", "state4", "brightness")
 _MONITOR_MODES = ("original", "rendererTexture", "movie")
 # Opcode 115 is the same type-7 event with condition 2 (eboot 0x99b45 "movabs rsi, 0x200000007"); its
 # value is the signed word at payload +0 and its start and length are the command's own frame and
-# duration. Handler 0xbdc6d: brightness = (value - 1) / 99.0 (float at 0x5e91c0), clamped to 0..1.
+# duration. Handler 0xbdc6d: brightness = (value - 1) / 99.0 (float at 0x5e91c0); only the fade path
+# clamps it to 0..1 (0xbdd0f vmaxss / vblendvps with 1.0); the at-once path 0xbddbd stores it as is.
 _BRIGHTNESS_COMMAND = Struct("<h2x")
 
 
@@ -81,10 +82,13 @@ def _brightness_command(track, event, fps):
         raise ValueError("Invalid SIFAC monitor brightness payload.")
     value, = _BRIGHTNESS_COMMAND.unpack(payload)
     start, length = event["sourceFrame"], event["sourceDuration"]
+    raw = (value - 1) / 99.
+    faded = min(max(raw, 0.), 1.)
     return {"sourceTrack": track["id"], "sourceFrame": start, "sourceDuration": length,
             "sourceIndex": event["index"], "sourceOpcode": 115, "condition": "brightness",
             "conditionValue": 2, "appliesInNormalPlay": True, "selector": value, "mode": None,
-            "value": value, "brightness": min(max((value - 1) / 99., 0.), 1.),
+            "value": value, "brightness": raw if start == 0 else faded, "rawBrightness": raw,
+            "fadeBrightness": faded,
             "startFrame": start, "lengthFrames": length, "startSeconds": start / fps,
             "lengthSeconds": length / fps, "appliesAtOnce": start == 0}
 
@@ -98,10 +102,12 @@ def read_monitor_commands(raw, fps=60):
     3..9 the logo texture monitor_logo_NN with NN = selector - 3; other selectors are ignored.
 
     Opcode 115 rows are brightness fades (condition 2, no game-state gate): the game fades from the
-    current brightness to clamp((value - 1) / 99, 0, 1) over lengthFrames source frames, and applies
-    it at once when startFrame is 0 (also when the song is already past start + length or the length
-    is at most a quarter of an engine counter read through 0x38df00). Seconds use the stage
-    timeline clock of 60 frames per second.
+    current brightness to fadeBrightness = clamp((value - 1) / 99, 0, 1) over lengthFrames source
+    frames, and applies rawBrightness = (value - 1) / 99 at once, unclamped, when startFrame is 0
+    (also when the song is already past start + length or the length is at most a quarter of an
+    engine counter read through 0x38df00, which this reader cannot know). brightness is the value
+    the game writes when only startFrame decides. Source frames are 60 per second: the game turns
+    its millisecond clock into frames with / 1000 * 60 (0xc3a50, floats at 0x5e9610).
     """
     if not fps > 0:
         raise ValueError("Choose a positive SIFAC timeline frame rate.")
