@@ -41,6 +41,40 @@ _LL3MODEL_PROGRAM = re.compile(r"ll3model-([0-9]{8})")
 _ARCHIVE_ENV_PROGRAMS = {"sea-1000": False, "sea-1011": True, "water-00": True, "water-01": True, "water-11": True}
 _PROGRAM_ROWS = ("gEmissionByShader", "gEnvironmentByShader")
 
+UNBOUND_TEXTURE_RULE = (
+    "SIFAC named program texture without a file (r21 M8, M9): the program sampler loop (eboot 0x4624fa..0x462c10) "
+    "looks a named texture row up through 0x46e6e0 -> 0x4999c0 -> 0x499fb0 (the registered textures, then the "
+    "archives, both limited to the model's id list); a miss skips the bind (0x4626d3 -> 0x462a34), the same end "
+    "state as a row without a file name, with no substitute texture and no error, whatever the slot (tSpecularMap, "
+    "tMaskMap, tNormalMap, tLightMap, ...). Such a row is unbound like an absent name: its specular and environment "
+    "bindings are dropped and it is listed in unboundTextures")
+UNBOUND_TEXTURE_CONFIDENCE = "medium"
+UNBOUND_TEXTURE_REASON = (
+    "named program texture found in none of this stage PAC's texture.pac, gimmick_tex.pac or model textures: "
+    "unbound like an absent name; confidence medium because stage/stage_common.pac (eboot pack table 0xc0bb30) was "
+    "not checked")
+
+ENVIRONMENT_RULE = (
+    "SIFAC environment texture kind and water/sea environment term (r21 E1-E5). A tEnvMap texture is a cube only "
+    "when its BTX header byte 0x17 == 1 (eboot 0x4e8152..0x4e8165: flag 0x80 -> GNM type 0xb, else 2D type 9). "
+    "water-00 adds F * (env.rgb * gEnvironmentColor.xyz) * L with F = (1 - max(0, N.V))^5 * (1 - rim.w) + rim.w "
+    "(rim = gRimLightParameter) and L = saturate(ambient + directional + point); water-01 and water-11 also multiply "
+    "by tMaskMap.r; gEnvironmentColor.w is not read. sea-1011 uses the light-prepass diffuse and box projection "
+    "(vCubePos / vCubeSize); sea-1000 has no tEnvMap. Port actions: a cube binds (sea-1011 is ledgered: box "
+    "projection and prepass not realized); a 2D texture whose one level is a single texel value is that constant, "
+    "with CONSTANT_ENVIRONMENT_PREMISES; any other 2D texture is dropped and ledgered; no texture with "
+    "gEnvironmentColor.xyz = 0 is dropped exactly (the term is 0 for any finite sample); no texture with another "
+    "gEnvironmentColor is open")
+CONSTANT_ENVIRONMENT_PREMISES = (
+    "the sampler words of the tEnvMap row (b1a..b1d) do not select a border-colour clamp, which would return the "
+    "border colour instead of the texel: their meaning is unproven",
+    "a 2D texture under the program's cube-addressed sample returns an in-range texel: a GPU (ISA) behaviour that "
+    "was not emulated")
+# Water/sea pixel programs that sample tEnvMap: (tMaskMap.r factor, light prepass).
+_WATER_ENVIRONMENT = {"water-00": (False, False), "water-01": (True, False), "water-11": (True, False),
+                      "sea-1011": (False, True)}
+_ENV_SLOT = "tEnvMap"
+
 
 @lru_cache(maxsize=1)
 def decoder_modules():
@@ -223,8 +257,157 @@ def _texture_files(packs, native):
     return files
 
 
-def _stage_textures(files, model, btx, png, *, specular_slots=(), effect_slots=()):
-    slots = {name for material in model.materials for name in (material.diffuse_tex, material.normal_tex) if name}
+def _texture_kind(key, files, embedded):
+    """"cube", "2d" or "missing" for a texture key (``ENVIRONMENT_RULE``: a cube only when BTX byte 0x17 == 1)."""
+    if key in embedded:
+        return "cube" if embedded[key].cube else "2d"
+    if key not in files:
+        return "missing"
+    raw = files[key]
+    if len(raw) < 40 or not raw.startswith(b"btx\0"):
+        raise ValueError("Invalid SIFAC stage texture header.")
+    return "cube" if raw[0x17] == 1 else "2d"
+
+
+def _single_texel(key, files, btx, png):
+    """The RGBA8 value of a 2D stage texture whose every stored texel of every stored level is that one value, else
+    None. BTX byte 18 counts the levels after the first; a BC7 texture must hold exactly those levels and each is
+    decoded; another format counts only with one level. A model-embedded texture is not checked (None)."""
+    if key not in files:
+        return None
+    raw = files[key]
+    width, height = struct.unpack_from("<HH", raw, 8)
+    if not 0 < width * height <= _MAX_TEXTURE_PIXELS:
+        raise ValueError("The SIFAC stage textures exceed the preview limit.")
+    if raw[16] != 13:
+        if raw[18]:
+            return None
+        with Image.open(BytesIO(_decode_texture(raw, width, height, btx, png)), formats=["PNG"]) as image:
+            levels = [image.convert("RGBA").tobytes()]
+    else:
+        offset = struct.unpack_from("<I", raw, 24)[0]
+        sizes = [(max(1, width >> level), max(1, height >> level)) for level in range(raw[18] + 1)]
+        lengths = [((w + 3) // 4) * ((h + 3) // 4) * 16 for w, h in sizes]
+        if not 40 <= offset or offset + sum(lengths) != len(raw):
+            return None
+        levels = []
+        for (w, h), length in zip(sizes, lengths):
+            # The decoder Pillow uses for DXGI_FORMAT_BC7_UNORM, as the cube and 2D BC7 paths.
+            with Image.frombytes("RGBA", (((w + 3) // 4) * 4, ((h + 3) // 4) * 4), raw[offset:offset + length],
+                                 "bcn", (7, "BC7")) as image:
+                levels.append(image.crop((0, 0, w, h)).tobytes())
+            offset += length
+    texels = {level[at:at + 4] for level in levels for at in range(0, len(level), 4)}
+    return list(texels.pop()) if len(texels) == 1 else None
+
+
+def _unbind_missing_textures(material_colors, files, embedded):
+    """Apply ``UNBOUND_TEXTURE_RULE`` to the stage materials (in place) and return the unbound rows.
+
+    Every named MAD program texture (``madTextures``) whose file is in neither the stage texture packs nor the model
+    goes to the material's ``unboundTextures`` [{"shader", "slot", "texture", "confidence", "reason"}]; its
+    ``specularTexture``, ``specularMapByShader`` and ``environmentTexture`` bindings are dropped, as for an absent
+    name. ``madTextures`` keeps the stored rows.
+    """
+    rows = []
+    for name, source in sorted(material_colors.items()):
+        if source.get("bmlRecords") == []:
+            continue  # MAD-only: no draw.
+        missing = [row for row in source.get("madTextures", ())
+                   if _texture_name(row["texture"]) not in files and _texture_name(row["texture"]) not in embedded]
+        if not missing:
+            continue
+        keys = {_texture_name(row["texture"]) for row in missing}
+        source["unboundTextures"] = [{**row, "confidence": UNBOUND_TEXTURE_CONFIDENCE,
+                                      "reason": UNBOUND_TEXTURE_REASON} for row in missing]
+        for key in ("specularTexture", "environmentTexture"):
+            if key in source and _texture_name(source[key]) in keys:
+                del source[key]
+        if "specularMapByShader" in source:
+            kept = [row for row in source["specularMapByShader"] if _texture_name(row["texture"]) not in keys]
+            if kept:
+                source["specularMapByShader"] = kept
+            else:
+                del source["specularMapByShader"]
+        rows.extend({"material": name, **row} for row in source["unboundTextures"])
+    return rows
+
+
+def _environment_plan(source, files, embedded, btx, png):
+    """The environment term of a stage material (``ENVIRONMENT_RULE``), or None when its pixel program is not a
+    water/sea program that samples tEnvMap and it binds no ll3model environment texture.
+
+    {"program", "family", "texture" (the MAD tEnvMap name or None), "textureKind" ("cube", "2d", "missing" or None),
+    "environmentColor" / "rimLight" (the program's gEnvironmentColor / gRimLightParameter rgba or None), "action"
+    ("bind", "constant", "drop" or "open"), "exact" (the action reproduces the source term; None when the r21 rules do
+    not cover the program), "reason", "premises"}; water/sea programs add "rimFresnelF0" (rim.w), "maskFactor" and
+    "lightPrepass"; "constant" adds "constantRgba8" and "constantRgba".
+    """
+    fragments = [row["shader"] for row in source.get("madPrograms", ()) if row["kind"] == "fragment"]
+    if len(fragments) != 1 or source.get("bmlRecords") == []:
+        return None
+    program = fragments[0]
+    family = sifac_stage_emission.program_family(program)
+    texture = next((row["texture"] for row in source.get("madTextures", ())
+                    if row["shader"] == program and row["slot"] == _ENV_SLOT), None)
+    water = program in _WATER_ENVIRONMENT
+    if not water and (family != "ll3model" or texture is None or environment_program_samples(source) is not True):
+        return None
+    key = _texture_name(texture) if texture is not None else None
+    kind = None if key is None else _texture_kind(key, files, embedded)
+    colors = {}
+    for slot, field in (("gEnvironmentByShader", "environmentColor"), ("gRimLightByShader", "rimLight")):
+        rows = [row["rgba"] for row in source.get(slot, ()) if row["shader"] == program]
+        colors[field] = rows[0] if len(rows) == 1 else None
+    plan = {"program": program, "family": family, "texture": texture, "textureKind": kind, **colors,
+            "premises": []}
+    if not water:
+        if kind == "cube":
+            plan.update(action="bind", exact=None, reason="ll3model environment cube (outside the r21 water rules)")
+        else:
+            plan.update(action="drop", exact=False,
+                        reason=f"ll3model environment texture is {kind}: the 2D or missing environment reflection "
+                               "(coverage env_2d_reflection) is not realized")
+        return plan
+    mask, prepass = _WATER_ENVIRONMENT[program]
+    rim, env = colors["rimLight"], colors["environmentColor"]
+    plan.update(rimFresnelF0=rim[3] if rim is not None else None, maskFactor=mask, lightPrepass=prepass)
+    if env is None or rim is None:
+        plan.update(action="open", exact=False,
+                    reason="the program has no single gEnvironmentColor or gRimLightParameter row")
+    elif kind == "cube" and prepass:
+        plan.update(action="drop", exact=False,
+                    reason="sea-1011 box projection (vCubePos / vCubeSize) and light-prepass diffuse are not realized")
+    elif kind == "cube":
+        plan.update(action="bind", exact=True, reason="environment cube")
+    elif kind == "2d":
+        texel = _single_texel(key, files, btx, png)
+        if texel is None:
+            plan.update(action="drop", exact=False,
+                        reason="a 2D texture with more than one texel value under the cube-addressed sample: what the "
+                               "GPU returns is unproven")
+        else:
+            plan.update(action="constant", exact=False, constantRgba8=texel,
+                        constantRgba=[sifac_stage_emission._float32(value / 255) for value in texel],
+                        reason="a 2D texture of one texel value under the cube-addressed sample",
+                        premises=list(CONSTANT_ENVIRONMENT_PREMISES))
+    elif all(value == 0 for value in env[:3]):
+        plan.update(action="drop", exact=True,
+                    reason="no environment texture and gEnvironmentColor.xyz = 0: the term is 0 for any finite sample")
+    else:
+        plan.update(action="open", exact=False,
+                    reason="no environment texture and gEnvironmentColor.xyz is not 0: the value the unbound sampler "
+                           "returns is open")
+    return plan
+
+
+def _stage_textures(files, model, btx, png, *, specular_slots=(), effect_slots=(), unbound=()):
+    """Decode the textures the stage draws. ``unbound`` (texture keys, ``UNBOUND_TEXTURE_RULE``): normal-map names
+    that stay unbound and are not reported as missing."""
+    unbound = set(unbound)
+    slots = {material.diffuse_tex for material in model.materials if material.diffuse_tex}
+    slots.update(material.normal_tex for material in model.materials
+                 if material.normal_tex and _texture_name(material.normal_tex) not in unbound)
     specular_slots = set(specular_slots)
     images, notes, decoded = {}, [], {}
     embedded = {_texture_name(name): image for name, image in model.embedded_textures.items()}
@@ -581,6 +764,12 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
 
     ``bc7_reserved`` (default ``"pillow"`` = the previous behaviour; A12b): the reserved-mode BC7 block rule of the
     returned ``cubeTextures`` (``sifac_stage_cube``: ``"zero"`` decodes such blocks to RGBA (0, 0, 0, 0)).
+
+    ``unboundTextures``: the named program textures with no file (``UNBOUND_TEXTURE_RULE``), each {"material",
+    "shader", "slot", "texture", "confidence", "reason"}; their material keeps them in ``unboundTextures`` and loses
+    the matching specular / environment bindings. ``environmentPlans``: name -> the material's ``environment``
+    (``_environment_plan``, ``ENVIRONMENT_RULE``). Only BTX cubes (header byte 0x17 == 1) are decoded into
+    ``cubeTextures``; a 2D environment texture is described by its plan instead.
     """
     from . import sifac_native_stage, sifac_stage_cube
 
@@ -595,18 +784,41 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
         model = _stage_model(packs, native, bmarc, material_colors=material_colors, notes=notes,
                              **({"bind_palettes": palettes} if skinned_draws else {}))
         files = _texture_files(packs, native)
+        embedded = {_texture_name(name): texture for name, texture in model.embedded_textures.items()}
+        unbound = _unbind_missing_textures(material_colors, files, embedded)
+        unbound_keys = {_texture_name(row["texture"]) for row in unbound}
         spotlight_slots = ("spotlight",) if "spotlight" in files and any(cue["kind"] == 3 for cue in cues) else ()
-        specular_slots = {material.specular_tex for material in model.materials if material.specular_tex}
+        specular_slots = {material.specular_tex for material in model.materials
+                          if material.specular_tex and _texture_name(material.specular_tex) not in unbound_keys}
         specular_slots.update(binding["texture"] for material in material_colors.values()
                               for binding in material.get("specularMapByShader", []))
         images, _, texture_notes = _stage_textures(files, model, btx, png, specular_slots=specular_slots,
-                                                  effect_slots=spotlight_slots)
+                                                  effect_slots=spotlight_slots, unbound=unbound_keys)
         notes[:0] = texture_notes
+        if unbound:
+            notes.append("Named program textures not in the stage PAC stay unbound (confidence medium: "
+                         "stage_common.pac not checked): " + ", ".join(
+                             f"{row['material']} {row['slot']} {row['texture']}" for row in unbound))
+        environment = {}
+        for name, source in sorted(material_colors.items()):
+            plan = _environment_plan(source, files, embedded, btx, png)
+            if plan is not None:
+                source["environment"] = environment[name] = plan
+        ledgered = [f"{name} ({plan['action']}: {plan['reason']})" for name, plan in environment.items()
+                    if plan["exact"] is False]
+        if ledgered:
+            notes.append("Environment terms not realized exactly: " + "; ".join(ledgered))
+        repeated = [f"{name} (MATE " + ", ".join(str(row["mate"]) for row in source["repeatedName"]["programLessRecords"])
+                    + ")" for name, source in sorted(material_colors.items()) if "repeatedName" in source]
+        if repeated:
+            notes.append("Repeated MATE names: the first record owns the name, its MAD settings and takes; the later "
+                         "records draw with the program-less lit builtin shader, which is not decoded: "
+                         + ", ".join(repeated))
         specular = {_texture_name(name): images[name] for name in sorted(specular_slots) if name in images}
         cubes = {}
         for name in sorted({_texture_name(material.env_tex) for material in model.materials if material.env_tex and (
                 material.name not in material_colors or "environmentTexture" in material_colors[material.name])}):
-            if name in files:
+            if name in files and _texture_kind(name, files, {}) == "cube":
                 try:
                     cubes[name] = sifac_stage_cube.decode_btx_cube(
                         files[name], expected_name=name,
@@ -629,7 +841,8 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
         raise ValueError(str(error)) from error
     return {**stage, "sha256": digest, "motionTakes": motions, "materialTakes": material_takes,
             "motionTakeChannels": sifac_native_stage.motion_take_channels(motions), "sourceCues": cues, "sourceLighting": lighting, "sourceMaterialEmission": material_colors,
-            "cubeTextures": cubes, "specularTextures": specular,
+            "cubeTextures": cubes, "specularTextures": specular, "unboundTextures": unbound,
+            "environmentPlans": environment,
             "sourceSpotlights": spotlights, "sourceSpotlightRotations": spotlight_rotations,
             "spotlightTexture": images.get("spotlight") if spotlight_slots else None,
             "notes": notes}

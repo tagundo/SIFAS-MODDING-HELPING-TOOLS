@@ -212,3 +212,52 @@ def standard_beam(words):
     return {"rayCount": count, "tilt": tilt, "rotation": rotation, "spread": spread,
             "nearWidth": near, "farWidth": far, "length": length, "visibleInterval": interval,
             "color": [(rgba >> (byte * 8)) & 255 for byte in range(4)], "farAlpha": words[8] >> 24}
+
+
+POINT_LIGHT_RULE = (
+    "SIFAC stage point lights by draw path (r21 E6-E10). Forward path (water-00/01/11 and blended lit ll3model "
+    "variants): SetLights 0x482880 packs up to 4 lights, and record +0x48/+0x4c are zeroed (0x482a06), so the spot "
+    "block the 1.0472 word enables computes NaN, clamped to 0 (DX10_CLAMP): the forward point term is 0 and these "
+    "draws get no point light. Prepass path (opaque lit ll3model, prepass key bit 9, and sea-1011): the prepass gather "
+    "(0x457e00, mask 0xffffffff, max 0x7fffffff, flags 0x207) has no count cap, no per-draw selection and no "
+    "distance sort; it renders every light that is active (+0xac & 1, intensity +0xd0 > 0, rangeMax +0x7c > 0; "
+    "0x4859f0), inside the camera frustum (+0xb0 == 0, sphere test 0x4577e0) and in a non-zero group (gather loop "
+    "0x487527). In all 30 stages every point light is in group 1; only st009 has more than 2 (5). Inferences, not "
+    "traced: a light with distance exponent a = 0 adds nothing on the prepass path either (inherited from the forward "
+    "formula; the prepass point programs are not in the supplied archives) and is skipped; skipping the frustum test "
+    "changes nothing, because a culled light's sphere covers no visible pixel; which LGT fields feed the engine's "
+    "enable (+0xac), intensity (+0xd0) and range (+0x7c) words is not traced, so every point light in a non-zero "
+    "group with LGT rangeMax > 0 counts as active; prepass key bit 9 for opaque lit "
+    "ll3model draws is inferred (ANALYSIS2 7.1). The per-pixel prepass point formula is not known")
+# Pixel programs outside ll3model whose point-light path is decoded (POINT_LIGHT_RULE).
+_POINT_LIGHT_PROGRAMS = {"water-00": "forward", "water-01": "forward", "water-11": "forward", "sea-1011": "prepass"}
+
+
+def point_light_route(fragment_program, render_state):
+    """The point-light path of a draw (``POINT_LIGHT_RULE``): "prepass" (every active group light), "forward" (none:
+    the forward point term is 0), "unlit" (an ll3model draw without the lighting flag: none) or None when the path is
+    not decoded (another program, a program-less draw, or an ll3model blend preset outside the table).
+
+    ``render_state`` is ``sifac_stage_emission.decode_mad_render_state`` of the draw's MAD row (only read for
+    ll3model programs).
+    """
+    if fragment_program in _POINT_LIGHT_PROGRAMS:
+        return _POINT_LIGHT_PROGRAMS[fragment_program]
+    if fragment_program is None or not fragment_program.startswith("ll3model-") or render_state["blend"] is None:
+        return None
+    if not render_state["lit"]:
+        return "unlit"
+    return "forward" if render_state["blend"]["enabled"] else "prepass"
+
+
+def draw_point_lights(records, route):
+    """The parsed LGT point lights a draw on ``route`` receives, in source order (``POINT_LIGHT_RULE``): for
+    "prepass" every point light with a non-zero group, rangeMax > 0 and distance exponent a != 0; [] for "forward"
+    and "unlit". A route of None is refused."""
+    if route is None:
+        raise ValueError("The point-light path of this SIFAC draw is not decoded.")
+    if route != "prepass":
+        return []
+    return [record["light"] for record in records if record.get("light", {}).get("kind") == "point"
+            and record["light"]["groupMask"] != 0 and record["light"]["rangeMax"] > 0
+            and record["light"]["attenuation"] != 0]

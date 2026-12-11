@@ -46,6 +46,7 @@ def _mad():
     pack_into("<h", data, shader + 16, -1)
     pack_into("<I", data, shader + 48 + 4, names + 12)
     pack_into("<h", data, shader + 48 + 16, 0)
+    data[shader + 48 + 20] = 2  # fragment program
     data[shader + 48 + 21] = 2
     pack_into("<I", data, prop, names + 18)
     pack_into("<4f", data, prop + 16, 3.5, .25, 2., .75)
@@ -105,6 +106,7 @@ class StageEmissionTests(unittest.TestCase):
             "vEmissionRgba": list(unpack("<4f", pack("<4f", 0, 64 / 255, 128 / 255, 192 / 255))),
             "vModifierRgba8": [3, 5, 7, 11],
             "vModifierRgba": list(unpack("<4f", pack("<4f", 3 / 255, 5 / 255, 7 / 255, 11 / 255))),
+            "madPrograms": [{"shader": "vertex", "kind": "vertex"}, {"shader": "pixel", "kind": "fragment"}],
             "gEmissionByShader": [{"shader": "pixel", "rgba": [3.5, .25, 2., .75]}],
             "gEnvironmentByShader": [{"shader": "pixel", "rgba": [42., 42., 42., 42.]}],
         }})
@@ -178,18 +180,79 @@ class StageEmissionTests(unittest.TestCase):
         bulb_values, other_values = (emission._read_bml_materials(_bml_records([row], []))["bulb"]
                                      for row in (bulb, other))
         materials = emission._read_bml_materials(data)
+        reason = emission.PROGRAM_LESS_RECORD_REASON
         self.assertEqual(materials["lamp"], {**single, "bmlRecords": [{"mate": 0, "draws": [1]},
-                                                                      {"mate": 2, "draws": [4]}]})
+                                                                      {"mate": 2, "draws": [4]}],
+                                             "repeatedName": {"owner": {"mate": 0, "draws": [1]}, "programLessRecords": [
+                                                 {"mate": 2, "draws": [4], "reason": reason}]}})
         self.assertEqual(materials["bulb"], {
             "vModifierRgba8": [5, 5, 5, 5], "vModifierRgba": bulb_values["vModifierRgba"],
-            "bmlVariants": [{"mate": 1, "draws": [0, 3], **bulb_values}, {"mate": 3, "draws": [2], **other_values}]})
+            "bmlVariants": [{"mate": 1, "draws": [0, 3], **bulb_values}, {"mate": 3, "draws": [2], **other_values}],
+            "repeatedName": {"owner": {"mate": 1, "draws": [0, 3]},
+                             "programLessRecords": [{"mate": 3, "draws": [2], "reason": reason}]}})
 
+        # The ANMT match loop binds the first record of a repeated name (REPEATED_MATE_RULE).
         take = {"name": "lights", "fps": 60, "endFrame": 60,
                 "tracks": [{"material": "lamp", "channels": [{"code": 9, "frames": [0.], "values": [[1., 1., 1.]]}]}]}
-        for name in ("lamp", "bulb"):
+        for name, owner in (("lamp", {"mate": 0, "draws": [1]}), ("bulb", {"mate": 1, "draws": [0, 3]})):
             take["tracks"][0]["material"] = name
-            with self.assertRaisesRegex(ValueError, "several BML records"):
-                emission._emission_takes(materials, [take])
+            binding = emission._emission_takes(materials, [take])["lights"]["bindings"][name]
+            self.assertEqual(binding, {"channels": [9], "curves": take["tracks"][0]["channels"], "emissionRgb": [],
+                                       "ownerRecord": owner})
+        take["tracks"][0]["material"] = "lamp"
+        self.assertNotIn("ownerRecord", emission._emission_takes({"lamp": single}, [take])["lights"]["bindings"]["lamp"])
+
+    def test_later_records_of_a_repeated_name_get_the_constructor_default_render_state(self):
+        bulb = ("bulb", (10, 20, 30, 255), (5, 5, 5, 5))
+        mad = bytearray(_mad())
+        mad[316:320] = b"bulb"  # The fixture MAD row names "lamp"; rename it to the repeated name.
+        materials = emission.read_model_materials(_bml_records([bulb, bulb, bulb], [0, 1, 2]), bytes(mad))
+        source = materials["bulb"]
+        self.assertEqual(source["repeatedName"]["owner"], {"mate": 0, "draws": [0]})
+        later = source["repeatedName"]["programLessRecords"]
+        self.assertEqual([row["mate"] for row in later], [1, 2])
+        for row in later:
+            self.assertEqual(row["renderState"], emission.default_render_state(0, 0))
+            state = emission.decode_mad_render_state(row["renderState"])
+            self.assertEqual((state["programLess"], state["blendPreset"], state["blend"]["enabled"], state["lit"],
+                              state["fog"], state["alphaTest"], state["priority"], state["list"],
+                              state["undecodedFlags"]),
+                             (True, 1, False, True, False, {"enabled": False, "compare": 6, "reference": 127}, 0x80, 1,
+                              0))
+        # The MAD programs and uniforms are the name's (the first record's) only.
+        self.assertEqual(source["madPrograms"], [{"shader": "vertex", "kind": "vertex"},
+                                                 {"shader": "pixel", "kind": "fragment"}])
+
+    def test_mad_modifier_override_replaces_the_mate_modifier_of_the_first_record(self):
+        def mad(name, flags, floats):
+            data = bytearray(_mad())
+            data[316:320] = name
+            pack_into("<I", data, 60 + 8, flags)
+            pack_into("<4f", data, 60 + 0x3c, *floats)
+            return bytes(data)
+
+        floats = (1., .5, -3., 2.)
+        packed = [emission._packed_component(value) for value in floats]
+        self.assertEqual(packed, [255, 128, 0, 255])
+        lamp = emission.read_model_materials(_bml(), mad(b"lamp", 0x200, floats))["lamp"]
+        self.assertEqual(lamp["vModifierRgba8"], packed)
+        self.assertEqual(lamp["vModifierRgba"], list(unpack("<4f", pack("<4f", *(value / 255 for value in packed)))))
+        self.assertEqual(lamp["madModifierOverride"], {"rgba": list(floats), "bmlRgba8": [3, 5, 7, 11]})
+        self.assertEqual(lamp["vEmissionRgba8"], [0, 64, 128, 192])
+        # Without the bit the floats are ignored and the MATE modifier stays.
+        plain = emission.read_model_materials(_bml(), mad(b"lamp", 0, floats))["lamp"]
+        self.assertEqual((plain["vModifierRgba8"], "madModifierOverride" in plain), ([3, 5, 7, 11], False))
+        # The st009 'Brown' case: (1, 1, 1, 1) over MATE (94, 43, 15, 255) gives white.
+        brown = ("lamp", (0, 0, 0, 255), (94, 43, 15, 255))
+        white = emission.read_model_materials(_bml_records([brown], [0]), mad(b"lamp", 0x200, (1., 1., 1., 1.)))
+        self.assertEqual(white["lamp"]["vModifierRgba8"], [255, 255, 255, 255])
+        self.assertEqual(white["lamp"]["vModifierRgba"], [1., 1., 1., 1.])
+        # A repeated name: only the first record gets the MAD row, so the records now differ.
+        repeated = emission.read_model_materials(_bml_records([brown, brown], [0, 1]),
+                                                 mad(b"lamp", 0x200, (1., 1., 1., 1.)))["lamp"]
+        self.assertEqual([row["vModifierRgba8"] for row in repeated["bmlVariants"]], [[255] * 4, [94, 43, 15, 255]])
+        self.assertNotIn("vModifierRgba8", repeated)
+        self.assertNotIn("madModifierOverride", repeated["bmlVariants"][1])
 
     def test_repeated_bml_names_compare_their_texture_strings_including_empty_ones(self):
         lamp = ("lamp", (1, 2, 3, 255), (9, 9, 9, 9), "")
@@ -202,6 +265,7 @@ class StageEmissionTests(unittest.TestCase):
     def test_mad_material_without_a_bml_record_is_kept_with_a_note_and_left_unbound(self):
         materials = emission.read_model_materials(_bml_records([("bulb", (0, 0, 0, 0), (0, 0, 0, 0))], [0]), _mad())
         self.assertEqual(materials["lamp"], {
+            "madPrograms": [{"shader": "vertex", "kind": "vertex"}, {"shader": "pixel", "kind": "fragment"}],
             "gEmissionByShader": [{"shader": "pixel", "rgba": [3.5, .25, 2., .75]}],
             "gEnvironmentByShader": [{"shader": "pixel", "rgba": [42., 42., 42., 42.]}],
             "bmlRecords": [], "note": "This MAD material has no BML MATE record, so no stage draw uses it."})

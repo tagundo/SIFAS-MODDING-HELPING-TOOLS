@@ -4,7 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import random
-from struct import pack, unpack
+from struct import pack, pack_into, unpack
 import unittest
 
 from webtools.core import sifac_stage_emission as emission
@@ -220,6 +220,106 @@ class RepeatedMateNameTests(unittest.TestCase):
         self.assertNotIn("uvOffset", a)
         self.assertEqual([str(row["uvOffset"][0]) for row in a["bmlVariants"]], ["0.0", "-0.0"])
         self.assertEqual([row["draws"] for row in a["bmlVariants"]], [[], []])
+
+
+def _mad_programs(materials):
+    """A MAD of materials [(name, [(program, kind byte)])]: each material binds its own program rows."""
+    shaders = [program for _, programs in materials for program in programs]
+    material, shader = 60, 60 + 0x60 * len(materials)
+    names = shader + 0x30 * len(shaders)
+    data = bytearray(names)
+    data[:8] = b"mad\x00200\0"
+    pack_into("<H", data, 10, len(materials))
+    pack_into("<I", data, 24, material)
+    pack_into("<HHH", data, 40, 0, len(shaders), 0)
+    pack_into("<III", data, 48, 0, shader, 0)
+    text, first = bytearray(), 0
+    for index, (name, programs) in enumerate(materials):
+        pack_into("<I", data, material + 0x60 * index + 4, names + len(text))
+        pack_into("<HB", data, material + 0x60 * index + 0x24, first, len(programs))
+        text += name.encode() + b"\0"
+        first += len(programs)
+    for index, (program, kind) in enumerate(shaders):
+        pack_into("<I", data, shader + 0x30 * index + 4, names + len(text))
+        data[shader + 0x30 * index + 20] = kind
+        text += program.encode() + b"\0"
+    return bytes(data + text)
+
+
+class ProgramUvTests(unittest.TestCase):
+    """r21 M10/M11: which MATE texcoord components each vertex program applies (UV_PROGRAM_RULE)."""
+
+    def test_components_per_vertex_program(self):
+        rows = {program: uv.program_uv_components(program) for program in (
+            "ll3model-000", "ll3model-130", "ll3model_nofog-00", "ll3monitor", "water", "sea", "fur_simple-0")}
+        self.assertEqual({program: (row["family"], row["offset"], row["scale"], row["decoded"])
+                          for program, row in rows.items()},
+                         {"ll3model-000": ("ll3model", True, True, True), "ll3model-130": ("ll3model", True, True, True),
+                          "ll3model_nofog-00": ("ll3model_nofog", True, True, True),
+                          "ll3monitor": ("ll3monitor", True, False, True), "water": ("water", True, False, True),
+                          "sea": ("sea", True, False, True), "fur_simple-0": ("fur_simple", False, False, True)})
+        self.assertEqual(uv.program_uv_components(None), {"vertexProgram": None, "family": "builtin", "offset": True,
+                                                          "scale": True, "decoded": False})
+        for program in ("ll3model", "ll3model-002", "water-00", "toon-000", "fur_simple-1", ""):
+            with self.assertRaisesRegex(ValueError, "not decoded"):
+                uv.program_uv_components(program)
+
+    def test_ignored_components_become_the_identity(self):
+        fur = uv.program_uv([-0.0, 0.0], [8.0, 8.0], "fur_simple-0")
+        self.assertEqual((fur["uvOffset"], fur["uvScale"], fur["ignored"]), ([0.0, 0.0], [1.0, 1.0], ["scale"]))
+        self.assertTrue(uv.is_identity(uv.main_tex_st(fur["uvOffset"], fur["uvScale"])))
+        monitor = uv.program_uv([-1.0, 1.0], [2.0, 1.0], "ll3monitor")
+        self.assertEqual((monitor["uvOffset"], monitor["uvScale"], monitor["ignored"]),
+                         ([-1.0, 1.0], [1.0, 1.0], ["scale"]))
+        model = uv.program_uv([0.5, 0.25], [3.0, 2.0], "ll3model-030")
+        self.assertEqual((model["uvOffset"], model["uvScale"], model["ignored"]), ([0.5, 0.25], [3.0, 2.0], []))
+        builtin = uv.program_uv([0.5, 0.25], [3.0, 2.0], None)
+        self.assertEqual((builtin["uvOffset"], builtin["uvScale"], builtin["decoded"]), ([0.5, 0.25], [3.0, 2.0], False))
+        # tc = uv + ofs is the RULE formula with scale (1, 1).
+        for u, v in ((0.25, 0.75), (-3.5, 12.0)):
+            self.assertEqual(source_tc(u, v, (-1.0, 1.0), (1.0, 1.0)), (_f32(u - 1.0), _f32(v + 1.0)))
+
+    def test_read_mate_uv_takes_the_vertex_program_of_the_mad_row(self):
+        data = _with_draws(_bml([("floor", (0, 0), (8, 8), (0, 0)), ("screen", (-1, 1), (1, 1), (0, 0)),
+                                 ("bulb", (0, 0), (2, 2), (0, 0)), ("bulb", (0, 0), (2, 2), (0, 0)),
+                                 ("plain", (0, 0), (4, 4), (0, 0))]), [0, 1, 2, 3, 4])
+        mad = _mad_programs([("floor", [("fur_simple-0", 0), ("fur_simple-10000", 2)]),
+                             ("screen", [("ll3monitor", 0), ("ll3monitor", 2)]),
+                             ("bulb", [("ll3model-000", 0), ("ll3model-00000000", 2)]), ("plain", [])])
+        self.assertNotIn("programRule", uv.read_mate_uv(data))
+        out = uv.read_mate_uv(data, mad)
+        self.assertEqual(out["programRule"], uv.UV_PROGRAM_RULE)
+        rows = out["materials"]
+        self.assertEqual((rows["floor"]["programUv"]["uvScale"], rows["floor"]["programUv"]["ignored"]),
+                         ([1.0, 1.0], ["scale"]))
+        self.assertEqual(rows["screen"]["programUv"]["family"], "ll3monitor")
+        self.assertEqual(rows["plain"]["programUv"]["family"], "builtin")
+        self.assertNotIn("programUv", rows["bulb"])
+        self.assertEqual([(row["mate"], row["programUv"]["vertexProgram"]) for row in rows["bulb"]["bmlRecords"]],
+                         [(2, "ll3model-000"), (3, None)])
+        with self.assertRaisesRegex(ValueError, "several vertex programs"):
+            uv.read_mate_uv(data, _mad_programs([("floor", [("ll3model-000", 0), ("ll3model-010", 0)])]))
+
+
+@unittest.skipUnless(_PACS, "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class StageProgramUvTests(unittest.TestCase):
+    def test_only_st008_s08_bgyuka_mt_has_a_non_identity_component_its_program_ignores(self):
+        """r21 M10: every bound vertex program of the 30 stages is decoded; the one ignored non-identity MATE
+        component is st008 s08_BGyuka_mt's scale (8, 8) under fur_simple-0, so its UVs stay as stored."""
+        ignored, families = [], set()
+        stages = sorted(Path(_PACS).glob("st*.pac"))
+        self.assertEqual(len(stages), 30)
+        for pac in stages:
+            members = source.read_model_members(pac)
+            for name, row in uv.read_mate_uv(members["bml"], members["mad"])["materials"].items():
+                for record in [row] if "programUv" in row else row.get("bmlRecords", row.get("bmlVariants")):
+                    found = record["programUv"]
+                    families.add(found["family"])
+                    if found["ignored"]:
+                        ignored.append((pac.stem, name, found["vertexProgram"], found["ignored"]))
+        self.assertEqual(ignored, [("st008", "s08_BGyuka_mt", "fur_simple-0", ["scale"])])
+        self.assertEqual(families, {"ll3model", "ll3model_nofog", "ll3monitor", "water", "sea", "fur_simple",
+                                    "builtin"})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Read and schedule the source color inputs used by PS4 SIFAC stage materials."""
 
 from math import isfinite
+import re
 from struct import Struct, unpack_from
 
 from .sifac_stage_lighting import _sections
@@ -10,7 +11,8 @@ _CHUNK = Struct("<4sII")
 _FLOAT = Struct("<f")
 _RGBA = Struct("<4f")
 _IMAGE_COLOR_PALETTE = "s_imageColorEmission"
-_SHADER_COLORS = {"gEmissionColor": "gEmissionByShader", "gEnvironmentColor": "gEnvironmentByShader"}
+_SHADER_COLORS = {"gEmissionColor": "gEmissionByShader", "gEnvironmentColor": "gEnvironmentByShader",
+                  "gRimLightParameter": "gRimLightByShader"}
 _SPECULAR_PARAM = "vSpecularParamFs"
 _SPECULAR_MAP = "tSpecularMap"
 _MAX_MATERIALS = 4096
@@ -18,6 +20,35 @@ _MAX_NAME_BYTES = 256
 _MAX_MODEL_BYTES = 128 * 1024 * 1024
 _MAX_MAD_BYTES = 8 * 1024 * 1024
 _MAD_ONLY_NOTE = "This MAD material has no BML MATE record, so no stage draw uses it."
+# MAD shader row byte +20 (sifac_shader_table.KIND): 0 vertex program, 2 fragment program.
+_PROGRAM_KINDS = {0: "vertex", 2: "fragment"}
+_PROGRAM_FAMILY = re.compile(r"(ll3model_nofog|ll3model|ll3monitor|fur_simple|water|sea)(?:-[0-9]+)?")
+
+MODIFIER_OVERRIDE_FLAG = 0x200
+MODIFIER_OVERRIDE_RULE = (
+    "SIFAC MAD w2 0x200 (r21 M1-M3; eboot 4a4205fe model loader 0x45e900, MAD row loop 0x461a0f..0x462d24, its only "
+    "0x200 test at 0x461dee/0x461df1): the row's four f32 at +0x3c, +0x40, +0x44, +0x48 are packed to RGBA8, R in the "
+    "low byte, each byte x > 1.0 ? 0xff : low8(f32(f32(max(0, x) * 0.99609375) + 32768.0)) (0x461dfc..0x461ecd, the "
+    "_packed_component formula), and stored at M+0x58 = vModifierColor, after the BML MATE +0x18 value the MATE fill "
+    "wrote there (0x460ad2/0x460ad8; the order rests on static control flow: the MAD loop is entered only after the "
+    "MATE fill and has no edge back to it). The path writes no blend, cull, depth, alpha-test, sort or list field "
+    "(proven for the loader loop; later readers of the row word were not searched). Source data: every 0x200 row "
+    "(st004, st005, st009, st019, st109) stores (1, 1, 1, 1), so only st009 'Brown' changes (MATE 94,43,15,255 -> "
+    "255,255,255,255)")
+
+REPEATED_MATE_RULE = (
+    "SIFAC repeated BML MATE names (r21 M5-M7; st102-st104 light_bulb and move_head_01): every MATE record becomes its "
+    "own engine material with its own draws, emission, modifier, UV and wrap (0x460772..0x460ace, no name merge; DRAW "
+    "binds its MATE index, 0x46051d..0x460539). The MAD row search (0x461b00..0x461b2a), the ANMT take binding "
+    "(0x46fec0..0x46ff12) and the name lookup 0x464420 stop at the FIRST record with the name, so the first record "
+    "owns the name, the MAD settings (programs, textures, properties, render state) and the takes. A later record "
+    "keeps the material constructor defaults (0x4607f2..0x460a08): no program (builtin path 0x46cd45), render flags = "
+    "the model default (0x1a, fog from the MAD header block), blend preset 1 (off), alpha test off, priority 0x80, "
+    "list 1, no MAD textures or properties. With the lighting flag of the model default set, that builtin is the lit "
+    "program-less shader, which is not decoded. Not traced: the BML path taken when model flag 0x10 is set "
+    "(0x46077b -> 0x45fdd0)")
+PROGRAM_LESS_RECORD_REASON = ("a later record of a repeated MATE name has no program: it draws with the engine's "
+                              "program-less lit builtin shader (default lit shader), which is not decoded")
 
 
 def _name(data, offset):
@@ -66,13 +97,26 @@ def _mate_identity(data, start, end):
     return data[texture:stop], data[start + 0x10:end]
 
 
-def _read_bml_materials(data):
+def _override_modifier(record, rgba):
+    # MODIFIER_OVERRIDE_RULE: the MAD row replaces the MATE +0x18 bytes the record was read with.
+    packed = [_packed_component(channel) for channel in rgba]
+    record["madModifierOverride"] = {"rgba": list(rgba), "bmlRgba8": record["vModifierRgba8"]}
+    record["vModifierRgba8"] = packed
+    record["vModifierRgba"] = [_float32(channel / 255) for channel in packed]
+
+
+def _read_bml_materials(data, modifier_overrides=None):
     """Read the BML MATE records by name.
 
     DRAW records name their MATE by index (+0x08). A name held by several MATE records lists them in source order:
     identical records (texture and every byte after it) keep one set of values and ``bmlRecords`` [{"mate", "draws"}];
     differing records keep only the values they share and ``bmlVariants`` [{"mate", "draws", values...}]. ``mate``
-    is the MATE index and ``draws`` the indices of the DRAW records that use it.
+    is the MATE index and ``draws`` the indices of the DRAW records that use it. Such a name also gets
+    ``repeatedName`` (``REPEATED_MATE_RULE``): {"owner": the first record {"mate", "draws"}, "programLessRecords":
+    the later records, each {"mate", "draws", "reason"}}.
+
+    ``modifier_overrides`` ({name: four f32}, MAD rows with w2 0x200): the first record of the name takes the packed
+    override as its modifier (``MODIFIER_OVERRIDE_RULE``) and keeps the MATE bytes in ``madModifierOverride``.
     """
     if not 28 <= len(data) <= _MAX_MODEL_BYTES or data[:8] != b"BML\0\x10\0\0\0":
         raise ValueError("Invalid SIFAC stage BML material source.")
@@ -94,6 +138,9 @@ def _read_bml_materials(data):
             # A short record keeps its place so later DRAW indices stay exact.
             draws.append(unpack_from("<I", data, start + 8)[0] if size >= 12 else None)
         offset = (end + 3) & ~3
+    for name, rgba in (modifier_overrides or {}).items():
+        if name in records:
+            _override_modifier(records[name][0][3], rgba)  # Only the first record gets the MAD row.
     materials = {}
     for name, rows in records.items():
         if len(rows) == 1:
@@ -101,12 +148,16 @@ def _read_bml_materials(data):
             continue
         uses = [{"mate": index, "draws": [draw for draw, mate in enumerate(draws) if mate == index]}
                 for index, *_ in rows]
-        if len({_mate_identity(data, start, end) for _, start, end, _ in rows}) == 1:
-            materials[name] = {**rows[0][3], "bmlRecords": uses}
+        repeated = {"owner": dict(uses[0]),
+                    "programLessRecords": [{**use, "reason": PROGRAM_LESS_RECORD_REASON} for use in uses[1:]]}
+        if (len({_mate_identity(data, start, end) for _, start, end, _ in rows}) == 1
+                and all(row[3] == rows[0][3] for row in rows)):
+            materials[name] = {**rows[0][3], "bmlRecords": uses, "repeatedName": repeated}
             continue
         first, *others = (row[3] for row in rows)
         shared = {key: value for key, value in first.items() if all(other.get(key) == value for other in others)}
-        materials[name] = {**shared, "bmlVariants": [{**use, **row[3]} for use, row in zip(uses, rows)]}
+        materials[name] = {**shared, "bmlVariants": [{**use, **row[3]} for use, row in zip(uses, rows)],
+                           "repeatedName": repeated}
     return materials
 
 
@@ -129,12 +180,12 @@ def _read_mad_materials(data):
         row = shader_offset + index * 0x30
         shader_name = _name(data, unpack_from("<I", data, row + 4)[0])
         first, first_texture = unpack_from("<hh", data, row + 16)
-        count, textures = unpack_from("<BB", data, row + 21)
+        kind, count, textures = unpack_from("<BBB", data, row + 20)
         if count and (first < 0 or first + count > property_count):
             raise ValueError("Invalid SIFAC stage MAD shader property range.")
         if textures and (first_texture < 0 or first_texture + textures > texture_count):
             raise ValueError("Invalid SIFAC stage MAD shader texture range.")
-        slots = {}
+        slots = {"madPrograms": {"shader": shader_name, "kind": _PROGRAM_KINDS.get(kind, kind)}}
         for prop in range(first, first + count):
             record = property_offset + prop * 0x20
             name = _name(data, unpack_from("<I", data, record)[0])
@@ -150,15 +201,20 @@ def _read_mad_materials(data):
             if key in slots:
                 raise ValueError("Duplicate SIFAC stage MAD shader color uniform.")
             slots[key] = {"shader": shader_name, **value}
+        named = []
         for texture in range(first_texture, first_texture + textures):
             record = texture_offset + texture * 0x30
             filename_hash, filename, _, slot_name = unpack_from("<4I", data, record)
-            if not filename_hash or _name(data, slot_name) != _SPECULAR_MAP:
+            if not filename_hash:
+                continue  # A row without a file name binds nothing (eboot 0x46262f).
+            slot = _name(data, slot_name)
+            named.append({"shader": shader_name, "slot": slot, "texture": _name(data, filename)})
+            if slot != _SPECULAR_MAP:
                 continue
             if "specularMapByShader" in slots:
                 raise ValueError("Duplicate SIFAC stage MAD shader specular map.")
             slots["specularMapByShader"] = {"shader": shader_name, "texture": _name(data, filename)}
-        shaders.append(slots)
+        shaders.append((slots, named))
 
     materials = {}
     for index in range(material_count):
@@ -168,11 +224,36 @@ def _read_mad_materials(data):
         if (count and first + count > shader_count) or name in materials:
             raise ValueError("Invalid SIFAC stage MAD material shader range.")
         slots = {}
-        for shader in shaders[first:first + count]:
+        for shader, named in shaders[first:first + count]:
             for key, entry in shader.items():
                 slots.setdefault(key, []).append(entry)
+            if named:
+                slots.setdefault("madTextures", []).extend(named)
         materials[name] = slots
     return materials
+
+
+def read_mad_programs(data: bytes) -> dict:
+    """Return each MAD material's bound programs in row order: name -> [{"shader", "kind"}] ("vertex"/"fragment",
+    or the stored byte when it is neither); [] for a program-less row."""
+    return {name: slots.get("madPrograms", []) for name, slots in _read_mad_materials(data).items()}
+
+
+def program_family(program):
+    """The program family of a MAD program name (ll3model, ll3model_nofog, ll3monitor, fur_simple, water, sea), or
+    None for a name outside these families."""
+    match = _PROGRAM_FAMILY.fullmatch(program or "")
+    return match.group(1) if match else None
+
+
+def default_render_state(header_mask: int, header_value: int) -> dict:
+    """The render words of a material that no MAD row reaches (a later record of a repeated MATE name), in the
+    ``read_mad_render_states`` shape: the material constructor defaults (eboot 0x4607f2..0x460a08: no program, w2 / w3
+    / w4 = 0, blend preset byte 1, alpha-test bytes compare 6 / reference 127, priority 0x80, group 0) with the
+    model's MAD header flag block. ``index`` is None: no MAD row."""
+    return {"index": None, "programs": 0, "flags": 0, "renderBits": 0, "renderValues": 0, "group": 0,
+            "descriptor": [_DEFAULT_PRIORITY, 1, 127, 6], "priority": _DEFAULT_PRIORITY, "blendPreset": 1,
+            "headerFlagMask": header_mask, "headerFlagValue": header_value}
 
 
 def read_mad_header_flags(data: bytes) -> tuple:
@@ -228,6 +309,12 @@ def read_mad_render_states(data: bytes) -> dict:
                         "descriptor": descriptor_bytes, "priority": descriptor_bytes[0],
                         "blendPreset": descriptor_bytes[1], "headerFlagMask": header_mask,
                         "headerFlagValue": header_value}
+        if flags & MODIFIER_OVERRIDE_FLAG:
+            override = list(_RGBA.unpack_from(data, row + 0x3c))
+            if any(channel != channel for channel in override):
+                # The engine packs NaN to 0x00 where _packed_component gives 0xff; no source row holds one.
+                raise ValueError("A SIFAC stage MAD modifier override is NaN.")
+            states[name]["modifierOverride"] = override
     return states
 
 
@@ -275,7 +362,8 @@ def model_render_flags(header_mask: int, header_value: int) -> int:
     return flags
 # w3/w4 bit -> render flag (0x461ca9, 0x461cdc, 0x461d0f, 0x461bce, 0x461c02).
 _RENDER_BITS = ((0x01, 0x04), (0x02, 0x08), (0x04, 0x10), (0x08, 0x20), (0x10, 0x02))
-_DECODED_FLAGS = 0x01 | 0x02 | 0x04 | 0x08 | 0x20
+# 0x200 sets no render state: it selects the MAD modifier override (MODIFIER_OVERRIDE_RULE, read_model_materials).
+_DECODED_FLAGS = 0x01 | 0x02 | 0x04 | 0x08 | 0x20 | MODIFIER_OVERRIDE_FLAG
 _DEFAULT_PRIORITY = 0x80
 
 
@@ -295,7 +383,9 @@ def decode_mad_render_state(state: dict) -> dict:
     - Sort priority = w7 byte 0 when w2 & 0x20, else 0x80 (0x461c1c, 0x4608af). The list-1 sort key is
       (priority << 8) | node byte, ascending and stable (0x4ec02c).
     - Shadow receive = !(w4 & 0x40) when w3 & 0x40, else None (not set by the row; 0x461dc8).
-    ``undecodedFlags`` lists the w2 bits these rules do not cover (for example 0x200 and 0x400).
+    - w2 0x200 sets none of these: it only replaces the material modifier colour with the row's four floats
+      (``MODIFIER_OVERRIDE_RULE``; ``read_model_materials`` applies it), so it is decoded here with no effect.
+    ``undecodedFlags`` lists the w2 bits these rules do not cover (for example 0x400).
     """
     flags, bits, values = state["flags"], state["renderBits"], state["renderValues"]
     priority, preset, reference, compare = state["descriptor"]
@@ -339,9 +429,28 @@ def read_model_materials(bml_bytes: bytes, mad_bytes: bytes | None = None) -> di
 
     Duplicate BML names are kept as ``_read_bml_materials`` describes. A MAD material with no BML MATE record of
     its name keeps its shader slots with ``bmlRecords`` [] and a ``note``: no DRAW record can use it.
+
+    The MAD slots of a name: ``madPrograms`` [{"shader", "kind"}] (absent for a program-less row), the colour rows
+    ``gEmissionByShader`` / ``gEnvironmentByShader`` / ``gRimLightByShader`` [{"shader", "rgba"}],
+    ``madSpecularByShader``, ``specularMapByShader`` and ``madTextures`` (every named texture row, [{"shader", "slot",
+    "texture"}]); a slot without rows is absent. They belong to the first record of a repeated name only
+    (``REPEATED_MATE_RULE``): each of its ``repeatedName`` ``programLessRecords`` also gets ``renderState``
+    (``default_render_state``, decode it with ``decode_mad_render_state``).
+
+    A MAD row with w2 0x200 replaces the modifier of the first record of its name (``MODIFIER_OVERRIDE_RULE``):
+    ``vModifierRgba8`` / ``vModifierRgba`` are the packed override and ``madModifierOverride`` keeps {"rgba" (the
+    row floats), "bmlRgba8" (the MATE +0x18 bytes it replaced)}.
     """
-    materials = _read_bml_materials(bml_bytes)
+    overrides = {}
     if mad_bytes is not None:
+        overrides = {name: state["modifierOverride"] for name, state in read_mad_render_states(mad_bytes).items()
+                     if "modifierOverride" in state}
+    materials = _read_bml_materials(bml_bytes, overrides)
+    if mad_bytes is not None:
+        default = default_render_state(*read_mad_header_flags(mad_bytes))
+        for material in materials.values():
+            for record in material.get("repeatedName", {}).get("programLessRecords", ()):
+                record["renderState"] = dict(default)
         for name, uniforms in _read_mad_materials(mad_bytes).items():
             if name in materials:
                 materials[name].update(uniforms)
@@ -392,10 +501,10 @@ def _emission_takes(materials, takes):
             source = materials.get(material)
             if source is None or source.get("bmlRecords") == []:
                 continue  # Unknown and MAD-only names have no stage draw.
-            if "bmlVariants" in source or len(source.get("bmlRecords", ())) > 1:
-                # How the original binds a take to a repeated name (first record or all) is not verified.
-                raise ValueError("A SIFAC stage material take animates a material name held by several BML records.")
             binding = bindings.setdefault(material, {"channels": [], "curves": [], "emissionRgb": []})
+            if "repeatedName" in source:
+                # The ANMT match loop binds the first record only (REPEATED_MATE_RULE): only its draws animate.
+                binding["ownerRecord"] = dict(source["repeatedName"]["owner"])
             for channel in track["channels"]:
                 binding["channels"].append(channel["code"])
                 if channel["frames"]:
