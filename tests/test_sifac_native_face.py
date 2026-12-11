@@ -42,6 +42,20 @@ def _timeline(commands, *, track_kind=1):
     return header + pack("<4I", track_kind, 1, len(commands), 0) + refs + events
 
 
+def _lane_timeline(kind, opcode, payload):
+    """One track per lane ID 0 to 12; each track's only event starts at frame 100 * track ID."""
+    header = pack("<4s5I", b"BTL\0", 13, 13, 13, 0, 0)
+    tracks = b"".join(pack("<4I", kind, track, 1, 8 * track) for track in range(13))
+    refs = b"".join(pack("<II", 1, track * (16 + len(payload))) for track in range(13))
+    events = b"".join(pack("<IIHHI", 100 * track, 1, opcode, len(payload), 0) + payload for track in range(13))
+    return header + tracks + refs + events
+
+
+# Facial track ID of every chara with a timeline lane (eboot 0x5e80d0); the lane is the track ID + 1.
+_FACE_TRACKS = {**{chara: chara for chara in range(1, 10)}, **{chara: chara - 10 for chara in range(11, 20)},
+                21: 10, 22: 11}
+
+
 def _morph(*, count=3, kind=12):
     data = bytearray()
 
@@ -108,6 +122,25 @@ class SifacNativeFaceTests(unittest.TestCase):
         self.assertEqual(tears["values"], {"tearyStrength": .25})
         self.assertEqual(unknown, {"index": 5, "sourceFrame": 70, "sourceDuration": 0,
                                    "opcode": 77, "flags": 9, "payload": b"opaque".hex()})
+
+    def test_selects_each_charas_own_lane_in_every_group(self):
+        timeline = _lane_timeline(1, 17, pack("<f", .5))
+        rows = [(1, 0, 0, 0, 0, 0, 0, 0, 0)] + [(2, 0, 10 * target, 29, 0, 1, target, 0, 0) for target in range(14)]
+        body = b"".join(pack("<HH7I", *row) for row in rows)
+        score = pack("<4s7I", b"Scor", 64 + len(body), len(rows), 400000, 480, 0, 400, 4) + bytes(32) + body
+        for chara, track_id in _FACE_TRACKS.items():
+            with self.subTest(chara=chara):
+                track = face.read_performer_timeline(timeline, performer_id=chara)
+                self.assertEqual((track["id"], [row["sourceFrame"] for row in track["events"]]),
+                                 (track_id, [100 * track_id]))
+                self.assertEqual([(row["target"], row["tick"]) for row in
+                                  face.read_score(score, performer_id=chara)["events"]],
+                                 [(track_id + 1, 10 * (track_id + 1))])
+        for chara in (0, 10, 20, 23, 100, True):
+            with self.subTest(chara=chara), self.assertRaisesRegex(ValueError, "own timeline lane"):
+                face.read_performer_timeline(timeline, performer_id=chara)
+            with self.subTest(chara=chara), self.assertRaisesRegex(ValueError, "own timeline lane"):
+                face.read_score(score, performer_id=chara)
 
     def test_reads_keyed_morphs_after_a_skeletal_animation_chunk(self):
         result = face.read_morph_animation(_morph())

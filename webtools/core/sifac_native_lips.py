@@ -4,7 +4,7 @@ from hashlib import sha256
 import math
 from struct import Struct
 
-from . import sifac_stage_timeline
+from . import sifac_performer_lanes, sifac_stage_timeline
 
 
 _EVENT = Struct("<Ii")
@@ -18,8 +18,12 @@ _JOIN_FIELDS = ("easeInStart", "easeOutEnd")
 _JOIN_PLAN = "sifac-lip-plan/3"
 
 
+def _default_lane(performer_id):
+    return sifac_performer_lanes.performer_lanes(performer_id)[1]
+
+
 def _personal_lane(performer_id, lyrics_lane):
-    lane = performer_id + 1 if lyrics_lane is None else lyrics_lane
+    lane = _default_lane(performer_id) if lyrics_lane is None else lyrics_lane
     if type(lane) is not int or not 2 <= lane <= 100:
         raise ValueError("Choose a SIFAC personal lyrics lane from 2 to 100.")
     return lane
@@ -27,8 +31,8 @@ def _personal_lane(performer_id, lyrics_lane):
 
 def lyrics(raw, *, performer_id, audio_lead, duration, lyrics_lane=None):
     """Place the original selected phoneme intervals on the original sound clock."""
-    if (type(performer_id) is not int or not 1 <= performer_id <= 99 or
-            type(audio_lead) is not int or not 0 <= audio_lead <= 3_600_000 or
+    _default_lane(performer_id)
+    if (type(audio_lead) is not int or not 0 <= audio_lead <= 3_600_000 or
             type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 3600):
         raise ValueError("Choose the SIFAC singer, score lead, and soundtrack duration.")
     lane = _personal_lane(performer_id, lyrics_lane)
@@ -119,15 +123,15 @@ def apply_calibrated_plan(cues, plan, *, lyrics_raw, performer_id, audio_lead, d
     """Verify a Noesis calibration against the original cues before using its weights and eases."""
     if not isinstance(plan, dict) or plan.get("schema") not in ("sifac-lip-plan/1", "sifac-lip-plan/2", _JOIN_PLAN):
         raise ValueError("Choose a supported SIFAC lip-sync calibration plan.")
+    _default_lane(performer_id)
     if (not isinstance(lyrics_raw, bytes) or plan.get("lyricsSha256") != sha256(lyrics_raw).hexdigest()
-            or type(performer_id) is not int or not 1 <= performer_id <= 99
             or type(plan.get("performerId")) is not int or plan["performerId"] != performer_id
             or type(plan.get("audioLeadMs")) is not int or plan["audioLeadMs"] != audio_lead
             or type(plan.get("durationSeconds")) not in (int, float) or plan["durationSeconds"] != duration
             or not 0 < plan["durationSeconds"] <= 3600):
         raise ValueError("The lip-sync plan does not match the selected lyrics, performer, score lead, and duration.")
     lane = _personal_lane(performer_id, lyrics_lane)
-    plan_lane = plan.get("lyricsLane", performer_id + 1)
+    plan_lane = plan.get("lyricsLane", _default_lane(performer_id))
     if type(plan_lane) is not int or plan_lane != lane:
         raise ValueError("The lip-sync plan does not match the selected personal lyrics lane.")
 

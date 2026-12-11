@@ -3,7 +3,7 @@
 import math
 from struct import Struct
 
-from . import sifac_stage_lighting, sifac_stage_timeline
+from . import sifac_performer_lanes, sifac_stage_lighting, sifac_stage_timeline
 
 
 _PRESET_SYMBOL = "s_facial_preset_datas"
@@ -31,11 +31,6 @@ _COMMANDS = {
     22: (Struct("<II"), ("eyeControlValue", "eyeFacialId")),
     49: (Struct("<14f12s"), ()),
 }
-
-
-def _validate_performer_id(performer_id):
-    if type(performer_id) is not int or not 1 <= performer_id <= 99:
-        raise ValueError("Choose a valid SIFAC performer ID.")
 
 
 def _face_section(raw, name):
@@ -94,7 +89,7 @@ def read_eye_calibration(raw):
 
 def read_score(raw, *, performer_id):
     """Read performer SCD notes on the original tick grid, before any audio lead."""
-    _validate_performer_id(performer_id)
+    _, lane = sifac_performer_lanes.performer_lanes(performer_id)
     if not isinstance(raw, bytes) or not _SCORE_TABLE <= len(raw) <= _MAX_BYTES:
         raise ValueError("Choose a bounded SIFAC facial score.")
     magic, size, count, tempo, ppqn, _, _, channel = _SCORE_HEADER.unpack_from(raw)
@@ -105,7 +100,7 @@ def read_score(raw, *, performer_id):
     rows = memoryview(raw)[_SCORE_TABLE + _SCORE_ROW.size:]
     for index, row in enumerate(_SCORE_ROW.iter_unpack(rows), 1):
         event_id, flags, tick, note, velocity, duration, target, argument1, argument2 = row
-        if target == performer_id + 1:
+        if target == lane:
             events.append({"index": index, "eventId": event_id, "flags": flags, "tick": tick, "presetId": note,
                            "velocity": velocity, "durationTicks": duration, "target": target,
                            "argument1": argument1, "argument2": argument2})
@@ -134,9 +129,9 @@ def _decode_command(row):
 
 def read_performer_timeline(raw, *, performer_id):
     """Read facial, gaze, and eye control commands while retaining source frames and bytes."""
-    _validate_performer_id(performer_id)
+    track_id, _ = sifac_performer_lanes.performer_lanes(performer_id)
     tracks = sifac_stage_timeline.read_timeline(raw)
-    personal = [track for track in tracks if track["kind"] == 1 and track["id"] == performer_id]
+    personal = [track for track in tracks if track["kind"] == 1 and track["id"] == track_id]
     if len(personal) != 1:
         raise ValueError("The SIFAC facial timeline needs one track for the selected performer.")
     track, = personal
