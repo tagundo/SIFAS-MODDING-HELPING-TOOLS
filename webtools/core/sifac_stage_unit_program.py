@@ -5,8 +5,11 @@ unit commands op 201-212 address records by type (record +0x0c, ``unknownIds[2]`
 them separately and returns lanes in the shape ``compile_cues`` returns. Evidence: PS4 eboot CUSA24620 (VA) and the
 census of the 130 original scene_stage timelines and 30 stage PACs (research r11 ops2xx, claims C1-C20, all confirmed
 by the verifier; research r13 clock_fade K1-K15, colorflag C1-C12 and stagepick S1-S12 with their verifier
-corrections). Every r13 rule that changes the previous output is opt-in (``stage_group``, ``rate``,
-``clip_lookup``, ``kind3``, ``sub_animation``, ``dispatch_delay_ms``).
+corrections; research r18 F1-F5, Q1, Q3 and r20 A1-A6, C7, P5 with their verifier corrections). Every r13 rule
+that changes the previous output is opt-in (``stage_group``, ``rate``, ``clip_lookup``, ``kind3``,
+``sub_animation``, ``dispatch_delay_ms``), and so is the r18/r20 take advance (``take_advance``). Two r18/r20 rules
+changed defaults: ``first_update`` is ``"dispatch_frame"`` (r18 F4), and an op 212 auto blink period needs the chart
+channel 1 tempo map (``chart_tempo_map``, r20 C7; a command that needs it is refused without it).
 """
 from bisect import bisect_right
 from fractions import Fraction
@@ -16,6 +19,7 @@ from struct import Struct, pack, unpack, unpack_from
 from . import sifac_stage_cues, sifac_stage_source, sifac_stage_timeline
 from . import sifac_stage_program
 from .sifac_stage_emission import _palette_index
+from .sifac_stage_engine_rules import ENGINE_TAKE_ADVANCE_FRAMES, engine_take_advance
 from .sifac_stage_program import (CLIP_LOOKUP_RULES, ENGINE_SPEED, KIND3_RULES, RATE_RULES, _controller_advance,
                                   _take_name, motion_entry_names, resolve_engine_clip)
 
@@ -28,12 +32,17 @@ NO_OP_OPCODES = (209, 211)
 PAYLOAD_SIZES = {201: 8, 202: 4, 203: 8, 204: 8, 205: 8, 206: 8, 207: 4, 208: 8, 210: 28, 212: 32}
 DEFAULT_FADE_OUT_FRAMES = 8.0
 WINDOW_PAD_MILLISECONDS = 34
-DISPATCH_BOUND_MILLISECONDS = 17
+DISPATCH_DELAY_MILLISECONDS = (0, 19)  # the dispatch lateness bound (r18 F3), inclusive
+HOLD_FLAG = 0  # HOLD_RULE
 TRACKS = ("success_latch_off", "success_latch_on")
 COLOUR_CLAMPS = (None, 19, 21)
 STAGE_GROUPS = (0, 1, 2)
-FIRST_UPDATES = ("next_frame", "dispatch_frame")
+FIRST_UPDATES = ("dispatch_frame", "next_frame")
 SUB_ANIMATION_RULES = ("unresolved", "engine")
+TAKE_ADVANCE_RULES = ("none", "engine")  # TAKE_ADVANCE_RULE
+BLINK_CONSTANTS = {1: 7200.0, 2: 14400.0}  # K by beat select p[9] (0x5e90f0..0x5e9100); any other value: 3600.0
+CHART_TEMPO_SOURCE = "chart_ch1"
+_MAX_TEMPO_ROWS = 100_000
 
 DISPATCH_RULE = (
     "dispatch (r11 C1): the stage listener 0x99650 (jump table 0x5e7cd0) broadcasts op 201-208/210/212 as message "
@@ -62,37 +71,56 @@ WINDOW_RULE = (
     "short cue, provided the hold flag is 0 (HOLD_RULE). BTL end references are ignored: 0x99f50 acts on op 70 only "
     "(C14)")
 DISPATCH_MODEL_RULE = (
-    "dispatch model (offline): now is not known offline. dispatch_delay_ms = now - startMs is a parameter (default "
-    "0, the previous output: every window ends at audio_lead + startMs + effMs + 34 ms); values.dispatchDelay"
-    "Milliseconds is the delay used. The dispatch moment is audio_lead + frame / 60 + dispatch_delay_ms / 1000 s, "
-    "when the song clock reads now (startMs truncates frame / 60 s to whole ms, so windowStop can lie up to 1 ms "
-    "before the moment plus the window). The window is measured from that moment, and so is every kind-3 value: "
-    "the updates run at the moment plus whole 60 Hz frames, so fadeStart, fadeStop, fadeValueKeys, clipTimeKeys and "
-    "the kind-3 subAnimationStop move with the delay, values.fadeStartFrame counts updates from the moment, and a "
-    "later command of the record's type cuts at its own dispatch moment. Lane onsets and the lane cut stay on the "
-    "nominal frame time (the compile_cues shape). The frame order of op dispatch and the stage update is unproven, "
-    "so the dispatch can lie about one 60 Hz frame from startMs either way: values.windowStopRange is [earliest, "
-    "latest] window end over the integer delays -17..17 ms and values.fadeStopRange [earliest, latest] fade stop "
-    "over the same delays, each anchored at its own dispatch moment, and both first_update orders. The ranges are "
-    "bounds, not measurements. first_update says whether the gimmick's first state-1 update runs one 60 Hz frame "
-    "after the dispatch moment ('next_frame', default: the convention of compile_cues' KIND3_FADE_RULE, whose fade "
-    "starts on lane frame ceil(W * 60), so op 299 and op 2xx kind-3 fades of one song agree) or in the dispatch "
-    "frame ('dispatch_frame', the assumption of the r13 K11/K13 worked examples); it moves only the kind-3 values. "
-    "No eboot evidence decides it: the gimmick update runs in the Stage task's phase-1 slot (vtable 0xc0b840 + 0x30 "
-    "= 0x2378e0 -> 0x23f9c0, which runs 0x237900 -> 0x22ccb0 for every gimmick or queues it as a job 0x243390), "
-    "and the r13 K11 verifier found the Live task ordered before the Stage in a frame, but the code that delivers "
-    "the BTL events to the op listener 0x99650 (slot 0 of the interface vtable 0xc030a8 of the object built by "
-    "0x98550) was not found")
+    "dispatch model (offline; research r18 F1-F4, each confirmed by its verifier). Frame order (F1): within one "
+    "main-loop iteration (app frame 0xad90) the update dispatcher 0x43bcd0 runs phase-major, and in phase 1 the "
+    "Live task (bucket 0; its play state 13 0x90870 runs the BTL update 0x991b0, which delivers the op 2xx starts "
+    "through the listener 0x99650 to the handler 0xbc2e0) runs before the Stage task (bucket 1; 0x2378e0 -> "
+    "0x237900 -> 0x22ccb0 for every gimmick), then draw 0x43bdf0 and flip. Clock (F2): the BTL clock follows the "
+    "audio position in steps of 15.666..17.666 ms (a deviation over 1 s snaps it), and a command of frame F fires "
+    "in the first update whose clock frames trunc(t) >= F. Lateness (F3): there the song clock reads now = startMs "
+    "+ L with L = now - startMs in [0, 19] ms, never negative (exact f32 brute force over F = 1..36000 and clock "
+    "simulation; L = 0 in about 1.6% of simulated dispatches; a clock snap makes L unbounded, not modelled). now is "
+    "not known offline: dispatch_delay_ms = L is a parameter in 0..19 (default 0, the previous output: every window "
+    "ends at audio_lead + startMs + effMs + 34 ms); values.dispatchDelayMilliseconds is the delay used. The dispatch "
+    "moment is audio_lead + frame / 60 + dispatch_delay_ms / 1000 s, when the song clock reads now (startMs "
+    "truncates frame / 60 s to whole ms, so windowStop can lie up to 1 ms before the moment plus the window). The "
+    "window is measured from that moment, and so is every kind-3 value: the updates run at the moment plus whole "
+    "60 Hz frames, so fadeStart, fadeStop, fadeValueKeys, clipTimeKeys and the kind-3 subAnimationStop move with "
+    "the delay, values.fadeStartFrame counts updates from the moment, and a later command of the record's type cuts "
+    "at its own dispatch moment. Lane onsets and the lane cut stay on the nominal frame time (the compile_cues "
+    "shape). values.windowStopRange is [earliest, latest] window end over the integer delays 0..19 ms (a long cue "
+    "ends at startMs + effMs + 34 ms for every delay below effMs; a short cue 34 ms after the dispatch at L = 0 and "
+    "35 ms after it at L >= 1) and values.fadeStopRange [earliest, latest] fade stop over the same delays in the "
+    "chosen first_update order, each anchored at its own dispatch moment. The ranges are bounds, not measurements. "
+    "first_update (F4): 'dispatch_frame' (default) runs the gimmick's first state-1 update (window countdown and "
+    "clip advance) in the dispatch iteration, because the dispatch (bucket 0) precedes 0x237900 (bucket 1) in the "
+    "same phase-1 pass, so the window expires at update ceil(W * 60) - 1 counted from the dispatch frame (the "
+    "assumption of the r13 K11/K13 worked examples); 'next_frame' (kept as an option) runs it one 60 Hz frame later, "
+    "the ceil(W * 60) convention of compile_cues' KIND3_FADE_RULE, which r18 F4 found one frame late. It moves only "
+    "the kind-3 values. When W * 60 is a whole number (a window of win + 34 ms with win = 16 mod 50) the real dt of "
+    "16666/16667 us can move the expiry by one update (F4 verifier); the keys use the ideal dt")
 HOLD_RULE = (
-    "hold flag (not modelled): the handler passes byte listener+0x1c (0xbc468, 0xbc4a2, 0xbc57c, 0xbc5cb, 0xbc65f) "
-    "as r8 to the manager 0x239be0 (0x239c22), which hands it to 0x239900 (0x239ce5); after play 0x239900 calls "
+    "hold flag (modelled as 0, HOLD_FLAG; research r18 Q1a-Q1c confirmed and Q1d as corrected by its verifier, F7 "
+    "and F9 confirmed): the handler passes byte listener+0x1c (0xbc468, 0xbc4a2, 0xbc57c, 0xbc5cb, 0xbc65f) as r8 "
+    "to the manager 0x239be0 (0x239c22), which hands it to 0x239900 (0x239ce5); after play 0x239900 calls "
     "0x22f4e0(g, hold) (0x23994f), which sets g+0x255. The state-1 window check skips expiry (state 3, state 2 or "
     "stop) while g+0x255 != 0 (0x22d2b5), so a held gimmick runs past its window until a stop clears the flag "
-    "(0x22ee5e). listener+0x1c is set to 1 by 0xbbc20, called at 0xba9d3 right after SetStage 0x237750 in live init "
-    "and at 0xbaa99, and cleared, with the latch byte +0x1d, by the re-arm 0xbbc30, which the director runs on its "
-    "message 13 (0xbad30, jump table 0x5e8fd8). When message 13 arrives relative to the song start was not traced. "
-    "Every window, expiry, fade and sub-animation value assumes listener+0x1c == 0 at dispatch; that it is 0 during "
-    "play is unproven")
+    "(0x22ee5e). Of the call sites of 0x239900 only the op 2xx manager (0x239cf1) can pass 1 (Q1b). listener+0x1c is "
+    "set to 1 by 0xbbc20 in Live state 1 (0xba9d3) and on the pre-roll state 4 -> 5 (0xbaa99), and cleared, with the "
+    "latch byte +0x1d, only by the re-arm 0xbbc30 that the play-start message 13 runs (0xbad30, jump table 0x5e8fd8) "
+    "before the first per-frame BTL update (0x991b0 runs only inside 0x90870, Live state 13; Q1a, Q1c). So every op "
+    "2xx dispatched during play gets hold 0, and hold 1 reaches only op 2xx fired before play starts: the scene "
+    "frame-0 starts, which fire once in the pre-roll (F7), and on the 24 lead-in songs the play-start seek "
+    "0x906e0 -> 0x99120, which in normal mode seeks to frame 0 because every chart ch1 lead exceeds the lead-in "
+    "offset (Q1d correction; frame-0 op 2xx of those songs only on 1320 and 1330). The re-arm 0xbbc30 then stops "
+    "(stop(g, 0), which clears g+0x255) and replays every type whose stored S - now > 0 with play(g, (S - now) x 1000 "
+    "+ 34000 us, hold 0), S = effMs for a frame-0 start (F9), so a frame-0 window ends at BTL ms effMs + 34, the "
+    "frame-0 window of this module, and no gimmick stays held in normal mode. values.holdFlag is HOLD_FLAG (0) on "
+    "every activation, and every window, expiry, fade and sub-animation value uses it. Not modelled: mode 3 (a +30 s "
+    "seek with no retail producer found, r20), and a frame-0 short cue (effMs 0 stores S = 0, which the re-arm's "
+    "S > 0 test skips): none of the 56 op 2xx songs has one (every frame-0 op 2xx lasts at least 15 frames, above "
+    "the songs' short-cue thresholds of at most 12 frames, data census 2026-12-11; r18 F10 verifier). r20 could not "
+    "reproduce the pre-roll length or the frame-0 hold and re-arm sequence (unverified there)")
 MANAGER_RULE = (
     "manager 0x239be0 (r11 C5; r13 clock_fade K5 as corrected by its verifier): for every record whose type "
     "(obj+0xe4 = record +0x0c) equals the op's type it calls stop 0x22ea00(g, 1) (0x239c88). Only if the gimmick "
@@ -130,8 +158,8 @@ PALETTE_RULE = (
     "stage_group, values.paletteIndex (and rayPaletteIndices for op 210) carry it "
     "(sifac_stage_emission._palette_index is the same mapping)")
 EXPIRY_RULE = (
-    "expiry 0x22d29b (r11 C9): at window end, if the hold flag g+0x255 is 0 (0x22d2b5; HOLD_RULE: assumed 0, "
-    "unproven during play), a kind-3 gimmick fades out over fadeOutFrames (state 3); a gimmick "
+    "expiry 0x22d29b (r11 C9): at window end, if the hold flag g+0x255 is 0 (0x22d2b5; HOLD_RULE: 0 for every "
+    "command dispatched during play), a kind-3 gimmick fades out over fadeOutFrames (state 3); a gimmick "
     "with a main take (clip, kind != 2) that does not loop (loop mode 0) or has loop mode 2 fades out in state 2; "
     "any other gimmick stops at once. The lane ends at the window like compile_cues' default; values.expiry names "
     "the case. Whether the clip resolves to a take is approximated by 'has a clip'")
@@ -144,7 +172,30 @@ SPEED_RULE = (
     "across dropped frames because dt is measured): a take activation gains values.speed = 2 x gimmickSpeed (take "
     "seconds per soundtrack second) and its clipIn is 2 x sum(previous duration x previous gimmickSpeed); kind-4 "
     "records whose clip resolves get take activations like kind 1, as in compile_cues. A laser activation's clipIn "
-    "is the accumulated wall time in both rules (the LSB fixture time, not a motion clip)")
+    "is the accumulated wall time in both rules (the LSB fixture time, not a motion clip). take_advance='engine' "
+    "(needs rate='engine_double' and first_update='dispatch_frame') applies "
+    "sifac_stage_engine_rules.ENGINE_TAKE_ADVANCE_RULE (TAKE_ADVANCE_RULE)")
+TAKE_ADVANCE_RULE = (
+    "take advance of op 2xx-started takes (take_advance='engine'; the shared ENGINE_TAKE_ADVANCE_RULE, the same "
+    "constant and helper as the op 299 compiler): the manager restarts a selected record through 0x239900 -> play "
+    "0x22de20 like op 299 does, so its takes get the same dispatch-frame advance. A take activation's clipIn is the "
+    "carried phase (0 for loop mode 0) plus engine_take_advance(gimmickSpeed) take seconds (2 x gimmickSpeed frames "
+    "at 60 fps, the ENGINE_RATE_RULE frame rate of every stage take); a kind-3 ANSK-only take ('run_then_fade') "
+    "gains it at its own take frame rate, while the carry into the next activation stays the frozen time without "
+    "it; a sub-animation take gains engine_take_advance(gimmickSpeed) as subAnimationClipIn. A kind-3 ANMT take "
+    "('fade': its time is the fade value) and a laser activation (LSB fixture time) gain nothing. The values "
+    "carry takeAdvanceFrames (2 x gimmickSpeed) where the advance applies. Re-activation (r20 A5 as corrected by "
+    "its verifier, which reproduced the manager path 0x239c88 -> 0x239cf1): a loop-mode 1/3 take resumes from the "
+    "time it froze at. A command cut by the next one of its type froze after its whole updates, which is the wall "
+    "time the carry already uses; an uncut window froze at its expiry update, which does not advance (verified for "
+    "kinds 1 and 2; kind 4 is assumed alike), so take_advance='engine' carries ceil(W x 60) - 1 updates x 2 x "
+    "gimmickSpeed for it (W = windowMilliseconds, from the dispatch moment; ideal dt, so a W x 60 within one "
+    "16666/16667 us step of a whole number can differ by one update) instead of the window's wall time. Loop mode "
+    "2, which r20 corrected (it runs on at 2x to the clip end), stays lane only (loop_mode_2_take_lane_only). A "
+    "frame-0 window counts from the audio-start re-arm (HOLD_RULE). The pre-roll run before it and the re-arm's "
+    "restart (r18 F7/F9; not reproduced in r20, pre-roll length unknown) are not modelled: a frame-0 take runs "
+    "from lane time 0 with the lead, as the lane onset rule has it, and its uncut carry is the lane's lead-in "
+    "(audio_lead) plus the window's updates")
 KIND3_RULE = (
     "kind-3 fade value and clip time (kind3='fade_driven', with rate='engine_double'; research r13 clock_fade K5 "
     "(fade step), K6 (as corrected by its verifier), K7, K8, K9, K10; eboot play 0x22df79..0x22e26e, state 1 "
@@ -168,8 +219,9 @@ KIND3_RULE = (
     "refused as in compile_cues) and in state 3 is the fade value followed by the two advances of the update "
     "(0x466190; values.fadeClipIn). Every kind-3 time is anchored at the dispatch moment (DISPATCH_MODEL_RULE): "
     "values.fadeStartFrame is the 60 Hz update count from it to the expiry update (the lane frame when the delay is "
-    "0), fadeStart that update's time, fadeStop the stop, fadeStopRange [earliest, latest] over first_update and the "
-    "dispatch delays. A later command of the record's type cuts the keys (values.fadeEndRule). The window check "
+    "0), fadeStart that update's time, fadeStop the stop, fadeStopRange [earliest, latest] over the dispatch delays "
+    "0..19 ms in the chosen first_update order. A later command of the record's type cuts the keys "
+    "(values.fadeEndRule). The window check "
     "runs only while the hold flag is 0 (HOLD_RULE). The real f32 dt of 16666/16667 us can move an edge by one "
     "update (K8, K13 verifier); the keys use the ideal dt")
 SUB_ANIMATION_RULE = (
@@ -183,14 +235,41 @@ SUB_ANIMATION_RULE = (
     "use slots 1 and 2 only. The sub-clip name is resolved like a main clip (clip_lookup; the engine's sub-clip "
     "lookup itself was not traced)")
 BLINK_TEMPO_RULE = (
-    "auto blink period (op 212 p[0xc] < 0; r11, r13 K7): trunc(round(K / X)), K = 3600, 7200 or 14400 by beat "
-    "select p[9], round = libc round (NID nlaojL9hDtA), X = the double at [[functor+0x10]+0x30]+0x30, which the time "
-    "object update 0xc3985/0xc398a sets each update from the tempo map at now. That X is the BPM was not traced "
-    "(K7 verifier); this module uses 60 / (tempo * 1e-6) with the tempo of `tempos` at the command's frame. The "
-    "channel 1 scores of 1310, 1380, 1460 and 1940 (and of the stubs 1390 and 1920, which have no music row) carry "
-    "tempo maps that disagree (r11 verifier vcensus tempo_inconsistent), so their auto periods depend on the score the "
-    "caller passed: values.blinkTempoSource names it (tempo_source, default 'tempos'), blinkTempoMicroseconds is the "
-    "tempo used, and tempo_maps_agree=False adds the typed outcome 'blink_period_tempo_map_disagrees'")
+    "auto blink period (op 212 p[0xc] < 0; r11, r13 K7, research r18 Q3 confirmed, r20 C7 confirmed and P5 "
+    "confirmed): period = trunc(round(K / X)) (0xbcb18..0xbcb64, stored to g+0x224 by 0x22f440), K = 3600, 7200 "
+    "(p[9] == 1) or 14400 (p[9] == 2) (0x5e90f0..0x5e9100), round = libc round (PLT 0x5ddf90, NID nlaojL9hDtA), X "
+    "= clock(Live+0x2e8)+0x30, which the clock update 0xc3930 writes every frame before the BTL update (0x90910, "
+    "then 0x991b0 at 0x90999) as 0x38df30(map, now) = 60.0 / (tempo * 1e-6) of the map entry with start <= now and "
+    "(end == 0 or end > now), the first entry when none matches, now clamped to >= 0 (a lead-in clock uses the "
+    "entry at 0). The map is the CHART channel 1 score ('score_%04d_%02d' + '_ch1', 0xa8760 -> 0x8f6ef -> "
+    "Live+0x1d40 -> 0xc38c0), never the scene score ('score_scene_%04d_%02d' cannot match), so X is the BPM of the "
+    "chart's tempo section at the dispatch time, not at the first tempo and not at the event frame. The segment "
+    "builder 0x38dbf0 takes the tempo rows in FILE order, unsorted (P5 verifier): usPerTick = f32(f32(tempo) / "
+    "f32(ppqn)), and each next row's start = cvttss2si(f32(f32(usPerTick x f32(tick - previous tick)) + "
+    "f32(previous start))) microseconds (chart_tempo_segments). Input: chart_tempo_map ({'ppqn', 'rows': [(tick, "
+    "us per quarter), ...] in file order}, read_chart_tempo_map), with now = startMs + dispatch_delay_ms on the BTL "
+    "clock (DISPATCH_MODEL_RULE; lateness 0 by default like every other value). An op 212 with p[0xc] < 0 is "
+    "refused without chart_tempo_map; `tempos` (the timing map, maybe a scene score) is never used for it. Vectors: "
+    "1390 gives 20/40/79 (its scene map would give 23/45/91), 1920 gives 45/90 before 12.000 s (tick 7680) and "
+    "19/38/76 after. values.blinkTempoMicroseconds is the tempo used, blinkTempoMilliseconds the clock time, "
+    "blinkTempoSource names the chart (tempo_source, default 'chart_ch1'), and blinkPeriodRange is [min, max] "
+    "period over the dispatch delays 0..19 ms (a bound, not a measurement). Tempo-boundary songs (r20 side finding): "
+    "1290 (4 events at frame 972 = 16200 ms, 16.2 ms before its boundary at 16216.2 ms; they are K7200 events, so 97 "
+    "at lateness 0..16 ms and 40 from 17 ms, where a K3600 event would give 49/20), 1380 (5 events at exactly 12000 "
+    "ms, which take the new tempo at every lateness), 1430, 1470 and 1530 have auto-period events near a tempo "
+    "boundary, where the real lateness 0..19 ms can move the period across it; they are modelled at the chosen "
+    "lateness like the rest. In this model only 1290's 4 events change period within 0..19 ms (on both branch "
+    "tracks; data census 2026-12-11): the 1430, 1470 and 1530 events lie 7..49 ms from a boundary without a "
+    "change, and a clock snap (unbounded lateness, DISPATCH_MODEL_RULE) is not modelled. Not traced: the unit of "
+    "the map entries' start/end fields (this module compares now x 1000 with the start microseconds; a millisecond "
+    "field would differ only for now within 1 ms of a boundary), "
+    "and the tick-0 = clock-0 alignment (r20 C7 verifier, medium); the chart's first row must be at tick 0 (every "
+    "song's is), and rows that go back in tick are refused because the conversion of a negative tick step is not "
+    "traced (no op2xx song has one; equal ticks, as in 1470 and 1510, keep file order and the last row of the tick "
+    "wins). "
+    "The second field of the score name selects the played chart (difficulty); the chart ch1 maps of 1310, 1460 "
+    "and 1940 differ between difficulties, so their periods depend on the chart the caller passed: "
+    "tempo_maps_agree=False adds the typed outcome 'blink_period_tempo_map_disagrees'")
 LEDGER_RULE = (
     "Commands that produce no activation are the events of a final lane with kind 'ledger' (sourceFormat "
     "'sifac-stage-unit-ledger', duration 0, values.outcome typed, values.payloadSize the payload bytes). It is not "
@@ -203,7 +282,7 @@ OUTCOME_TYPES = {
     "sub_animation_without_clip": "a sub-animation slot on a record without a clip name (no '<clip>0N' to load)",
     "sub_animation_no_slot": "a sub-animation slot on a record of a kind other than 2/3, which loads no sub clips",
     "sub_animation_take_not_available": "the sub-animation take '<clip>0N' does not resolve to one of take_names",
-    "blink_period_tempo_map_disagrees": "an auto blink period of a song whose channel 1 tempo maps disagree",
+    "blink_period_tempo_map_disagrees": "an auto blink period of a song whose chart ch1 tempo maps differ by chart",
     "laser_interval_override_unproven": "op 210 p[0xc] >= 0 overrides laser preset row +0x18 (meaning unproven)",
     "laser_preset_stale": "the laser preset index is -1 or outside the stage table; 0x22e550 reuses a stale row",
     "laser_without_attachment": "a kind-2 record without an attachment name",
@@ -437,13 +516,74 @@ def _spot_index(pattern, sub_a):
     return k if k <= 10 else 0
 
 
+def read_chart_tempo_map(data):
+    """The ``chart_tempo_map`` of a decoded chart channel 1 score ('score_<song>_<chart>_<name>_ch1.scd', not the
+    scene score): ``{"ppqn", "rows"}`` with the tempo rows (kind 2) as (tick, us per quarter) in FILE order
+    (``BLINK_TEMPO_RULE``; 0x38dbf0 does not sort them)."""
+    header, record = sifac_stage_program._SCORE_HEADER, sifac_stage_program._SCORE_RECORD
+    if not 64 <= len(data) <= sifac_stage_program._SCORE_LIMIT or bytes(data[:4]) != b"Scor":
+        raise ValueError("Choose the SIFAC song's original chart channel 1 score.")
+    _, length, count, tempo, division, _, _, channel = header.unpack_from(data)
+    end = 64 + count * record.size
+    if length != len(data) or end > length or channel != 1 or not tempo or not division:
+        raise ValueError("Invalid SIFAC chart channel 1 score timing.")
+    rows = [(tick, value) for _, kind, tick, value, *_ in record.iter_unpack(memoryview(data)[64:end]) if kind == 2]
+    chart_tempo_segments({"ppqn": division, "rows": rows})  # refuses an unusable map at once
+    return {"ppqn": division, "rows": rows}
+
+
+def chart_tempo_segments(chart_tempo_map):
+    """The clock map entries (start us, end us, us per quarter) of a ``chart_tempo_map`` as 0x38dbf0 builds them
+    (``BLINK_TEMPO_RULE``): rows in file order, usPerTick = f32(f32(tempo) / f32(ppqn)), each next start =
+    cvttss2si(f32(f32(usPerTick x f32(tick delta)) + f32(start))); an entry's end is the next entry's start and the
+    last one's is 0 (open)."""
+    if not isinstance(chart_tempo_map, dict) or "ppqn" not in chart_tempo_map or "rows" not in chart_tempo_map:
+        raise ValueError("The chart tempo map needs the score's ppqn and its tempo rows in file order.")
+    ppqn, rows = chart_tempo_map["ppqn"], chart_tempo_map["rows"]
+    if type(ppqn) is not int or not 0 < ppqn <= 0xFFFFFFFF or not isinstance(rows, (list, tuple)):
+        raise ValueError("The chart tempo map needs the score's ppqn and its tempo rows in file order.")
+    if not 0 < len(rows) <= _MAX_TEMPO_ROWS or any(
+            not isinstance(row, (list, tuple)) or len(row) != 2 or type(row[0]) is not int or type(row[1]) is not int
+            or not 0 <= row[0] <= 0xFFFFFFFF or not 0 < row[1] <= 60_000_000 for row in rows):
+        raise ValueError("Invalid SIFAC chart tempo rows: (tick, us per quarter) pairs in file order.")
+    if rows[0][0] != 0:
+        raise ValueError("The SIFAC chart tempo map does not start at tick 0, which the auto blink rule does not "
+                         "model.")
+    if any(next_row[0] < row[0] for row, next_row in zip(rows, rows[1:])):
+        raise ValueError("The SIFAC chart tempo rows go back in tick; 0x38dbf0 keeps file order, but its handling "
+                         "of a negative tick step is not traced, so this map is refused.")
+    starts = [0]
+    for (tick, tempo), (next_tick, _) in zip(rows, rows[1:]):
+        per_tick = _f32(_f32(float(tempo)) / _f32(float(ppqn)))
+        start = _f32(_f32(per_tick * _f32(float(next_tick - tick))) + _f32(float(starts[-1])))
+        if not -2 ** 31 < start < 2 ** 31:
+            raise ValueError("The SIFAC chart tempo map exceeds the song clock range.")
+        starts.append(int(start))  # cvttss2si truncates toward zero
+    return [(start, starts[index + 1] if index + 1 < len(rows) else 0, tempo)
+            for index, (start, (_, tempo)) in enumerate(zip(starts, rows))]
+
+
+def chart_tempo_at(segments, now_ms):
+    """The tempo (us per quarter) of the clock map entry at song clock ``now_ms`` (0x38df30, ``BLINK_TEMPO_RULE``):
+    now clamped to >= 0, the first entry with start <= now and (end == 0 or end > now), else the first entry."""
+    now = max(now_ms, 0) * 1000
+    for start, end, tempo in segments:
+        if start <= now and (end == 0 or end > now):
+            return tempo
+    return segments[0][2]
+
+
 def blink_period(command, tempo):
-    """op 212 period (0xbcb1c..0xbcb64, ``BLINK_TEMPO_RULE``): p[0xc] when >= 0, else round(K / BPM) with K = 3600,
-    7200 (p[9] == 1) or 14400 (p[9] == 2) and BPM = 60 / (us per quarter * 1e-6) at dispatch (0x38df80); round is
-    C round()."""
+    """op 212 period (0xbcb18..0xbcb64, ``BLINK_TEMPO_RULE``): p[0xc] when >= 0, else round(K / X) with K = 3600,
+    7200 (p[9] == 1) or 14400 (p[9] == 2) and X = 60 / (us per quarter * 1e-6), the BPM of the chart channel 1
+    map entry at dispatch (``chart_tempo_at``; 0x38df30); round is C round(). An auto period without the chart
+    tempo (``tempo`` None) is refused."""
     if command["period"] >= 0:
         return command["period"], "explicit"
-    constant = 7200.0 if command["beatSelect"] == 1 else 14400.0 if command["beatSelect"] == 2 else 3600.0
+    if tempo is None:
+        raise ValueError("An op 212 auto blink period needs the chart channel 1 tempo map (chart_tempo_map); the "
+                         "scene tempo map and the timing tempos are not used for it.")
+    constant = BLINK_CONSTANTS.get(command["beatSelect"], 3600.0)
     value = constant / (60.0 / (tempo * 1e-6))
     return int(math.floor(value + 0.5)), "bpm"
 
@@ -641,7 +781,7 @@ def _check_cues(cues):
 
 def _check_options(*, track, latch_frame, colour_clamp, laser_presets, stage_group, dispatch_delay_ms, first_update,
                    rate, clip_lookup, kind3, sub_animation, tempo_source, tempo_maps_agree, anmt_takes, take_fps,
-                   take_end_frames):
+                   take_end_frames, take_advance):
     if track not in TRACKS:
         raise ValueError("Choose a supported SIFAC success-latch branch.")
     if colour_clamp is not None and (type(colour_clamp) is not int or colour_clamp not in COLOUR_CLAMPS):
@@ -654,8 +794,9 @@ def _check_options(*, track, latch_frame, colour_clamp, laser_presets, stage_gro
         raise ValueError("A latch frame needs the success-latch-on branch and a frame >= 0.")
     if laser_presets is not None and (type(laser_presets) is not int or laser_presets < 0):
         raise ValueError("Choose a valid SIFAC laser preset count.")
-    if type(dispatch_delay_ms) is not int or abs(dispatch_delay_ms) > DISPATCH_BOUND_MILLISECONDS:
-        raise ValueError("Choose a dispatch delay of -17..17 ms.")
+    low, high = DISPATCH_DELAY_MILLISECONDS
+    if type(dispatch_delay_ms) is not int or not low <= dispatch_delay_ms <= high:
+        raise ValueError("Choose a dispatch delay of 0..19 ms (the dispatch lateness is never negative).")
     if first_update not in FIRST_UPDATES:
         raise ValueError("Choose a supported SIFAC first-update order.")
     if rate not in RATE_RULES:
@@ -669,11 +810,15 @@ def _check_options(*, track, latch_frame, colour_clamp, laser_presets, stage_gro
     if tempo_source is not None and type(tempo_source) is not str:
         raise ValueError("Name the tempo source with a string.")
     if tempo_maps_agree is not None and type(tempo_maps_agree) is not bool:
-        raise ValueError("Say whether the song's channel 1 tempo maps agree with True, False or None.")
+        raise ValueError("Say whether the song's chart channel 1 tempo maps agree with True, False or None.")
     if kind3 != "none" and (rate != "engine_double" or anmt_takes is None or not isinstance(take_fps, dict)
                             or not isinstance(take_end_frames, dict)):
         raise ValueError("The kind-3 fade-driven clips need the engine take rate, the ANMT takes and the take frame "
                          "rates.")
+    if take_advance not in TAKE_ADVANCE_RULES:
+        raise ValueError("Choose a supported SIFAC take advance rule.")
+    if take_advance != "none" and (rate != "engine_double" or first_update != "dispatch_frame"):
+        raise ValueError("The engine take advance needs the engine take rate and the dispatch-frame first update.")
 
 
 def _fps_of(take_fps, take):
@@ -701,13 +846,14 @@ def _key_value(keys, frame):
 
 
 def _kind3_life(values, writes, cue, take, mode, ordinal, nominal, delay, window_ms, windows, *, first_update, kind3,
-                anmt, take_fps, take_end_frames, runs):
+                anmt, take_fps, take_end_frames, runs, advance):
     """The kind-3 timing of one activation (``KIND3_RULE``): writes the fade values unless kind3 is 'none' and
     returns the life record (stop time, update keys) that a later command of the record's type may cut.
 
     ``nominal`` is the BTL time of the command's frame; the updates run at the dispatch moment ``nominal + delay``
     plus whole 60 Hz frames, the moment from which ``window_ms`` is measured (``DISPATCH_MODEL_RULE``). ``windows``
-    maps every dispatch delay of the bound to its window, for ``fadeStopRange``.
+    maps every dispatch delay of the bound to its window, for ``fadeStopRange``. ``advance`` applies
+    ``TAKE_ADVANCE_RULE`` to an ANSK-only take.
     """
     shift = 0 if first_update == "dispatch_frame" else 1
     dispatch = nominal + Fraction(delay, 1000)
@@ -723,8 +869,7 @@ def _kind3_life(values, writes, cue, take, mode, ordinal, nominal, delay, window
     stop_times = []
     for other_delay, (window, _) in windows.items():  # each delay's updates run from its own dispatch moment
         _, other = _kind3_updates((window + WINDOW_PAD_MILLISECONDS) * 1000, fade_out)
-        moment = nominal + Fraction(other_delay, 1000)
-        stop_times += [moment + Fraction(other, _FPS), moment + Fraction(other + 1, _FPS)]
+        stop_times.append(nominal + Fraction(other_delay, 1000) + Fraction(other + shift, _FPS))
     life = {"dispatch": dispatch, "stop": dispatch + Fraction(stop + shift, _FPS), "values": values, "kind": 3}
     if kind3 == "none":
         return life
@@ -763,15 +908,22 @@ def _kind3_life(values, writes, cue, take, mode, ordinal, nominal, delay, window
             for _ in range(2):  # the gimmick advance and the model advance of that update (r13 K4)
                 time = _controller_advance(time, speed, end, mode != 0)
         fade.append(float(time / fps))
+    # the carry keeps the frozen time; the advance of this dispatch frame only moves this activation's start
     runs[ordinal] = {"dispatch": dispatch, "clipIn": clip_in, "speed": speed, "cut": None,
                      "expiry": dispatch + Fraction(expiry + shift, _FPS), "stop": life["stop"]}
+    start = clip_in / fps
+    if advance:
+        start += engine_take_advance(speed, fps=fps)
+        values["takeAdvanceFrames"] = float(ENGINE_TAKE_ADVANCE_FRAMES * speed)
     values.update(animationTake=take, repeat=mode != 0, kind3Clip="run_then_fade",
-                  speed=float(ENGINE_SPEED * speed), clipIn=float(clip_in / fps), fadeClipIn=fade)
+                  speed=float(ENGINE_SPEED * speed), clipIn=float(start), fadeClipIn=fade)
     return life
 
 
-def _sub_animation(values, writes, cue, kind, resolve, factor):
-    """The ``SUB_ANIMATION_RULE`` values of one op 210/212 activation; True when a sub take plays."""
+def _sub_animation(values, writes, cue, kind, resolve, factor, advance):
+    """The ``SUB_ANIMATION_RULE`` values of one op 210/212 activation; True when a sub take plays. ``advance``
+    applies ``TAKE_ADVANCE_RULE``: attach 0x22f0f0 sets t = 0 and the dispatch-frame update advances the slot twice
+    (research r20 A4)."""
     slot = writes["subAnimation"]
     if kind not in (2, 3) or slot > 3:
         values["outcomes"].append({"type": "sub_animation_no_slot", "slot": slot, "kind": kind})
@@ -786,6 +938,9 @@ def _sub_animation(values, writes, cue, kind, resolve, factor):
         return False
     values.update(subAnimationTake=take, subAnimationSlot=slot, subAnimationRepeat=True, subAnimationClipIn=0.0,
                   subAnimationSpeed=factor * values["gimmickSpeed"])
+    if advance:
+        values.update(subAnimationClipIn=float(engine_take_advance(values["gimmickSpeed"])),
+                      subAnimationAdvanceFrames=float(ENGINE_TAKE_ADVANCE_FRAMES * Fraction(values["gimmickSpeed"])))
     return True
 
 
@@ -809,38 +964,50 @@ def _finish_life(life, cut=None):
 
 def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_names=(),
                       track="success_latch_off", latch_frame=None, colour_clamp=None, laser_presets=None,
-                      stage_group=None, dispatch_delay_ms=0, first_update="next_frame", rate="unit",
+                      stage_group=None, dispatch_delay_ms=0, first_update="dispatch_frame", rate="unit",
                       clip_lookup="exact", motion_entries=None, kind3="none", anmt_takes=None, take_fps=None,
-                      take_end_frames=None, sub_animation="unresolved", tempo_source=None, tempo_maps_agree=None):
+                      take_end_frames=None, sub_animation="unresolved", tempo_source=None, tempo_maps_agree=None,
+                      chart_tempo_map=None, take_advance="none"):
     """Return record activations for a linear replay of the unit stage commands op 201-212.
 
     ``cues`` are ``unit_cues`` rows (``parse_gimmick_data`` rows with ``unitFields``); ``raw`` is the scene_stage
-    timeline; ``audio_lead`` and ``tempos`` come from the song's channel 1 score, as for ``compile_cues``.
+    timeline; ``audio_lead`` and ``tempos`` come from the song's channel 1 score, as for ``compile_cues`` (``tempos``
+    sets the short-cue threshold only).
 
     ``track``: ``"success_latch_off"`` (default) replays track (3,1); ``"success_latch_on"`` replays (3,1) before
     ``latch_frame`` and (3,2) from it (``BRANCH_RULE``). ``laser_presets`` (optional) is the stage's laser preset
     count; an op 210 preset outside it is a typed outcome.
 
+    ``chart_tempo_map`` (``read_chart_tempo_map``: the CHART channel 1 score's ppqn and tempo rows in file order) is
+    the map of the op 212 auto blink period (``BLINK_TEMPO_RULE``); an op 212 with an auto period (p[0xc] < 0) is
+    refused without it, and neither ``tempos`` nor a scene score stands in for it. ``tempo_source`` names it in
+    ``blinkTempoSource`` (default ``"chart_ch1"``); ``tempo_maps_agree=False`` says the song's charts disagree.
+
+    ``first_update`` (default ``"dispatch_frame"``, research r18 F4; ``"next_frame"`` kept as an option, the
+    convention of compile_cues' kind-3 fade that r18 found one frame late; it moves only the kind-3 values) and
+    ``dispatch_delay_ms`` (0..19, the dispatch lateness of r18 F3, default 0): the dispatch model (``WINDOW_RULE``,
+    ``DISPATCH_MODEL_RULE``). The hold flag is 0 (``HOLD_RULE``).
+
     Options whose defaults keep the previous output:
 
     - ``stage_group`` (0/1/2, see ``stage_group()``): the setter limit and the palette index (``COLOUR_RULE``,
       ``PALETTE_RULE``); ``colour_clamp`` (the int 19 or 21) sets only the limit and must agree with the group.
-    - ``dispatch_delay_ms`` and ``first_update`` (``"next_frame"``, compile_cues' kind-3 convention, or
-      ``"dispatch_frame"``; it moves only the kind-3 values): the dispatch model (``WINDOW_RULE``,
-      ``DISPATCH_MODEL_RULE``, ``HOLD_RULE``).
     - ``rate`` (``"unit"`` / ``"engine_double"``, ``SPEED_RULE``) and ``clip_lookup`` (``"exact"`` / ``"engine"``
       with ``motion_entries``, as for ``compile_cues``; ``take_names`` are the takes the caller can play).
     - ``kind3="fade_driven"`` (``KIND3_RULE``; needs ``rate="engine_double"``, ``anmt_takes``, ``take_fps`` and
       ``take_end_frames`` as for ``compile_cues``) and ``sub_animation="engine"`` (``SUB_ANIMATION_RULE``).
-    - ``tempo_source`` / ``tempo_maps_agree`` (``BLINK_TEMPO_RULE``).
+    - ``take_advance="engine"`` (``TAKE_ADVANCE_RULE``, the shared
+      ``sifac_stage_engine_rules.ENGINE_TAKE_ADVANCE_RULE``; needs ``rate="engine_double"`` and
+      ``first_update="dispatch_frame"``).
 
     Lanes have the ``compile_cues`` shape (``{"id", "kind": "stage", "label", "sourceFormat", "events"}``); kind-1
     take activations carry ``animationTake``, ``repeat`` and ``clipIn``, kind-2 laser activations ``laserIndex``
     and ``clipIn``. Every activation's values also carry the op fields (``gimmickSpeed``, ``colourCode``,
     ``fadeInFrames``, ``fadeOutFrames``, op-specific fields), the window (``windowStop``, ``windowStopRange``,
-    ``windowMilliseconds``, ``dispatchDelayMilliseconds``, ``shortCue``), ``expiry``, ``endRule`` and a list of
-    typed ``outcomes`` for what is not realized. Commands that produce no activation are recorded as events of a
-    final ``"kind": "ledger"`` lane (``LEDGER_RULE``; ``stage_lanes`` drops it). Outcome types: ``OUTCOME_TYPES``.
+    ``windowMilliseconds``, ``dispatchDelayMilliseconds``, ``shortCue``), ``holdFlag``, ``expiry``, ``endRule`` and
+    a list of typed ``outcomes`` for what is not realized. Commands that produce no activation are recorded as
+    events of a final ``"kind": "ledger"`` lane (``LEDGER_RULE``; ``stage_lanes`` drops it). Outcome types:
+    ``OUTCOME_TYPES``.
 
     Lane times follow ``compile_cues``: onset = audio_lead + frame / 60 (0 for frame 0); the lane ends at the
     window (absolute on the BTL clock, so a frame-0 window also covers the audio lead), capped at ``duration`` and
@@ -853,7 +1020,8 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
                    stage_group=stage_group, dispatch_delay_ms=dispatch_delay_ms, first_update=first_update,
                    rate=rate, clip_lookup=clip_lookup, kind3=kind3, sub_animation=sub_animation,
                    tempo_source=tempo_source, tempo_maps_agree=tempo_maps_agree, anmt_takes=anmt_takes,
-                   take_fps=take_fps, take_end_frames=take_end_frames)
+                   take_fps=take_fps, take_end_frames=take_end_frames, take_advance=take_advance)
+    segments = chart_tempo_segments(chart_tempo_map) if chart_tempo_map is not None else None
     if stage_group is not None:
         colour_clamp = colour_clamp_of(stage_group)
     if clip_lookup == "engine":
@@ -887,11 +1055,12 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
     lives, runs = {}, {}
     take_names = set(take_names)
     anmt_takes = set(anmt_takes or ())
-    tempo_times = [time for time, _ in tempos]
     engine = rate == "engine_double"
+    advance = take_advance == "engine"
     factor = ENGINE_SPEED if engine else 1.0
     take_kinds = (1, 4) if engine else (1,)
-    delays = range(-DISPATCH_BOUND_MILLISECONDS, DISPATCH_BOUND_MILLISECONDS + 1)
+    delays = range(DISPATCH_DELAY_MILLISECONDS[0], DISPATCH_DELAY_MILLISECONDS[1] + 1)
+    source = tempo_source or CHART_TEMPO_SOURCE
 
     def resolve(name, kind):
         if not name:
@@ -951,7 +1120,8 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
         window_stop = audio_lead / 1000 + end_ms / 1000
         window_range = [audio_lead / 1000 + min(end for _, end in windows.values()) / 1000,
                         audio_lead / 1000 + max(end for _, end in windows.values()) / 1000]
-        tempo = tempos[bisect_right(tempo_times, frame * 1_000_000 / _FPS) - 1][1]
+        now_ms = start_ms + dispatch_delay_ms  # the song clock at the dispatch (BLINK_TEMPO_RULE)
+        tempo = chart_tempo_at(segments, now_ms) if segments else None
         selected = []
         for ordinal, cue in members:
             chosen, writes, outcomes = apply_unit_command(command, cue, tempo=tempo, colour_clamp=colour_clamp)
@@ -977,8 +1147,15 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
                                               "sourceFormat": "sifac-stage-program", "events": []})
             previous = active.get(ordinal)
             if previous:
-                take_phase[ordinal] = (take_phase.get(ordinal, 0)
-                                       + previous["duration"] * previous["values"]["gimmickSpeed"])
+                span = previous["duration"]
+                if advance and previous["values"]["endRule"] == "window":
+                    # TAKE_ADVANCE_RULE (r20 A5): an uncut window freezes the take at its expiry update, which does
+                    # not advance, so it ran ceil(W x 60) - 1 updates from its dispatch frame; a frame-0 lane also
+                    # ran through the lead-in before the audio-start re-arm
+                    updates = _kind3_updates(previous["values"]["windowMilliseconds"] * 1000, 0)[0]
+                    span = float(Fraction(updates, _FPS) + (Fraction(audio_lead, 1000)
+                                                            if previous["values"]["sourceFrame"] == 0 else 0))
+                take_phase[ordinal] = take_phase.get(ordinal, 0) + span * previous["values"]["gimmickSpeed"]
                 wall_phase[ordinal] = wall_phase.get(ordinal, 0) + previous["duration"]
             kind = cue["kind"]
             mode = sifac_stage_cues.engine_loop_mode(cue["loopMode"])
@@ -993,16 +1170,18 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
                       "sourceCueKind": kind, "sourceCueOrder": [event["index"], ordinal], **writes,
                       "windowStop": window_stop, "windowStopRange": window_range,
                       "windowMilliseconds": window_ms + WINDOW_PAD_MILLISECONDS,
-                      "dispatchDelayMilliseconds": dispatch_delay_ms,
+                      "dispatchDelayMilliseconds": dispatch_delay_ms, "holdFlag": HOLD_FLAG,
                       "shortCue": source_duration <= threshold, "expiry": expiry, "endRule": "window",
                       "outcomes": list(outcomes)}
             if writes.get("subAnimation") and sub_animation == "unresolved":
                 values["outcomes"].append({"type": "sub_animation_unresolved", "slot": writes["subAnimation"]})
             if values.get("blinkPeriodSource") == "bpm":
-                values.update(blinkTempoMicroseconds=tempo, blinkTempoSource=tempo_source or "tempos")
+                periods = [blink_period(command, chart_tempo_at(segments, start_ms + delay))[0] for delay in delays]
+                values.update(blinkTempoMicroseconds=tempo, blinkTempoMilliseconds=now_ms, blinkTempoSource=source,
+                              blinkPeriodRange=[min(periods), max(periods)])
                 if tempo_maps_agree is False:
                     values["outcomes"].append({"type": "blink_period_tempo_map_disagrees", "tempoMicroseconds": tempo,
-                                               "tempoSource": tempo_source or "tempos"})
+                                               "tempoSource": source})
             if stage_group is not None:
                 values["paletteIndex"] = palette_index(values["colourCode"], stage_group)
                 if "rayColourCodes" in values:
@@ -1014,6 +1193,9 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
                               clipIn=factor * take_phase.get(ordinal, 0) if mode else 0)
                 if engine:
                     values["speed"] = factor * values["gimmickSpeed"]
+                if advance:  # TAKE_ADVANCE_RULE: on top of the carried phase (frozen at expiry, r20 A5)
+                    values["clipIn"] += float(engine_take_advance(values["gimmickSpeed"]))
+                    values["takeAdvanceFrames"] = float(ENGINE_TAKE_ADVANCE_FRAMES * Fraction(values["gimmickSpeed"]))
             elif kind in take_kinds and take is not None:
                 values["outcomes"].append({"type": "loop_mode_2_take_lane_only"})
             elif kind in take_kinds and cue["clip"]:
@@ -1029,12 +1211,12 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
             elif kind == 3 and kind3 == "none":
                 values["outcomes"].append({"type": "kind3_clip_time_fade_driven"})
             sub = bool(writes.get("subAnimation")) and sub_animation == "engine" and _sub_animation(
-                values, writes, cue, kind, resolve, factor)
+                values, writes, cue, kind, resolve, factor, advance)
             life = None
             if kind == 3 and (kind3 != "none" or sub):
                 life = _kind3_life(values, writes, cue, take, mode, ordinal, nominal, dispatch_delay_ms, window_ms,
                                    windows, first_update=first_update, kind3=kind3, anmt=take in anmt_takes,
-                                   take_fps=take_fps, take_end_frames=take_end_frames, runs=runs)
+                                   take_fps=take_fps, take_end_frames=take_end_frames, runs=runs, advance=advance)
             elif sub:  # kind 2: a laser stops at its window expiry
                 life = {"dispatch": dispatch, "stop": Fraction(audio_lead) / 1000 + Fraction(end_ms, 1000),
                         "values": values}
