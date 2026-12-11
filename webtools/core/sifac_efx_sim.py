@@ -1,15 +1,23 @@
 """Deterministic offline simulator of one SIFAC v0805 effect instance (``.efxa``), in exact f32.
 
-This is a line-by-line transcription of the eboot's particle code for the paths it supports. Every
-step names its eboot address. ``tests/test_sifac_efx_sim.py`` runs the same effect through the
-eboot's own code (``tests/sifac_efx_sim_unicorn.py``) and compares the state field by field.
+This is a line-by-line transcription of the eboot's effect and particle code for the paths it
+supports. Every step names its eboot address. ``tests/test_sifac_efx_sim.py`` runs the same effect
+through the eboot's own code (``tests/sifac_efx_sim_unicorn.py``) and compares the state field by
+field.
 
-Transcribed (and differentially tested where the harness can run them):
+Transcribed and differentially tested:
+  * the effect object: play 0x41d140 (state 0 only; the top-level emitters whose record +0x20 is
+    1), stop 0x41d4d0 (state 1 only, state 0 -> 3: stop every emitter, play the record +0x20 = 0
+    ones, then the fade of the effect alpha +0x98 over the given duration, state 2), and the update
+    0x41d700 by state (jump table 0x638540): the tick 0x41d8f0 (the emitters, then state 4 once
+    every top-level emitter is in state 3, 0x41ea43), the fade 0x41d750 (alpha byte +0x6f), the
+    state 4 -> 5 -> 6 steps 0x41d7d7 / 0x41d80f; finished = is_finished 0x41d690 (state 4..6);
   * emitter start 0x4d74a0 (life, delay, count slot, constants, emit direction, +0x540 roll),
-    play 0x4d6bc0 (a playing emitter is not restarted: the retrigger guard at 0x4d6bc7),
-    stop 0x4d6e20 (rdx = 0: infinite emitters stop emitting, finite ones run on; each particle's
-    stop 0x4e0920 kills infinite-life particles; record +0x24 mode 1 / 2 stops / kills),
-    tick 0x4d58c0 (delay, age, life, the emission cycle, rate, accumulator, spawn count, wait),
+    play 0x4d6bc0 (a playing emitter is not restarted: the retrigger guard at 0x4d6bc7; a stopped
+    one whose life slot base is 0 is not played again, 0x4d6bd5), stop 0x4d6e20 (rdx = 0:
+    infinite emitters stop emitting, finite ones run on; each particle's stop 0x4e0920 kills
+    infinite-life particles; record +0x24 mode 1 / 2 stops / kills), tick 0x4d58c0 (delay, age,
+    life, the emission cycle, rate, accumulator, spawn count, wait),
   * spawn 0x4d7cf0 for the point emitter (shape 0), with the cone / azimuth quaternion,
     the lifetime roll, the rotation block, the speed roll, the radial term and the modifier inits,
   * modifiers decay (0x4bf750 / 0x4bf940), gravity (0x4bfb70 / 0x4bfc30), wind (0x4bfdc0 / 0x4bfde0),
@@ -17,21 +25,26 @@ Transcribed (and differentially tested where the harness can run them):
     feed motion and rotation, the group-3 alpha curve 0x300, the rotation block 0x4dfd66..0x4e000f,
     motion 0x4e0351..0x4e0635 and death 0x4dd216..0x4dd57c.
 
-Not the eboot (stated, not hidden):
-  * the effect-level window end (0x41d4d0 / 0x41d750: stop every emitter, then a 30-frame linear
-    fade of the effect alpha, then removal) is transcribed from the judge's reading and is NOT
-    differentially tested: the harness does not run the effect manager;
-  * the shared generator's state when an effect starts is runtime state: the caller gives a seed;
-  * the frame clock is dt = 1 frame and dt2 = 1/60 s, the effect transform is the identity;
-  * bss globals 0xeae294.. (a zero vector) and 0xeae2c4.. are taken as zero, as in the harness.
-
 Not modelled: render state. Size, colour and texture-layer channels (curves 0x100..0x103,
 0x10c..0x114, 0x118.., the render slots and 0x4d1a80) are evaluated or refused but not output; a
 snapshot holds position, angles (+0x1fc, which the renderer's use of is not traced here) and alpha.
 
-Anything outside the supported paths raises ``Unsupported`` with the branch address that decided it.
-Of the 330 original effects, 4 are supported at the time of writing (ef_005_cracker, ef_016_starcracker,
-ef_089_cybermon_off, ef_140_mon); the emitter shapes of jump table 0x638da8 are the largest gap.
+Not the eboot (stated, not hidden):
+  * the shared generator's state when an effect starts is runtime state: the caller gives a seed
+    (0x41d140 copies the root's generator from a global when root +0x360 is 0; not modelled);
+  * the frame clock is dt = 1 frame and dt2 = 1/60 s, the effect transform is the identity; the
+    effect tick's other work (colour, clock clamp, the skip paths 0x41de6d / 0x41deda / 0x41e42a)
+    is not modelled; the visibility mask root +0x31c (vt+0x28, 0x4d4b90) is taken as all set;
+  * the effect alpha byte starts at 0xff: the colour global 0xe8bc90 that the constructor 0x41eaa0
+    copies is 0xffffffff after the static initializer 0x42a970 (0x42a9bf);
+  * bss globals 0xeae294.. hold what the static initializer 0x49d2e0 stores (zero, one, the axes).
+
+Anything outside the supported paths raises ``Unsupported`` with the branch address that decided it,
+when the ``Effect`` is built. That includes the emitter's own local transform (record 0x27c..0x3a8,
+emitter +0xb0; 0x4d1d90 / 0x4d2410 / 0x4d2920) unless it is the identity, since the simulator takes
+the emitter matrix as the identity. Of the 330 original effects, 4 are supported at the time of
+writing (ef_005_cracker, ef_016_starcracker, ef_089_cybermon_off, ef_140_mon); the emitter shapes
+of jump table 0x638da8 are the largest gap.
 """
 
 import math
@@ -48,7 +61,7 @@ _F = np.float32
 
 
 class Unsupported(ValueError):
-    """The effect takes an eboot path this simulator does not transcribe."""
+    """The effect takes an eboot path this simulator does not transcribe (the message names it)."""
 
 
 def f(x):
@@ -56,10 +69,6 @@ def f(x):
     + - * / sqrt of f32 operands: double has more than 2 * 24 + 2 bits)."""
     with np.errstate(all="ignore"):
         return float(_F(x))
-
-
-def bits(x):
-    return struct.unpack("<I", _F(x).tobytes())[0]
 
 
 def from_bits(u):
@@ -166,6 +175,9 @@ class Record:
     def u(self, offset):
         return struct.unpack_from("<I", self.raw, offset - INSTANCE)[0]
 
+    def i(self, offset):
+        return struct.unpack_from("<i", self.raw, offset - INSTANCE)[0]
+
     def b(self, offset):
         return self.raw[offset - INSTANCE]
 
@@ -187,6 +199,13 @@ class Record:
 SEED_FIELDS = (0x108, 0x200, 0x1B8, 0x1D0, 0x1E8, 0x278, 0x25C, 0x1664, 0x161C, 0x1634, 0x164C,
                0x1544, 0x155C, 0x1574, 0x158C, 0x15A4, 0x15BC, 0x15D4, 0x15EC, 0x1604)
 SUPPORTED_MODIFIERS = {0: "decay", 1: "gravity", 2: "wind"}
+
+
+# The emitter's local transform groups (instance offsets of the record slots), enabled by bit 0 / 1 /
+# 2 of record 0x38c (0x4d24e1), and the slot value that keeps the transform the identity.
+TRANSFORM_GROUPS = ((1, "position", (0x37C, 0x394, 0x3AC), 0.0),
+                    (2, "rotation", (0x3C4, 0x3DC, 0x3F4), 0.0),
+                    (4, "scale", (0x40C, 0x424, 0x43C), 1.0))
 
 
 def check_supported(record):
@@ -214,7 +233,7 @@ def check_supported(record):
     for offset in (0x5F0, 0x614, 0x654, 0x670):
         need(rec.f(offset) == 0.0, "0x4d958d", "render slot var at rec %#x" % (offset - INSTANCE))
     need(rec.u(0x628) not in (1, 2, 4), "0x4d9867", "render colour mode rec 0x528")
-    need(rec.f(0x1700) == 0.0 or not rec.f(0x1700) > 0.0, "0x4d9c98", "rec 0x1600 > 0")
+    need(not rec.f(0x1700) > 0.0, "0x4d9c98", "rec 0x1600 > 0")
     need(rec.b(0x105) & 1 == 0, "0x4dae78", "rec flag byte 5 bit 0")
     need(rec.u(0x5AC) == 0, "0x4e063d", "speed death (rec 0x4ac)")
     flags = rec.u(0x1538)
@@ -227,7 +246,7 @@ def check_supported(record):
     need(not rec.u(0x104) & 0x600, "0x4d77e2", "life / delay as a share of the parent (rec 4 & 0x600)")
     need(rec.f(0x214) == 0.0, "0x4d6087", "random emission wait (rec 0x110 var)")
     for offset in (0x1618, 0x1630, 0x1648, 0x1660):
-        need(rec.f(offset) == 0.0, "0x4da875", "rotation slot var at rec %#x" % (offset - INSTANCE))
+        need(rec.f(offset) == 0.0, "0x4da875", "rotation / scale slot var at rec %#x" % (offset - INSTANCE))
     mods = rec.u(0x14E8)
     if mods:
         for i in range(rec.u(0x14EC)):
@@ -235,6 +254,21 @@ def check_supported(record):
             need(k in SUPPORTED_MODIFIERS, "0x4db310", "modifier %d" % k)
             if k == 1:
                 need(rec.b(0x137D) & 1 == 0, "0x4bfc3b", "accumulated gravity (rec 0x127d)")
+    # The local transform (emitter +0xb0): init 0x4d52b0 rolls the enabled groups' slots (0x4d1d90),
+    # start 0x4d74a0 recomputes them (0x4d2410) and the tick composes them with the effect transform
+    # (0x4d2920). The simulator takes the result as the identity, which needs identity slots (var 0:
+    # no draw), a rotation mode that reads no effect quaternion, and no camera, bone or model input.
+    transform = rec.u(0x48C)
+    for bit, name, slots, identity in TRANSFORM_GROUPS:
+        if transform & bit:
+            for offset in slots:
+                need(rec.f(offset + 4) == 0.0 and rec.f(offset) == identity, "0x4d24e1",
+                     "local %s slot rec %#x is not the identity" % (name, offset - INSTANCE))
+    need(rec.u(0x47C) in (0, 1, 4), "0x4d2a76", "local rotation mode rec 0x37c = %d" % rec.u(0x47C))
+    need(rec.u(0x484) == 0, "0x4d2f96", "rec 0x384 = %d: bone (0x4d2f96) or camera (0x4d3824) placement"
+         % rec.u(0x484))
+    need(rec.u(0x488) != 1 or rec.u(0x478) == 4, "0x4d298d", "the position follows the camera (rec 0x388 = 1)")
+    need(rec.i(0x4A4) < 0 or not rec.u(0x4A8) & 1, "0x4d2e7c", "attached to a model (rec 0x3a4 / 0x3a8)")
     for curve in record.node.curves:
         group = curve.channel >> 8
         need(group in (1, 3), "0x4cd5b0", "curve group %d (channel %#x)" % (group, curve.channel))
@@ -243,7 +277,22 @@ def check_supported(record):
         else:
             need(not 0x115 <= curve.channel <= 0x117, "0x4dd866", "rotation-angle curve %#x" % curve.channel)
             need(curve.channel <= 0x123, "0x4dd687", "channel %#x" % curve.channel)
+        if curve.header[4]:
+            _check_curve(curve, need)
     need(not record.node.children, "0x4dbde7", "child emitters")
+
+
+def _check_curve(curve, need):
+    """The curve evaluator 0x4bccb0 reads outside the key vector (``efx.evaluate_curve`` raises) with
+    fewer than 2 keys, or with 3 or more whose last time is below 1 (the search at 0x4bcd08 passes
+    the last key). Eases 19..21 call the libc import 0x5ddd90 (0x23ae0), whose code is not proven."""
+    keys, channel = curve.keys, curve.channel
+    need(len(keys) >= 2, "0x4bccb0", "curve %#x has %d key(s)" % (channel, len(keys)))
+    need(len(keys) < 3 or not keys[-1].time < 1.0, "0x4bcd08", "curve %#x ends at t = %r < 1"
+         % (channel, keys[-1].time if keys else None))
+    for key in keys[1:]:
+        need(key.ease not in easing.LIBC_EASES, "0x23ae0", "curve %#x ease %d calls the libc import 0x5ddd90"
+             % (channel, key.ease))
 
 
 class Modifier:
@@ -330,9 +379,7 @@ class Emitter:
         if 0.0 < life:                                          # 0x4d7773 / 0x4d777c
             frames = 1.0 if life <= 1.0 else frames             # 0x4d775f..0x4d7769
         delay = slot_value(dbase, dvar, dflags, dlow, dhigh, self.delay_r)
-        delay = mul(k, delay)                                   # 0x4d77d9
-        if rec.u(0x104) & 0x600:
-            raise Unsupported("%s (0x4d77e2): life / delay as a share of the parent" % self.node.name)
+        delay = mul(k, delay)                                   # 0x4d77d9 (rec 4 & 0x600 is refused)
         self.dt = 0.0
         self.age = 0.0
         self.delay = delay                                      # +0x58
@@ -357,8 +404,8 @@ class Emitter:
         inv = div(1.0, length) if length > 0.0 else 0.0
         x, y, z = mul(d[0], inv), mul(inv, d[1]), mul(inv, d[2])
         self.emit_dir = (x, y, z)
-        if x == 0.0 and y == 0.0 and z == 0.0:                  # == bss 0xeae2c4.. (taken as zero)
-            q = (0.0, 0.0, 0.0, 1.0)
+        if x == 0.0 and y == 0.0 and z == 1.0:                  # 0x4d79ca: == bss 0xeae2c4 = (0, 0, 1)
+            q = (0.0, 0.0, 0.0, 1.0)                            # 0x4d79ee: 0x634bd0
         elif z > from_bits(0x3F7FFF58):
             q = (0.0, 0.0, 0.0, 1.0)
         elif from_bits(0xBF7FFF58) > z:
@@ -378,7 +425,9 @@ class Emitter:
     def play(self):
         if self.f5f8:                       # 0x4d6bc7: a playing emitter is not restarted
             return
-        if self.f601 & 1 and self.rec.f(0x1B0) == 0.0:
+        # 0x4d6bd5: byte +0x601 bit 0 is the stop flag +0x600 & 0x100 (set at 0x4d7161, cleared by
+        # start at 0x4d75b9): a stopped emitter whose life slot base is 0 (infinite) is not played
+        if self.f600 & 0x100 and self.rec.f(0x1B0) == 0.0:
             return
         if self.f510 > 0:
             self.start()
@@ -386,8 +435,6 @@ class Emitter:
         self.f5fa = 0
         self.state = 1
         self.f510 += 1
-
-    f601 = 0
 
     # -- 0x4d6e20 with rdx = 0, cl = 1 -----------------------------------------------------------
     def stop(self):
@@ -420,7 +467,7 @@ class Emitter:
                 if not self.particles:
                     self.state = 3
                     return
-            elif not ((not self.f601 & 1 and self.infinite) or self.f5f8):
+            elif not ((not self.f600 & 0x100 and self.infinite) or self.f5f8):     # 0x4d5bf5
                 if not self.particles:
                     self.state = 3
                     return
@@ -515,11 +562,8 @@ class Emitter:
             return
         self.spawn(n)
         base = rec.f(0x210)                                     # 0x4d600b: the wait after a spawn
-        var = rec.f(0x214)
-        if base == 0.0 and (rec.u(0x21C) & 1 or var == 0.0):
+        if base == 0.0:                                         # (its var is 0: refused at 0x4d6087)
             return
-        if var != 0.0:
-            raise Unsupported("%s (0x4d6087): random emission wait" % self.node.name)
         self.wait = mul(k, base)
         self.wait_first = 0
 
@@ -659,10 +703,7 @@ class Emitter:
             p.flags180 |= 0x4000000
         if flags & 0x1000000:
             p.flags180 |= 0x3000000
-        # 0x4da825: flag 1 -> the slots at rec 0x1514.. (only their r would be drawn)
-        for offset in (0x1618, 0x1630, 0x1648, 0x1660):
-            if rec.f(offset) != 0.0:
-                raise Unsupported("%s (0x4da875): rotation slot var at rec %#x" % (self.node.name, offset - INSTANCE))
+        # 0x4da825: flag 1 -> the scale slots at rec 0x1514.. (their var is 0: no draw, 0x4da875)
 
     # -- 0x4d4a60 ------------------------------------------------------------------------------
     def _update_children(self):
@@ -727,7 +768,7 @@ def update_particle(p, eff):
             return
     elif p.state == 3:
         return
-    # group-1 curves 0x4dd58f (jump table 0x638e50)
+    # group-1 curves 0x4dd58f (jump table 0x638e50; 0x115..0x117 and > 0x123 are refused)
     for curve in em.curves1:
         t = efx.curve_time(curve.time_mode, p.age, p.life, curve.length)
         value = float(curve.evaluate(t, table=eff.table))
@@ -743,10 +784,6 @@ def update_particle(p, eff):
         elif ch == 0xB:
             p.roll_rate = value
             p.flags180 |= 0x2000000
-        elif 0x15 <= ch <= 0x17:
-            raise Unsupported("0x4dd866: rotation-angle curves")
-        elif ch > 0x23:
-            raise Unsupported("0x4dd687: channel %#x" % curve.channel)
     for curve in em.curves3:                                    # 0x4debca (jump table 0x638f08)
         t = efx.curve_time(curve.time_mode, p.age, p.life, curve.length)
         p.alpha = float(curve.evaluate(t, table=eff.table))
@@ -801,49 +838,25 @@ def _move(p, eff):
     p.pos = [add(p.step[i], p.pos[i]) for i in range(3)]
 
 
-def _fast_pow(base, x):
-    """The inline pow of 0x4bf97a..0x4bfa0d (and 0x4bfab2..0x4bfb22)."""
-    a = -x if 0.0 > x else x
-    whole = cvtt(a)
-    frac = sub(a, float(whole))
-    e = (bits(base) + 0xC0800000) & 0xFFFFFFFF
-    k = f(float(e - (1 << 32) if e & 0x80000000 else e))      # vcvtsi2ss of the signed int
-    fb = from_bits(cvtt(add(mul(frac, k), from_bits(0x4E7E0000))))
-    acc = 1.0
-    if whole:
-        x2, n = base, whole
-        while True:
-            if n & 1:
-                acc = mul(x2, acc)
-            x2 = mul(x2, x2)
-            n >>= 1
-            if n == 0:
-                break
-    result = mul(acc, fb)
-    if 0.0 > x:
-        result = div(1.0, result)
-    return result
+def _pow_dt1(base):
+    """The inline pow(base, dt) of 0x4bf97a..0x4bfa0d at dt = 1, the only frame step simulated: the
+    whole part 1 gives base * 1.0 by squaring, the fraction 0 gives the bits 0x3f800000 = 1.0."""
+    return mul(mul(base, 1.0), 1.0)
 
 
 def _decay(mod, p):
     one_c = add(1.0, mod.c)
     base = mul(mod.a, one_c)
-    dt = p.dt
     speed = p.speed
     if base != 1.0:
-        speed = mul(_fast_pow(base, dt), speed)
-    if mod.b != 0.0:
-        if (mod.a == 1.0 and one_c == 1.0) or 1.0 >= dt:
-            speed = add(mul(mod.b, dt), speed)
-        else:
-            raise Unsupported("0x4bfa47: decay sum for dt > 1")
+        speed = mul(_pow_dt1(base), speed)
+    if mod.b != 0.0:                                            # 0x4bfa47: dt <= 1 sums b * dt
+        speed = add(mul(mod.b, p.dt), speed)
     p.speed = speed
 
 
 def _gravity(mod, p):
-    rec = p.emitter.rec
-    if rec.b(0x137D) & 1:
-        raise Unsupported("0x4bfd3d: accumulated gravity")
+    rec = p.emitter.rec                                         # (accumulated gravity is refused)
     g = [rec.f(0x1380), rec.f(0x1384), rec.f(0x1388)]
     v = [mul(p.speed, p.dir[0]), mul(p.speed, p.dir[1]), mul(p.speed, p.dir[2])]
     inv = _inv_length(g)
@@ -863,9 +876,7 @@ def _wind(mod, p, eff):
     d = [rec.f(0x13A8), rec.f(0x13AC), rec.f(0x13B0)]
     inv = _inv_length(d)
     d = [mul(d[0], inv), mul(d[1], inv), mul(d[2], inv)]
-    step = [mul(w, d[0]), mul(w, d[1]), mul(w, d[2])]
-    if p.flags168 & 0x10:
-        raise Unsupported("0x4bff09: scaled wind")
+    step = [mul(w, d[0]), mul(w, d[1]), mul(w, d[2])]           # (0x4bff09: flag 0x10 is off, scale 1)
     if rec.b(0x13A5) & 1:
         p.acc = [add(step[i], p.acc[i]) for i in range(3)]
     else:
@@ -892,15 +903,21 @@ def _finish(p):
     p.state = 3
 
 
+ALPHA_SCALE = 255.0                     # 0x636300
+STOP_FADE = 30.0                        # the window end's stop duration (0x22ec6c loads 0x5f998c)
+
+
 class Effect:
-    """One effect instance. ``play()`` starts it, ``tick()`` advances one frame."""
+    """One effect object. ``play()`` (0x41d140), ``stop()`` (0x41d4d0) and ``tick()`` (one update
+    0x41d700) follow the effect's state +0x80: 0 created, 1 playing, 2 fading out, 3 stopped
+    without a fade, 4 done (every top-level emitter in state 3, or the fade at its end), 5, 6."""
 
     def __init__(self, data, *, seed, capacity=1 << 30, fps_factor=None):
         self.effect = efx.decode(data) if isinstance(data, (bytes, bytearray, memoryview)) else data
         root = self.effect.root
         fps = struct.unpack_from("<I", bytes(root.raw), 0xD4)[0]
         if fps != 60:
-            raise Unsupported("root fps %d (0x4c450a rescales curves)" % fps)
+            raise Unsupported("root (0x4c450a): fps %d rescales the curves" % fps)
         self.k = 1.0 if fps_factor is None else fps_factor       # effect +0x318 = 60 / fps
         self.dt, self.dt2 = 1.0, DT2
         self.stream = Stream(seed)
@@ -910,41 +927,102 @@ class Effect:
         self.emitters = []
         for node in root.children:
             if node.kind != "instance":
-                raise Unsupported("a top-level group")
+                raise Unsupported("%s (0x4cd990): a top-level %s node" % (node.name, node.kind))
             self.emitters.append(Emitter(self, node))
         self.frame = 0
-        self.window_fade = None
+        # the effect object as its constructor 0x41eaa0 leaves it
+        self.state = 0                  # +0x80
+        self.fade_from = 1.0            # +0x94
+        self.alpha = 1.0                # +0x98: the effect alpha
+        self.fade_to = 1.0              # +0x9c
+        self.fade_t = 0.0               # +0xa0
+        self.fade_duration = 0.0        # +0xa4
+        self.fade_ease = 0              # +0xa8
+        self.fade_flags = [1, 1]        # bytes +0xac / +0xad
+        self.alpha_byte = 0xFF          # +0x6f: the colour global 0xe8bc90 (0x42a9bf)
 
     def play(self):
-        for em in self.emitters:
-            em.play()
+        """0x41d140: from state 0 only; plays the top-level emitters whose record +0x20 is 1."""
+        if self.state != 0:
+            return
+        for em in self.emitters:        # 0x41d211 (vt+0x28 0x4d4b90: the mask is all set)
+            if em.rec.u(0x120) == 1:
+                em.play()
+        self.state = 1                  # 0x41d289
+
+    def stop(self, duration=STOP_FADE):
+        """0x41d4d0(duration): state 0 -> 3; from state 1 only, stop every emitter, play the ones
+        whose record +0x20 is 0, then fade the effect alpha to 0 over ``duration`` frames (state 2),
+        or state 3 when the duration is not > 0. A stop in any other state does nothing."""
+        if self.state == 0:
+            self.state = 3              # 0x41d4ef
+            return
+        if self.state != 1:             # 0x41d4f8
+            return
+        for em in self.emitters:        # 0x41d530: vt+0x50(ctx, 0, 1)
+            em.stop()
+        for em in self.emitters:        # 0x41d569: vt+0x40(ctx, 0)
+            if em.rec.u(0x120) == 0:
+                em.play()
+        duration = f(duration)
+        if duration > 0.0:              # 0x41d59d
+            self.fade_from = self.fade_to
+            self.fade_to = 0.0
+            self.fade_t = 0.0
+            self.fade_duration = duration
+            self.fade_flags = [1, 1]
+            self.fade_ease = 0
+            self.state = 2
+        else:
+            self.state = 3
 
     def tick(self):
+        """One update 0x41d700."""
+        state = self.state
+        if state in (1, 2, 3):          # 0x41d72a / 0x41d740: the tick 0x41d8f0
+            self.tick_emitters()
+            if all(em.state == 3 for em in self.emitters):      # 0x41ea43..0x41ea6f
+                self.state = 4
+            if state == 2:
+                self._fade()
+        elif state == 4:                # 0x41d7d7 (+0x50 |= 0x10, root +0x4c |= 4, root vt+0x60)
+            self.state = 5
+        elif state == 5:                # 0x41d80f
+            self.state = 6
+        self.frame += 1
+
+    def tick_emitters(self):
+        """The children's ticks of 0x41d8f0 (0x41e9af..0x41e9d3), in list order."""
         for em in self.emitters:
             em.tick()
-        self.frame += 1
-        if self.window_fade is not None:
-            self.window_fade = min(self.window_fade + 1, 30)
 
-    def stop(self):
-        """Window end (0x41d4d0): stop every emitter, then fade the effect alpha over 30 frames."""
-        for em in self.emitters:
-            em.stop()
-        self.window_fade = 0
+    def _fade(self):
+        """0x41d750 (the duration is > 0: stop stores no other)."""
+        if self.state != 2:
+            return
+        duration = self.fade_duration
+        before = self.fade_t
+        t = maxss(minss(add(before, self.dt), duration), 0.0)   # 0x41d77d..0x41d789
+        self.fade_t = t
+        if before == t and not self.fade_flags[1]:              # 0x41d78d / 0x41d79d
+            self.fade_flags[0] = 0
+        else:
+            if 0.0 >= t:                                        # 0x41d7ba
+                u = 0.0
+            elif t >= duration:                                 # 0x41d7c4
+                u = 1.0
+            else:
+                u = float(easing.ease(div(t, duration), self.fade_ease, table=self.table))   # 0x23ae0
+            self.alpha = add(self.fade_from, mul(u, sub(self.fade_to, self.fade_from)))     # 0x41d883
+            self.fade_flags = [1, 0]
+        self.alpha_byte = cvtt(mul(self.alpha, ALPHA_SCALE)) & 0xFF                        # 0x41d8b8
+        if self.fade_t >= duration:                             # 0x41d8d0
+            self.state = 4
 
     @property
-    def alpha(self):
-        """Effect alpha multiplier: 1, then the linear 30-frame window-end fade (0x41d750)."""
-        if self.window_fade is None:
-            return 1.0
-        t = div(float(self.window_fade), 30.0)
-        return add(1.0, mul(sub(0.0, 1.0), t))              # lerp(1, 0, t), ease 0 = linear
-
-    @property
-    def removed(self):
-        if self.window_fade is not None and self.window_fade >= 30:
-            return True
-        return all(em.state == 3 for em in self.emitters)
+    def finished(self):
+        """is_finished 0x41d690: state 4, 5 or 6."""
+        return 4 <= self.state <= 6
 
 
 class Snapshot(NamedTuple):
@@ -957,6 +1035,13 @@ class Snapshot(NamedTuple):
     life: float                 # +0x5c
 
 
+class Frame(NamedTuple):
+    state: int                  # effect +0x80 after the update
+    alpha: float                # effect +0x98
+    alpha_byte: int             # effect +0x6f
+    particles: list             # [Snapshot]
+
+
 def snapshot(effect):
     """The live particles after a tick, in emitter and list order."""
     return [Snapshot(e, p.index, tuple(p.pos), tuple(p.angle), p.alpha, p.age, p.life)
@@ -964,9 +1049,10 @@ def snapshot(effect):
 
 
 def simulate(data, *, seed, frames, stop_frame=None):
-    """Play ``data`` and return one ``snapshot`` per frame (and the effect alpha per frame).
+    """Play ``data`` and return one ``Frame`` per update, ending with the first finished frame
+    (state 4: every emitter done, or the end of the fade) or after ``frames`` updates.
 
-    ``stop_frame`` is the window end: emitters stop and the effect alpha fades over 30 frames."""
+    ``stop_frame`` is the window end: before that update, ``stop()`` with the 30-frame fade."""
     effect = Effect(data, seed=seed)
     effect.play()
     out = []
@@ -974,7 +1060,7 @@ def simulate(data, *, seed, frames, stop_frame=None):
         if stop_frame is not None and frame == stop_frame:
             effect.stop()
         effect.tick()
-        out.append((effect.alpha, snapshot(effect)))
-        if effect.removed:
+        out.append(Frame(effect.state, effect.alpha, effect.alpha_byte, snapshot(effect)))
+        if effect.finished:
             break
     return out
