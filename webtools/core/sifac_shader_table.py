@@ -1094,6 +1094,15 @@ ENGINE_CAT = [
 # a parameter no MAD row and no engine code writes stays all zero (the slot buffer is zero-filled and the shader's
 # own default is copied only for descriptor byte +0x59, which nothing sets: 0x493852..0x49388c).
 ABSENT_PARAMS = {
+    "gProgramParam": {
+        "from": "engine (stage model, every update)", "value": [1.0, 1.0, 0.0, 0.0],
+        "detail": "not a MAD property and not in the registry 0x48d590. The name is bound only at 0x2f3ee (character "
+                  "class init 0x2f0a0) and 0x23c9df (stage model constructor 0x23c590, vtable 0xc0b920). 0x23cb90 writes "
+                  "(x, 1.0, 0, 0) on every material at every Stage update (0x23cbe5..0x23cc60); x = 0x875d0(GfxScene, "
+                  "mask 1) = I + (1 - I) * B with B = stage brightness GfxScene+0x148, which is 1 when every op 60 of "
+                  "the song is value 100 at frame 0 (sifac_stage_timeline gate), so the stage value is (1, 1, 0, 0). "
+                  ".x multiplies the whole emission sum, .y gives the unlit key-0 diffuse factor 1 (ll3model-00000000 "
+                  "@0x1a8 / @0x114). Open: the role of .y in lit variants (read from the table formula only)."},
     "gProgramEmissionParam": {
         "from": "no source (zero)", "value": [0.0, 0.0, 0.0, 0.0],
         "detail": "no MAD property names it and neither the name nor its hash occurs in the eboot, so the zero fill of "
@@ -1114,10 +1123,6 @@ def constant_source(name, mad_props):
                 "value; listed under the MAD shader entry (+0x10 first, +0x15 count)", "stagesWithIt": mad_props[name]}
     if name in ABSENT_PARAMS:
         return dict(ABSENT_PARAMS[name])
-    if name == "gProgramParam":
-        return {"from": "UNRESOLVED", "detail": "not a MAD property on any of the 30 stages and not in the eboot registry "
-                "0x48d590; eboot binds the name by string at 0x2f3ee (model material loop, call 0x46ea10, handle stored at "
-                "+0xc) and 0x23c9df (stage monitor area); the value written is not traced"}
     if name == "__GLOBAL_CB__" or name.startswith("no_name"):
         return {"from": "constant buffer container"}
     return {"from": "UNRESOLVED", "detail": "not in the eboot uniform registry nor a MAD property of the scanned stages"}

@@ -84,11 +84,14 @@
    ]
   },
   "program_param": {
-   "status": "ledgered",
+   "status": "handled",
    "new": false,
    "refs": [
-    "ledger records[551] layer/R5-cube-orientation note: 'Not traced: ... gProgramParam.x/.y'"
-   ]
+    "ledger records[551] layer/R5-cube-orientation note: 'Not traced: ... gProgramParam.x/.y'",
+    "ANALYSIS2 2026-12-11 2.1 / A7: the stage model writes gProgramParam = (x, 1, 0, 0) on every material each update (0x23cb90), x = I + (1 - I) * B; B = 1 when op 60 is value 100 at frame 0 (all 9 files of the report), so the stage value is (1, 1, 0, 0)"
+   ],
+   "value": "(1, 1, 0, 0) (sifac_shader_table.ABSENT_PARAMS)",
+   "note": "constant (1, 1, 0, 0) on a stage: .x = 1 leaves the emission sum as authored and .y = 1 makes the unlit key-0 diffuse factor 1, so drawing without the factor is exact while every op 60 of the song is value 100 at frame 0 (sifac_stage_timeline rejects any other). Open: the role of .y in lit variants (table formula only), op 60 of songs not on disk."
   },
   "ambient": {
    "status": "handled",

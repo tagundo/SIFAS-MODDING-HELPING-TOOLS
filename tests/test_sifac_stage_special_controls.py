@@ -137,7 +137,7 @@ _SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
 class OriginalSongBrightnessTests(unittest.TestCase):
     def test_all_stage_timelines_brightness_commands(self):
         native = sifac_stage_source.decoder_modules()[0]
-        found, songs = Counter(), 0
+        found, songs, rejected = Counter(), 0, []
         with zipfile.ZipFile(_SONGS) as archive:
             for name in archive.namelist():
                 match = re.fullmatch(r"live/(\d{4})/\1\.pac", name)
@@ -149,11 +149,18 @@ class OriginalSongBrightnessTests(unittest.TestCase):
                 if raw is None:
                     continue
                 songs += 1
-                for row in controls.read_monitor_commands(raw):
+                try:
+                    rows = controls.read_monitor_commands(raw)
+                except ValueError as error:
+                    # Op 60 (stage brightness) at frame 3 in 0410 and 0440: rejected by the timeline gate (A7).
+                    self.assertIn("stage brightness (op 60) to 100 at frame 3", str(error))
+                    rejected.append(match.group(1))
+                    continue
+                for row in rows:
                     if row.get("sourceOpcode") == 115:
                         found[(row["value"], row["brightness"], row["appliesAtOnce"])] += 1
                         self.assertTrue(6 <= row["lengthFrames"] <= 9, name)
-        self.assertEqual(songs, 126)
+        self.assertEqual((songs, sorted(rejected)), (126, ["0410", "0440"]))
         self.assertEqual(found, {(100, 1.0, True): 12})
 
 

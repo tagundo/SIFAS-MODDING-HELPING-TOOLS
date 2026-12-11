@@ -1,10 +1,22 @@
 """Authored binary fixtures for moving SIFAC source cues onto the editor grid."""
+from collections import Counter
+import os
 from pathlib import Path
-from struct import pack, pack_into
+import re
+from struct import pack, pack_into, unpack_from
 from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 
-from webtools.core import mv_studio, sifac_stage_timeline
+from webtools.core import mv_studio, sifac_stage_source, sifac_stage_timeline
+
+
+def _brightness_timeline(events, mark=1):
+    """One kind 7 track of op 60 events (frame, value) with a u32 payload, as in the songs."""
+    commands = b"".join(pack("<IIHHIi", frame, 6, 60, 4, 0, value) for frame, value in events)
+    references = b"".join(pack("<2I", mark, index * 20) for index in range(len(events)))
+    track = pack("<4I", 7, 1, len(events), 0)
+    return pack("<4s5I", b"BTL\0", 1, len(events), len(events), 0, 0) + track + references + commands
 
 
 def timeline():
@@ -49,6 +61,59 @@ class StageTimelineTests(unittest.TestCase):
             sifac_stage_timeline.build_tracks(timeline(), track_id="authored", first_frame=0, fps=0)
         with self.assertRaisesRegex(ValueError, "no events"):
             sifac_stage_timeline.build_tracks(timeline(), track_id="authored", first_frame=46, fps=60)
+
+    def test_stage_brightness_gate_accepts_only_value_100_at_frame_0(self):
+        """ANALYSIS2 2.1 / A7: op 60 sets the stage brightness B = (value - 1) / 99; the port draws B = 1."""
+        tracks = sifac_stage_timeline.read_timeline(_brightness_timeline([(0, 100), (0, 100)]))
+        self.assertEqual([event["opcode"] for event in tracks[0]["events"]], [60, 60])
+        for events, text in (([(0, 99)], "to 99 at frame 0"), ([(3, 100)], "to 100 at frame 3"),
+                             ([(0, 100), (120, 1)], "to 1 at frame 120")):
+            with self.subTest(events=events), self.assertRaisesRegex(ValueError, text):
+                sifac_stage_timeline.read_timeline(_brightness_timeline(events))
+        # An event no track references is never played, so it is not gated.
+        self.assertEqual(sifac_stage_timeline.read_timeline(_brightness_timeline([(30, 1)], mark=0))[0]["events"], [])
+        short = bytearray(_brightness_timeline([(0, 100)]))
+        pack_into("<H", short, 24 + 16 + 8 + 10, 1)
+        with self.assertRaisesRegex(ValueError, "brightness .op 60. payload"):
+            sifac_stage_timeline.read_timeline(bytes(short[:-3]))
+
+
+_SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
+
+
+@unittest.skipUnless(_SONGS and Path(_SONGS).is_file() and os.environ.get("SIFAC_TOOLS_DIR"),
+                     "Set SIFAC_TEST_SONG_ZIP to the song pack zip and SIFAC_TOOLS_DIR to the decoders.")
+class OriginalSongBrightnessGateTests(unittest.TestCase):
+    def test_op_60_of_every_song_timeline(self):
+        """95 scene_stage timelines carry op 60, all value 100 on kind 7 tracks; 0410 and 0440 start it at frame 3
+        (fade to 1 over 7 frames), which the gate rejects because only frame 0 is proven to give B = 1."""
+        native = sifac_stage_source.decoder_modules()[0]
+        found, rejected, files = Counter(), {}, 0
+        with zipfile.ZipFile(_SONGS) as archive:
+            for name in archive.namelist():
+                match = re.fullmatch(r"live/(\d{4})/\1\.pac", name)
+                if match is None:
+                    continue
+                live = sifac_stage_source._arc(archive.read(name), native)
+                for file, raw in sifac_stage_source._arc(live["timeline.pac"], native).items():
+                    if not file.endswith(".btlb"):
+                        continue
+                    files += 1
+                    try:
+                        tracks = sifac_stage_timeline.read_timeline(raw)
+                    except ValueError as error:
+                        rejected[file] = str(error)
+                        continue
+                    for track in tracks:
+                        for event in track["events"]:
+                            if event["opcode"] == 60:
+                                value, = unpack_from("<h", bytes.fromhex(event["payload"]))
+                                found[(file.startswith("scene_stage_"), track["kind"], value, event["sourceFrame"])] += 1
+        self.assertEqual(files, 518)
+        self.assertEqual(found, {(True, 7, 100, 0): 93})
+        self.assertEqual(rejected, {f"scene_stage_{song}_00.btlb": "The SIFAC timeline sets the stage brightness "
+                                    "(op 60) to 100 at frame 3; only value 100 at frame 0 (brightness 1) is ported."
+                                    for song in ("0410", "0440")})
 
 
 if __name__ == "__main__":

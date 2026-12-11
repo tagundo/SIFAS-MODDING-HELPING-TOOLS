@@ -12,10 +12,34 @@ _MAX_TRACKS = 128
 _MAX_EVENTS = 12_000
 _MAX_REFERENCES = 32_000
 _MAX_SECONDS = 3600
+# Op 60 sets the stage brightness B (GfxScene+0x148): listener 0x99650 -> event type 6 -> 0xc0e80 with value =
+# the payload s16 (event +0x10) and target (value - 1) / 99, applied at once when the frame is 0 and faded
+# otherwise. B scales gProgramParam.x (x = I + (1 - I) * B, 0x875d0) and every light colour
+# (w11 + B * (w2 - w11), 0x868dc). The port draws B = 1, which only value 100 at frame 0 gives.
+STAGE_BRIGHTNESS_OPCODE = 60
+_STAGE_BRIGHTNESS = Struct("<h")
+
+
+def _check_stage_brightness(tracks):
+    for track in tracks:
+        for event in track["events"]:
+            if event["opcode"] != STAGE_BRIGHTNESS_OPCODE:
+                continue
+            payload = bytes.fromhex(event["payload"])
+            if len(payload) < _STAGE_BRIGHTNESS.size:
+                raise ValueError("Invalid SIFAC stage brightness (op 60) payload.")
+            value, = _STAGE_BRIGHTNESS.unpack_from(payload)
+            if (value, event["sourceFrame"]) != (100, 0):
+                raise ValueError("The SIFAC timeline sets the stage brightness (op 60) to %d at frame %d; only value "
+                                 "100 at frame 0 (brightness 1) is ported." % (value, event["sourceFrame"]))
 
 
 def read_timeline(raw):
-    """Read the start references and payloads without interpreting commands."""
+    """Read the start references and payloads without interpreting commands.
+
+    The one exception is the stage brightness gate: a referenced op 60 event other than value 100 at frame 0
+    is rejected, because the port draws the stage at brightness 1 (STAGE_BRIGHTNESS_OPCODE).
+    """
     if not isinstance(raw, bytes) or not _HEADER.size <= len(raw) <= MAX_FILE_BYTES:
         raise ValueError("Choose a SIFAC stage timeline up to 2 MiB.")
     magic, track_count, reference_count, event_count, _, _ = _HEADER.unpack_from(raw)
@@ -55,6 +79,7 @@ def read_timeline(raw):
                 selected.append(events[relative])
                 seen.add(relative)
         tracks.append({"index": index, "id": source_id, "kind": kind, "events": selected})
+    _check_stage_brightness(tracks)
     return tracks
 
 

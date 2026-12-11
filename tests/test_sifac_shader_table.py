@@ -337,6 +337,14 @@ class SyntheticGate(unittest.TestCase):
         self.assertIn("0x49385b", source["detail"])
         self.assertIn("0", T.load_coverage()["features"]["monitor_emission_param"]["value"])
 
+    def test_stage_program_param_is_constant(self):
+        """ANALYSIS2 2.1 / A7: the stage model writes (1, 1, 0, 0) when op 60 is value 100 at frame 0."""
+        source = T.constant_source("gProgramParam", {})
+        self.assertEqual(source["value"], [1.0, 1.0, 0.0, 0.0])
+        self.assertIn("0x23c590", source["detail"])
+        self.assertNotIn("monitor", source["detail"])
+        self.assertEqual(T.load_coverage()["features"]["program_param"]["status"], "handled")
+
     def test_unknown_program_and_hash_mismatch_are_errors(self):
         bad = copy.deepcopy(self.mad)
         bad["shaders"][0]["name"] = "testfx-99"
