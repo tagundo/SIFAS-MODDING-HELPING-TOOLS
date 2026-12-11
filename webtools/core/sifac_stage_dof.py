@@ -12,17 +12,21 @@ Certain from the eboot:
   first word and adds the far start/end offsets to the camera-target distance;
   its near offset is stored to both near offset slots (this+0xf10 and +0xf14).
 - 109 fades the far and near rates to 0 over ``time`` seconds, 110 only far,
-  111 only near. 112 resets the four DOF vectors at once and stores a byte flag
-  and a float (meaning unknown).
+  111 only near; all three read one float at the payload start. 112 resets the
+  four DOF vectors at once, sets a flag from a nonzero first byte and stores the
+  32-bit word at payload +4 (meaning unknown).
 - 135 and 136 set and clear a camera flag of unknown meaning; they are listed
-  separately as ``cameraFlag`` events. Ops 102-104, 108 and 113-129 are ignored
-  by the game, and other opcodes on the track are not DOF commands.
+  separately as ``cameraFlag`` events. The listener's jump table covers ops
+  100-136: 102-104, 108, 113-129 and 132-134 are ignored by the game, and 100,
+  101, 130 and 131 are handled but not decoded here (130 and 131 call into
+  another object at this+0x28, not the DOF fields).
 
 Inferred, not proven:
 - ``curve`` is the easing kind passed to the transition routine (0xc1810).
 - The start/end/rate order inside the 4-float vectors, and the base of the
-  106 member index.
-- 110 and 111 carry the same 4-byte payload as 109 (no sample seen).
+  106 member index (the original songs use 1-19, never 0).
+- The 112 word is a float (the original songs hold values such as 1.0, 1.2
+  and 2.0).
 """
 import math
 from struct import Struct
