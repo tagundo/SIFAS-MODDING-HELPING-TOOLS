@@ -407,8 +407,10 @@ def _emission_takes(materials, takes):
     return result
 
 
-# compile_cues source lane rule values (loop0="clip_end" / loop2="finish_cycle_hold"), passed through unchanged.
-_SOURCE_LANE_VALUES = ("laneEnd", "loop2", "windowStop", "windowMilliseconds", "fadeOutFrames", "cycleFinish")
+# compile_cues source lane rule values (loop0="clip_end" / loop2="finish_cycle_hold") and the engine take rate
+# (rate="engine_double": speed), passed through unchanged.
+_SOURCE_LANE_VALUES = ("laneEnd", "loop2", "windowStop", "windowMilliseconds", "fadeOutFrames", "cycleFinish",
+                       "speed")
 
 
 def compile_program(materials, material_takes, cue_tracks, *, palette=(), controller_palette=None, scene_mode=None):

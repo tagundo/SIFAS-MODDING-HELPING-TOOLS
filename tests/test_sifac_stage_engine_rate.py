@@ -279,6 +279,86 @@ class EngineClipLookupTests(unittest.TestCase):
                                       motion_entries=entries), default)
 
 
+_MATERIALS = {"lamp": {"vEmissionRgba": [.1, .2, .3, 1.], "vModifierRgba": [1., 1., 1., 1.],
+                       "gEmissionByShader": [], "uvOffset": [0., .5]}}
+_RAMP = {"code": 6, "frames": [0., 2., 4., 6., 9., 12.], "values": [[.25], [1.75], [2.25], [200.7], [3.3], [3.3]]}
+_GLOW = {"code": 10, "frames": [0., 2., 4.], "values": [[.2, 0., 0.], [2.2, 1., 0.], [.4, 0., 0.]]}
+_UV = {"code": 4, "frames": [0., 3., 4.], "values": [[0.], [.75], [1.]]}
+
+
+def _material_take(name, channels, fps, end_frame):
+    return {"name": name, "fps": fps, "endFrame": end_frame, "tracks": [{"material": "lamp", "channels": channels}]}
+
+
+def _material_event(name, start, length, order, *, clip_in=0., repeat=True, **values):
+    return {"id": f"{name}:{order}", "start": start, "duration": length,
+            "values": {"animationTake": name, "clipIn": clip_in, "repeat": repeat, "sourceCueOrder": [order, 0],
+                       **values},
+            "stageSourceCue": {"kind": 1, "loopMode": 1 if repeat else 0, "unknownIds": [-1, 0, -1],
+                               "materialPalette": {"selectorMode": 1, "applyMode": 0}}}
+
+
+def _material_curves(takes, events, duration, **options):
+    from webtools.core.sifac_stage_emission import compile_program
+    from webtools.core.sifac_stage_material_motion import compile_native_material_curves
+    program = compile_program(_MATERIALS, takes, [{"events": events}], palette=[[1., 1., 1., 1.]],
+                              controller_palette=[0, 0])
+    return compile_native_material_curves(program, duration=duration, **options)
+
+
+class MaterialActivationSpeedTests(unittest.TestCase):
+    """ACTIVATION_SPEED_RULE: an engine-rate event's ANMT curves run at its speed. A take at speed 2 must equal the
+    same keys authored at twice the frame rate played at speed 1 (clipIn halved)."""
+
+    def assert_same_keys(self, left, right):
+        self.assertEqual([(curve["material"], curve["property"], len(curve["keys"])) for curve in left],
+                         [(curve["material"], curve["property"], len(curve["keys"])) for curve in right])
+        for one, two in zip(left, right):
+            for key, other in zip(one["keys"], two["keys"]):
+                self.assertEqual(key[4], other[4])
+                for a, b in zip(key[:4], other[:4]):
+                    self.assertAlmostEqual(a, b, places=9)
+
+    def test_linear_segments_follow_the_speed(self):
+        for repeat, clip_in in ((True, .25), (True, 0.), (False, 0.)):
+            with self.subTest(repeat=repeat, clip_in=clip_in):
+                sped = _material_curves([_material_take("glow", [_GLOW, _UV], 4., 4.)],
+                                        [_material_event("glow", .5, 2.3, 0, clip_in=clip_in, repeat=repeat,
+                                                         speed=2.)], 4., activation_speed=True)
+                twice = _material_curves([_material_take("glow", [_GLOW, _UV], 8., 4.)],
+                                         [_material_event("glow", .5, 2.3, 0, clip_in=clip_in / 2, repeat=repeat)], 4.)
+                self.assert_same_keys(sped, twice)
+                plain = _material_curves([_material_take("glow", [_GLOW, _UV], 4., 4.)],
+                                         [_material_event("glow", .5, 2.3, 0, clip_in=clip_in, repeat=repeat)], 4.)
+                self.assertNotEqual([curve["keys"] for curve in sped], [curve["keys"] for curve in plain])
+
+    def test_byte_ramps_take_ends_and_cue_fades_follow_the_speed(self):
+        lane = {"laneEnd": "clip_end", "windowStop": 1.134, "windowMilliseconds": 134, "fadeOutFrames": 8}
+        options = {"byte_quantized_ramps": True, "source_lane_ends": True}
+        sped = _material_curves([_material_take("ramp", [_RAMP], 60., 12.)],
+                                [_material_event("ramp", 1., .4, 0, repeat=False, speed=2., **lane)], 3.,
+                                activation_speed=True, **options)
+        twice = _material_curves([_material_take("ramp", [_RAMP], 120., 12.)],
+                                 [_material_event("ramp", 1., .4, 0, repeat=False, **lane)], 3., **options)
+        self.assertEqual(sped, twice)  # every lane-frame byte is the same exact take position
+        repeat = _material_curves([_material_take("ramp", [_RAMP], 60., 12.)],
+                                  [_material_event("ramp", 1., .4, 0, clip_in=.05, speed=2.)], 3.,
+                                  activation_speed=True, byte_quantized_ramps=True)
+        self.assertEqual(repeat, _material_curves([_material_take("ramp", [_RAMP], 120., 12.)],
+                                                  [_material_event("ramp", 1., .4, 0, clip_in=.025)], 3.,
+                                                  byte_quantized_ramps=True))
+
+    def test_a_speed_needs_the_option_and_events_without_one_are_unchanged(self):
+        takes = [_material_take("glow", [_GLOW], 4., 4.)]
+        with self.assertRaisesRegex(ValueError, "activation_speed"):
+            _material_curves(takes, [_material_event("glow", .5, 2.3, 0, speed=2.)], 4.)
+        for speed in (0., -1., float("nan"), "2"):
+            with self.subTest(speed=speed), self.assertRaisesRegex(ValueError, "take speed"):
+                _material_curves(takes, [_material_event("glow", .5, 2.3, 0, speed=speed)], 4., activation_speed=True)
+        events = [_material_event("glow", .5, 2.3, 0, clip_in=.25)]
+        self.assertEqual(_material_curves(takes, events, 4., activation_speed=True), _material_curves(takes, events, 4.))
+
+
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 
 
