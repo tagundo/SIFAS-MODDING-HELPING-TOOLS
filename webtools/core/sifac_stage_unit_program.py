@@ -1169,7 +1169,7 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
                     # not advance, so it ran ceil(W x 60) - 1 updates from its dispatch frame; a frame-0 lane also
                     # ran through the lead-in before the audio-start re-arm
                     updates = _kind3_updates(previous["values"]["windowMilliseconds"] * 1000, 0)[0]
-                    span = float(Fraction(updates, _FPS) + (Fraction(audio_lead, 1000)
+                    span = float(Fraction(updates, _FPS) + (Fraction(audio_lead) / 1000
                                                             if previous["values"]["sourceFrame"] == 0 else 0))
                 take_phase[ordinal] = take_phase.get(ordinal, 0) + span * previous["values"]["gimmickSpeed"]
                 wall_phase[ordinal] = wall_phase.get(ordinal, 0) + previous["duration"]

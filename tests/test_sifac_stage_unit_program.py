@@ -1071,6 +1071,11 @@ class TakeAdvanceTests(unittest.TestCase):
         self.assertEqual(base0["clipIn"], 0)
         self.assertAlmostEqual(base["clipIn"], 2 * (2 + 2.034))  # the wall time of the lane from lane time 0
         self.assertAlmostEqual(second["clipIn"], 2 * 2 + (2 * 122 + 2) / 60)  # lead-in 2 s, then 122 updates
+        # a float audio lead takes the same path (the rest of compile_unit_cues accepts one)
+        floats = _acts(compile_unit_cues(_branch(rows), [_cue("loop1", 0, clip="t", loop=1)],
+                                         **{**COMMON, "audio_lead": 2000.0}, take_names=["t"], rate="engine_double",
+                                         take_advance="engine"))
+        self.assertEqual([event["values"]["clipIn"] for event in floats], [first["clipIn"], second["clipIn"]])
 
     def test_a_late_dispatch_counts_its_updates_from_the_dispatch(self):
         rows = [(600, 120, 201, p201(0, 0, 0, 1)), (900, 120, 201, p201(0, 0, 0, 1))]
