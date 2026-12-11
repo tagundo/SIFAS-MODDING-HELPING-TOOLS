@@ -643,17 +643,19 @@ class StageFiles(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to gate all stages.")
     def test_gate_all_stages(self):
         """No reachable stage variant has key bit 3 or 10; light_prepass is unhandled on every stage (exit 1 until
-        ANALYSIS2 A3 is decided); texcoord1 is needed exactly on the stages with second-UV draws (plus the open
-        bit 11 of materials no DRAW uses)."""
+        ANALYSIS2 A3 is decided); texcoord1 is needed exactly on the stages with second-UV draws; the 12 MAD
+        materials no DRAW uses need no feature."""
         programs = set().union(*(T.stage_inputs(m)["programs"] for m in self.mads.values()))
         table = T.build_table(Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes(), programs=programs)
         cov = T.load_coverage()
-        always_uv1, undrawn = set(), {}
+        always_uv1, uv1, undrawn = set(), set(), {}
         dropped, absent, entries, fileless = collections.Counter(), collections.Counter(), 0, collections.Counter()
         for st, mad_ in self.mads.items():
             rep = T.gate(mad_, table, cov)
             self.assertEqual((rep["errors"], T.gate_exit_code(rep)), ([], 1), st)
             self.assertEqual((rep["problems"], rep["madBinding"]["registryNamed"]), ([], {}), st)
+            if "texcoord1" in rep["features"]:
+                uv1.add(st)
             entries += rep["madBinding"]["shaderEntries"]
             dropped.update(rep["madBinding"]["dropped"])
             for m in rep["materials"]:
@@ -667,6 +669,7 @@ class StageFiles(unittest.TestCase):
             for m in rep["materials"]:
                 if m.get("draws") == 0:
                     undrawn.setdefault(st, []).append(m["material"])
+                    self.assertEqual((m["features"], m["unhandled"]), ({}, []), (st, m["material"]))
                 if m["features"].get("texcoord1", {}).get("when") == "always":
                     always_uv1.add(st)
             states = {m["name"]: T.render_state(bytes.fromhex(m["raw"]), T._header_flags(mad_)) for m in mad_["materials"]}
@@ -680,6 +683,7 @@ class StageFiles(unittest.TestCase):
                     self.assertFalse([v["key"] for v in rows if int(v["key"], 16) & 0x408], (st, d["material"]))
         self.assertEqual(always_uv1, {"st001", "st002", "st014", "st016", "st018", "st019", "st102", "st103", "st104",
                                       "st106", "st108"})
+        self.assertEqual(uv1, always_uv1)
         self.assertEqual(sum(map(len, undrawn.values())), 12)
         # ANALYSIS2 3.1 (madcb-14, corrected counts): MAD rows dropped as undeclared, and the only absent parameters.
         self.assertEqual(entries, 2414)

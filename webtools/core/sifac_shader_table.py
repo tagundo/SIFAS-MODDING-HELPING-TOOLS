@@ -2008,7 +2008,8 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
 
     The reachable variants are taken per (material, MESH) of the stage BML DRAW records (mad["draws"], see
     read_stage_mad) with engine_key_bits, and a feature's 'when' is over the union of a material's draws. A MAD without
-    'draws', and a material no DRAW uses, fall back to the global engine bits (bits 5-7 and 11 open).
+    'draws' falls back to the global engine bits (bits 5-7 and 11 open). A material no DRAW uses is never drawn
+    ('draws' 0): it reaches no variant and needs no feature; its MAD shader entries still count in 'madBinding'.
 
     'madBinding' (ANALYSIS2 3.1, A10): MAD property rows dropped because the program does not declare them, declared
     parameters no row gives (absent_param) and the BMA material curve codes. A property that names a registry
@@ -2038,8 +2039,8 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
         if by_material is None:
             mo["engineBits"] = "global fallback: the decoded MAD has no BML draws, so key bits 5-7 and 11 stay open"
         elif m["name"] not in by_material:
-            mo["draws"] = 0
-            mo["engineBits"] = "global fallback: no DRAW uses this material, so key bits 5-7 and 11 stay open"
+            mo["draws"], meshes = 0, []
+            mo["engineBits"] = "not drawn: no BML DRAW uses this material, so it reaches no variant and needs no feature"
         else:
             meshes = []
             mo["draws"], mo["meshKeys"] = 0, []
@@ -2055,7 +2056,7 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
                 meshes.append(ds[0])
             mo["engineBits"] = "per mesh"
         need = {}
-        if not m["shaders"]:
+        if not m["shaders"] and meshes:
             need["builtin_unlit"] = {"when": "always", "program": "eboot builtin unlit (0 shader entries; DECISIONS 1.1)"}
         for si in m["shaders"]:
             sh = shaders[si]
