@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from webtools.core import model_edits, sifac_native_stage, sifac_stage_source
+from webtools.core import model_edits, sifac_native_stage, sifac_stage_geometry, sifac_stage_source
 
 
 def _transform(translation, rotation, scale=(1, 1, 1)):
@@ -129,6 +129,55 @@ class NativeSifacStageTests(unittest.TestCase):
         self.assertEqual(motions, [{"path": "Root/MovingPanel", "property": "localPosition.z",
                                     "keys": [[0., -3., 0., 0., True], [1., -5., 0., 0., True],
                                              [2., -4., 0., 0., True], [2.034, -3., 0., 0., True]]}])
+
+
+def _repeated_name_bones():
+    """Two sibling sets that each own a 'Leaf', as st019's house_set_* rows."""
+    return [NS(index=index, parent_index=parent, name=name, local_matrix=NS(m=_transform((index, 0, 0), (0, 0, 0, 1)).T))
+            for index, parent, name in ((0, -1, "Root"), (1, 0, "SetA"), (2, 1, "Leaf"), (3, 0, "SetB"),
+                                        (4, 3, "Leaf"))]
+
+
+class RepeatedJointNameTests(unittest.TestCase):
+    def test_repeated_names_under_different_parents_keep_their_index_identity(self):
+        nodes, indices, _ = sifac_native_stage._joints(_repeated_name_bones())
+        self.assertEqual([node["name"] for node in nodes], ["Root", "SetA", "SetB", "Leaf", "Leaf"])
+        self.assertEqual((indices[2], indices[4]), (3, 4))
+        self.assertEqual([nodes[nodes[indices[leaf]]["parent"]]["name"] for leaf in (2, 4)], ["SetA", "SetB"])
+        bones = _repeated_name_bones()
+        bones[4].parent_index = 1
+        with self.assertRaisesRegex(ValueError, "ambiguous joint identities"):
+            sifac_native_stage._joints(bones)
+
+    def test_a_take_may_bind_unique_names_but_never_a_repeated_one(self):
+        nodes, _, _ = sifac_native_stage._joints(_repeated_name_bones())
+        stage = {"hierarchy": {"nodes": nodes}, "materialTakes": [{"name": "Move"}]}
+        cue = [{"events": [{"start": 1., "duration": 1., "values": {"animationTake": "Move"},
+                            "stageSourceCue": {"loopMode": 3}}]}]
+        for name, expected in (("SetB", ["Root/SetB"]), ("Leaf", None)):
+            stage["motionTakes"] = [NS(name="Move", tracks=[
+                NS(bone_name=name, translation=[(0, (9, 9, 9))], rotation=[], scale=[])])]
+            with self.subTest(name=name):
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "repeated stage joint"):
+                        sifac_native_stage.build_motion_curves(stage, cue, 4)
+                else:
+                    curves = sifac_native_stage.build_motion_curves(stage, cue, 4)
+                    self.assertEqual(sorted({curve["path"] for curve in curves}), expected)
+
+    def test_preview_skeleton_keeps_repeated_names_but_does_not_bind_them(self):
+        glb = NS(doc={"nodes": [], "scenes": [{"nodes": []}]})
+        lookup, names, _ = sifac_stage_geometry._skeleton(glb, _repeated_name_bones())
+        self.assertEqual([node["name"] for node in glb.doc["nodes"]], ["Root", "SetA", "Leaf", "SetB", "Leaf"])
+        self.assertEqual((names["SetB"], names["Leaf"], lookup[4]), (3, None, 4))
+        clip = NS(fps=60, end_frame=1, tracks=[NS(bone_name="Leaf", translation=[(0, (0, 0, 0))], rotation=[],
+                                                  scale=[])])
+        with self.assertRaisesRegex(ValueError, "repeated stage joint"):
+            sifac_stage_geometry._animations(glb, [clip], names)
+        bones = _repeated_name_bones()
+        bones[4].parent_index = 1
+        with self.assertRaisesRegex(ValueError, "ambiguous joint identities"):
+            sifac_stage_geometry._skeleton(NS(doc={"nodes": [], "scenes": [{"nodes": []}]}), bones)
 
 
 _AXIS = np.diag([1., 1., -1., 1.])
@@ -376,3 +425,26 @@ class SourceBlendedFlagTests(unittest.TestCase):
     def test_st003_five_joint_vertices_are_still_refused(self):
         with self.assertRaisesRegex(ValueError, "one to four weighted joints per vertex"):
             sifac_stage_source.load_native(Path(_PACS) / "st003.pac", skinned_draws=True)
+
+
+@unittest.skipUnless(_PACS, "Set SIFAC_TEST_STAGE_PAC_DIR (and SIFAC_TOOLS_DIR) to the original stage PAC folder.")
+class SourceRepeatedNodeNameTests(unittest.TestCase):
+    """st019: house_a_001/roof_a_001 x5 and house_b_001/roof_b_001 x6 under different house_set_* parents."""
+
+    def test_st019_loads_with_index_bound_joints_and_unique_paths(self):
+        path = Path(_PACS) / "st019.pac"
+        for options in ({}, {"skinned_draws": True}):
+            nodes = sifac_stage_source.load_native(path, **options)["hierarchy"]["nodes"]
+            joints = [node for node in nodes if not node["name"].startswith(("StageGeometry", "StageSkin"))]
+            paths = []
+            for node in nodes:
+                parent = node["parent"]
+                paths.append(node["name"] if parent is None else paths[parent] + "/" + node["name"])
+            names = [node["name"] for node in joints]
+            self.assertEqual((len(joints), len(set(paths))), (228, len(nodes)))
+            self.assertEqual([names.count(name) for name in ("house_a_001", "house_a_001_dup", "roof_a_001",
+                                                              "roof_a_001_dup", "house_b_001", "house_b_001_dup",
+                                                              "roof_b_001", "roof_b_001_dup")],
+                             [1, 4, 1, 4, 1, 5, 1, 5])
+        preview = sifac_stage_source.load_preview(path)
+        self.assertIsInstance(preview, dict)

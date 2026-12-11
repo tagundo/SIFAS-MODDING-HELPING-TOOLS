@@ -61,9 +61,15 @@ def _skeleton(glb, bones):
     if len(bones) > _MAX_NODES:
         raise ValueError("The stage has too many joints.")
     local = []
+    siblings, repeated = set(), set()
     for bone in bones:
-        if bone.index in lookup or bone.name in names:
+        if bone.index in lookup or (bone.parent_index, bone.name) in siblings:
             raise ValueError("The stage has ambiguous joint identities.")
+        siblings.add((bone.parent_index, bone.name))
+        # Draws and parents bind by NODE index; a repeated decoded name (a
+        # decoder-only '<name>_dup' copy) is not addressable by a source track.
+        if bone.name in names:
+            repeated.add(bone.name)
         lookup[bone.index] = names[bone.name] = len(nodes)
         transform = _matrix(bone.local_matrix)
         local.append(transform)
@@ -92,7 +98,7 @@ def _skeleton(glb, bones):
         # glTF requires a common ancestor for the joints of any one skin.
         nodes.append({"children": roots[:]})
         roots[:] = [len(nodes) - 1]
-    return lookup, names, world
+    return lookup, {name: None if name in repeated else index for name, index in names.items()}, world
 
 
 def _rows(values, length, width):
@@ -251,6 +257,8 @@ def _animations(glb, clips, names):
             if track.bone_name not in names:
                 continue
             node = names[track.bone_name]
+            if node is None:
+                raise ValueError("A stage animation names a repeated stage joint.")
             for path in ("translation", "rotation", "scale"):
                 for frame, value in getattr(track, path):
                     if not math.isfinite(frame) or frame < 0:

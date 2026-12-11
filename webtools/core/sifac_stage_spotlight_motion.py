@@ -19,7 +19,9 @@ def read_bma_rotations(data):
     if not 24 <= len(data) <= bma._MAX_BYTES or data[:8] != b"ANHD\x0c\0\0\0":
         raise ValueError("Invalid SIFAC BMA spotlight animation source.")
     fps, end = unpack_from("<2f", data, 16)
-    if not 0 < fps <= 1000 or not isfinite(end) or end <= 0:
+    # An end of 0 is an ordinary zero-length clip: the player clamps its time
+    # to the length with no division (advance 0x466190), so it holds frame 0.
+    if not 0 < fps <= 1000 or not isfinite(end) or end < 0:
         raise ValueError("Invalid SIFAC BMA spotlight animation timing.")
     header, chunks = bma._read_chunks(data, b"ANSK")
     if header is None:
@@ -90,6 +92,10 @@ def _sample(times, values, phase):
 
 
 def _windows(first, last, clip_in, clip_length, repeat):
+    if clip_length <= 0:
+        # The original clamps a zero-length clip's time to 0 (min(t - L, L) when
+        # looping, L otherwise; 0x4661d3..0x466209): one constant frame-0 pose.
+        return [(first, last, 0.)]
     if not repeat:
         return [(first, last, clip_in)]
     end = clip_in + (last - first)
@@ -158,12 +164,18 @@ def _curves(path, points):
 
 
 def _targets(anchors, nodes):
-    index = {node["name"]: i for i, node in enumerate(nodes)}
+    index, repeated = {}, set()
+    for i, node in enumerate(nodes):
+        if node["name"] in index:
+            repeated.add(node["name"])
+        index[node["name"]] = i
     names = set()
     for binding in anchors:
         current = index.get(binding["anchor"])
         while current is not None:
             node = nodes[current]
+            if node["name"] in repeated:
+                raise ValueError("SIFAC spotlight rotation names a repeated stage joint.")
             names.add(node["name"])
             current = node["parent"]
     return names

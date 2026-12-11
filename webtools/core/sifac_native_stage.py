@@ -28,8 +28,12 @@ def _joint_name(value):
 def _joints(bones):
     if len(bones) > _MAX_NODES:
         raise ValueError("The native stage exceeds the joint limit.")
+    # The original resolves parents and draws by NODE index, so only the index
+    # and the Unity path (parent, name) must be unique. A repeated name is
+    # looked up first-match in NODE order (FindNodeIndex 0x464360).
     lookup = {bone.index: bone for bone in bones}
-    if len(lookup) != len(bones) or len({_joint_name(bone.name) for bone in bones}) != len(bones):
+    siblings = {(bone.parent_index, _joint_name(bone.name)) for bone in bones}
+    if len(lookup) != len(bones) or len(siblings) != len(bones):
         raise ValueError("The native stage contains ambiguous joint identities.")
     children = {index: [] for index in lookup}
     queue = deque()
@@ -53,6 +57,20 @@ def _joints(bones):
     if len(nodes) != len(bones):
         raise ValueError("The native stage joint hierarchy contains a cycle.")
     return nodes, indices, world
+
+
+def repeated_names(nodes):
+    """Return the names shared by several joints.
+
+    The decoder keeps the source name on the first NODE of a repeated name,
+    which is the node the original's first-match lookups bind; every later copy
+    becomes a decoder-only '<name>_dup' that no source track can address, so
+    a lookup of such a shared decoded name is refused instead of guessed.
+    """
+    seen, repeated = set(), set()
+    for node in nodes:
+        (repeated if node["name"] in seen else seen).add(node["name"])
+    return repeated
 
 
 def _owner(mesh, joint_indices):
@@ -321,13 +339,15 @@ def build_motion_curves(stage, cue_tracks, duration):
     if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 900:
         raise ValueError("Choose a native stage playback duration up to 900 seconds.")
     nodes = stage["hierarchy"]["nodes"]
-    joints = {node["name"]: node for node in nodes}
+    repeated = repeated_names(nodes)
+    joints = {node["name"]: node for node in nodes if node["name"] not in repeated}
     paths, path_by_name = [], {}
     for node in nodes:
         index, name = node["parent"], node["name"]
         path = name if index is None else paths[index] + "/" + name
         paths.append(path)
-        path_by_name[name] = path
+        if name not in repeated:
+            path_by_name[name] = path
 
     takes = {take.name: take for take in stage["motionTakes"]}
     material_names = {take["name"] for take in stage["materialTakes"]}
@@ -339,6 +359,8 @@ def build_motion_curves(stage, cue_tracks, duration):
             if take not in takes or event["duration"] <= 0 or event["start"] >= duration:
                 continue
             if take not in cached:
+                if any(track.bone_name in repeated for track in takes[take].tracks):
+                    raise ValueError(f"Stage take '{take}' names a repeated stage joint.")
                 cached[take] = _constant_channels(takes[take], joints)
             restore = event["stageSourceCue"].get("loopMode") in (0, 3) and take in material_names
             stop = min(duration, event["start"] + event["duration"])
