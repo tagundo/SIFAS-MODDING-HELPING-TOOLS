@@ -154,10 +154,6 @@ class SifacStageProgramTests(unittest.TestCase):
         self.assertEqual(_read_score(header + data), (2400, ((0.0, 300000), (300000.0, 600000))))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ShortCueThresholdTests(unittest.TestCase):
     """SHORT_CUE_RULE: one 16th note at the song's FIRST tempo; later tempo changes never move the threshold."""
 
@@ -198,3 +194,7 @@ class ShortCueThresholdTests(unittest.TestCase):
         rows = [(60, 303, 2), (6000, 4058, 2), (20000, 600, 2)]
         self.assertEqual(self.windows(rows, tempos),
                          [round((length * 1000 // 60 + 34) / 1000, 9) for length in durations])
+
+
+if __name__ == "__main__":
+    unittest.main()
