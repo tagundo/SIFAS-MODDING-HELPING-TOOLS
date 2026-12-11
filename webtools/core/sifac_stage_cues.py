@@ -12,6 +12,17 @@ _SYMBOL_FIELDS = Struct("<QQ4xI")
 _GIMMICK = Struct("<Iiii8xQI4xQBB6xQi36xI4x")
 _MAX_SIZE = 1024 * 1024
 _MAX_NAME_LENGTH = 256
+LOOP_MODE_RULE = (
+    "loopMode is the record's u32 at +0x68 read the way the engine reads it: play 0x22de20 takes only its low byte "
+    "and keeps it when < 4, otherwise 0 (0x22de64..0x22de72: cmp al, 4; cmovb; movzx -> g+0x250, the take loop "
+    "flag of start 0x22e380). A record whose u32 differs from that value also carries it as loopModeRaw "
+    "(185 of the 768 records of the 30 stages, e.g. st019 Street_lamp 256 -> 0, sakura_default 257 -> 1)")
+
+
+def engine_loop_mode(raw):
+    """The loop mode the engine uses for a record's raw u32 ``loopMode`` field (``LOOP_MODE_RULE``)."""
+    low = raw & 0xFF
+    return low if low < 4 else 0
 
 
 def _read_name(data, offset):
@@ -29,6 +40,7 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
 
     Clip and attachment names are references into stage resources. A missing
     index is encoded as -1. The table contains no timing or song cue mapping.
+    ``loopMode`` follows ``LOOP_MODE_RULE``; ``loopModeRaw`` keeps a raw value that differs from it.
     """
     if not 12 <= len(data) <= _MAX_SIZE or data[:4] != b"BLBN":
         raise ValueError("Invalid SIFAC stage gimmick file.")
@@ -59,9 +71,11 @@ def parse_gimmick_data(data: bytes) -> list[dict]:
             "clip": _read_name(data, clip),
             "attachment": _read_name(data, attachment),
             "index": None if index == -1 else index,
-            "loopMode": loop_mode,
+            "loopMode": engine_loop_mode(loop_mode),
             "unknownIds": [id_a, id_b, id_c],
         }
+        if loop_mode != effect["loopMode"]:
+            effect["loopModeRaw"] = loop_mode
         if kind == 1:
             effect["materialPalette"] = {"selectorMode": selector, "applyMode": apply}
         elif kind == 2:

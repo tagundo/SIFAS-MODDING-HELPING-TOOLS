@@ -1,8 +1,11 @@
 """Tests for SIFAC stage descriptors using authored binary records."""
 
+import os
+from pathlib import Path
 from struct import pack_into
 import unittest
 
+from webtools.core import sifac_stage_cues
 from webtools.core.sifac_stage_cues import parse_gimmick_data
 
 
@@ -66,3 +69,47 @@ class StageCueTests(unittest.TestCase):
         data[288] = ord("x")
         with self.assertRaisesRegex(ValueError, "table is missing"):
             parse_gimmick_data(bytes(data))
+
+
+class LoopModeLowByteTests(unittest.TestCase):
+    """LOOP_MODE_RULE: the engine keeps the low byte of the u32 at +0x68 when < 4, otherwise 0 (0x22de64..0x22de72)."""
+
+    def test_the_engine_reads_the_low_byte_and_keeps_the_raw_value_when_it_differs(self):
+        for raw, mode in ((0, 0), (1, 1), (2, 2), (3, 3), (4, 0), (0xFF, 0), (256, 0), (257, 1), (258, 2),
+                          (259, 3), (0x104, 0), (768, 0), (65539, 3), (65793, 1)):
+            with self.subTest(raw=raw):
+                data = _gimmicks()
+                pack_into("<I", data, 64 + 0x68, raw)
+                row = parse_gimmick_data(bytes(data))[0]
+                self.assertEqual(row["loopMode"], mode)
+                self.assertEqual(sifac_stage_cues.engine_loop_mode(raw), mode)
+                if raw == mode:
+                    self.assertNotIn("loopModeRaw", row)
+                else:
+                    self.assertEqual(row["loopModeRaw"], raw)
+        # A record whose raw value is already the engine value keeps the previous output exactly.
+        self.assertNotIn("loopModeRaw", parse_gimmick_data(bytes(_gimmicks()))[0])
+
+
+_PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+
+
+@unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class OriginalLoopModeTests(unittest.TestCase):
+    def test_st019_street_lamp_and_sakura_default_use_the_low_byte(self):
+        from webtools.core import sifac_stage_source
+        rows = {row["name"]: row for row in sifac_stage_source.read_cues(Path(_PACS) / "st019.pac",
+                                                                        expected_sha256=None)}
+        self.assertEqual({name: (rows[name]["loopMode"], rows[name]["loopModeRaw"])
+                          for name in ("Street_lamp", "sakura_default")},
+                         {"Street_lamp": (0, 256), "sakura_default": (1, 257)})
+
+    def test_185_of_768_records_carry_a_high_byte(self):
+        from webtools.core import sifac_stage_source
+        raw = total = 0
+        for path in sorted(Path(_PACS).glob("st*.pac")):
+            for row in sifac_stage_source.read_cues(path, expected_sha256=None):
+                total += 1
+                raw += "loopModeRaw" in row
+                self.assertIn(row["loopMode"], (0, 1, 2, 3))
+        self.assertEqual((raw, total), (185, 768))
