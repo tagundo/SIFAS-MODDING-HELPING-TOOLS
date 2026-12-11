@@ -55,6 +55,11 @@ def _lane_timeline(kind, opcode, payload):
 _FACE_TRACKS = {**{chara: chara for chara in range(1, 10)}, **{chara: chara - 10 for chara in range(11, 20)},
                 21: 10, 22: 11}
 
+# Score rows each chara receives: the game reads an SCD target t of 1 to 10 as lane t and 11 to 20 as lane
+# t - 10 (eboot 0x9a520), so lanes 2 to 10 take two targets and lanes 11 and 12 (charas 21 and 22) take none.
+_SCORE_TARGETS = {**{chara: (chara + 1, chara + 11) for chara in range(1, 10)},
+                  **{chara: (chara - 9, chara + 1) for chara in range(11, 20)}, 21: (), 22: ()}
+
 
 def _morph(*, count=3, kind=12):
     data = bytearray()
@@ -125,7 +130,7 @@ class SifacNativeFaceTests(unittest.TestCase):
 
     def test_selects_each_charas_own_lane_in_every_group(self):
         timeline = _lane_timeline(1, 17, pack("<f", .5))
-        rows = [(1, 0, 0, 0, 0, 0, 0, 0, 0)] + [(2, 0, 10 * target, 29, 0, 1, target, 0, 0) for target in range(14)]
+        rows = [(1, 0, 0, 0, 0, 0, 0, 0, 0)] + [(2, 0, 10 * target, 29, 0, 1, target, 0, 0) for target in range(24)]
         body = b"".join(pack("<HH7I", *row) for row in rows)
         score = pack("<4s7I", b"Scor", 64 + len(body), len(rows), 400000, 480, 0, 400, 4) + bytes(32) + body
         for chara, track_id in _FACE_TRACKS.items():
@@ -135,7 +140,7 @@ class SifacNativeFaceTests(unittest.TestCase):
                                  (track_id, [100 * track_id]))
                 self.assertEqual([(row["target"], row["tick"]) for row in
                                   face.read_score(score, performer_id=chara)["events"]],
-                                 [(track_id + 1, 10 * (track_id + 1))])
+                                 [(target, 10 * target) for target in _SCORE_TARGETS[chara]])
         for chara in (0, 10, 20, 23, 100, True):
             with self.subTest(chara=chara), self.assertRaisesRegex(ValueError, "own timeline lane"):
                 face.read_performer_timeline(timeline, performer_id=chara)

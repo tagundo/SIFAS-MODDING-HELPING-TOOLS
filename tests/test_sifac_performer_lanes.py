@@ -31,6 +31,14 @@ class PerformerLaneTests(unittest.TestCase):
             with self.subTest(chara=chara):
                 self.assertEqual(sifac_performer_lanes.performer_lanes(chara), (chara, chara + 1))
 
+    def test_score_targets_fold_onto_lanes_one_to_ten(self):
+        # eboot 0x9a520: target 1..10 -> lane t, 11..20 -> lane t - 10, anything else -> no lane.
+        expected = [(0, None), (1, 1), (2, 2), (9, 9), (10, 10), (11, 1), (12, 2), (19, 9), (20, 10), (21, None),
+                    (22, None), (2 ** 32 - 1, None), (True, None), (2., None)]
+        for target, lane in expected:
+            with self.subTest(target=target):
+                self.assertEqual(sifac_performer_lanes.score_target_lane(target), lane)
+
     def test_charas_without_a_lane_are_refused(self):
         for chara in (0, 10, 20, 23, 99, -1, True, 1., "1", None):
             with self.subTest(chara=chara), self.assertRaisesRegex(ValueError, "chara ID with its own timeline lane"):
@@ -70,7 +78,7 @@ def _song_files(archive, song, native):
         except ValueError:
             continue
         for name, data in inner.items():
-            if name.endswith(".btlb"):
+            if name.endswith((".btlb", ".scd")):
                 files[name] = sifac_stage_source._decompress(data, native) if data.startswith(b"cmp\0") else data
     return files
 
@@ -130,6 +138,39 @@ class OriginalSongLaneTests(unittest.TestCase):
                     self.assertLessEqual(max(others, default=0), 2)
                 slots += len(cast)
         self.assertEqual(slots, 708)
+
+    def test_scene_scores_reach_each_cast_lane_on_both_channels(self):
+        # Channel 1 rows target the lane and channel 2 rows the lane + 10; Saint Snow lanes 11 and 12 get none.
+        dense = {(1, False): 0, (1, True): 0, (2, False): 0, (2, True): 0}
+        for song in sorted({match[1] for name in self.archive.namelist()
+                            for match in [re.match(r"live/(\d{4})/", name)] if match and int(match[1]) in self.casts}):
+            group, cast = self.casts[int(song)]
+            files = _song_files(self.archive, song, self.native)
+            for name in files:
+                if not re.fullmatch(rf"score_scene_{song}_\d\d_ch[12]\.scd", name):
+                    continue
+                with self.subTest(song=song, score=name):
+                    events = {chara: sifac_native_face.read_score(files[name], performer_id=chara)
+                              for chara in cast}
+                    channel = {score["channel"] for score in events.values()}.pop()
+                    self.assertEqual(name[-5], str(channel))
+                    for chara in set(cast) & {21, 22}:
+                        self.assertEqual(events.pop(chara)["events"], [])
+                    if events and min(len(score["events"]) for score in events.values()) >= 8:
+                        dense[channel, group > 0] += 1
+                        for chara, score in events.items():
+                            lane = sifac_performer_lanes.performer_lanes(chara)[1]
+                            self.assertEqual({row["target"] for row in score["events"]},
+                                             {lane + 10 * (channel - 1)})
+        self.assertEqual(dense, {(1, False): 63, (1, True): 3, (2, False): 63, (2, True): 3})
+
+    def test_1010_channel_2_rows_reach_aqours_lanes_and_never_saint_snow(self):
+        files = _song_files(self.archive, "1010", self.native)
+        score = files["score_scene_1010_00_ch2.scd"]
+        events = sifac_native_face.read_score(score, performer_id=11)["events"]
+        self.assertEqual(({row["target"] for row in events}, len(events)), ({12}, 17))
+        for chara in (21, 22):
+            self.assertEqual(sifac_native_face.read_score(score, performer_id=chara)["events"], [])
 
     def test_1380_chara_11_reads_lane_two_not_leah_lane_twelve(self):
         group, cast = self.casts[1380]

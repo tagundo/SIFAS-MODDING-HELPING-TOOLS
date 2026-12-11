@@ -100,7 +100,7 @@ def read_score(raw, *, performer_id):
     rows = memoryview(raw)[_SCORE_TABLE + _SCORE_ROW.size:]
     for index, row in enumerate(_SCORE_ROW.iter_unpack(rows), 1):
         event_id, flags, tick, note, velocity, duration, target, argument1, argument2 = row
-        if target == lane:
+        if sifac_performer_lanes.score_target_lane(target) == lane:
             events.append({"index": index, "eventId": event_id, "flags": flags, "tick": tick, "presetId": note,
                            "velocity": velocity, "durationTicks": duration, "target": target,
                            "argument1": argument1, "argument2": argument2})
