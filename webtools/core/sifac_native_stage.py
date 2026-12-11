@@ -399,6 +399,12 @@ def build_motion_curves(stage, cue_tracks, duration):
     Native GMK clips start at unit weight. Overlapping translation and scale
     samples are averaged, and mode 3 restores the BML rest pose on removal
     for takes with an ANMT block. Spotlight loops retain their authored rotations.
+
+    Only takes with constant transforms are sampled; a take whose keys vary over
+    time is refused. Since ``sifac_stage_cues.LOOP_MODE_RULE`` a record with a high
+    loop-mode byte gets its take, so the default cues of 0340 on st019 reach this
+    refusal (sakura_default, raw 257 -> 1, take 019_move_wood_all_002) where they
+    used to give no take; such takes need a time-varying sampler.
     """
     if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 900:
         raise ValueError("Choose a native stage playback duration up to 900 seconds.")

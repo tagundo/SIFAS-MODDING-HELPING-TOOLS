@@ -113,3 +113,26 @@ class OriginalLoopModeTests(unittest.TestCase):
                 raw += "loopModeRaw" in row
                 self.assertIn(row["loopMode"], (0, 1, 2, 3))
         self.assertEqual((raw, total), (185, 768))
+
+    def test_st019_sakura_default_now_reaches_the_constant_take_sampler_and_is_refused(self):
+        """Known consequence of LOOP_MODE_RULE on the default path: sakura_default (raw 257 -> 1) now gets its take
+        019_move_wood_all_002, whose transform keys vary over time, so build_motion_curves refuses it instead of
+        returning no curve (raw 257 matched no loop mode before). A caller routes such takes to a time-varying
+        sampler (Elichika stage_scene_takes). Street_lamp (raw 256 -> 0) gets a constant take and compiles."""
+        from tests.test_sifac_stage_engine_rate import _timeline
+        from webtools.core import sifac_native_stage, sifac_stage_program, sifac_stage_source
+        stage = sifac_stage_source.load_native(Path(_PACS) / "st019.pac")
+        stage = {**stage, "sourceSpotlightRotations": {}}
+        takes = {take.name for take in stage["motionTakes"]} | {take["name"] for take in stage["materialTakes"]}
+        lanes = {}
+        for name in ("Street_lamp", "sakura_default"):
+            cues = [cue for cue in stage["sourceCues"] if cue["name"] == name]
+            lanes[name] = sifac_stage_program.compile_cues(
+                _timeline([[(60, 120, cues[0]["unknownIds"][1])]]), cues, audio_lead=0, tempos=[(0, 600000)],
+                source_id="fixture", duration=10, take_names=takes)
+        self.assertEqual({name: [row["values"].get("animationTake") for lane in rows for row in lane["events"]]
+                          for name, rows in lanes.items()},
+                         {"Street_lamp": ["019_move_lamppost_001"], "sakura_default": ["019_move_wood_all_002"]})
+        self.assertEqual(sifac_native_stage.build_motion_curves(stage, lanes["Street_lamp"], 10), [])
+        with self.assertRaisesRegex(ValueError, "'019_move_wood_all_002' needs time-varying transform sampling"):
+            sifac_native_stage.build_motion_curves(stage, lanes["sakura_default"], 10)
