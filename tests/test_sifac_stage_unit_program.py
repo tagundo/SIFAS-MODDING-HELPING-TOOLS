@@ -10,11 +10,13 @@ from struct import pack, pack_into, unpack
 import unittest
 import zipfile
 
-from webtools.core import sifac_stage_unit_program as unit
-from webtools.core.sifac_stage_unit_program import (blink_on, colour_clamp_of, colour_code, compile_unit_cues,
+from webtools.core import sifac_stage_engine_rules as engine_rules, sifac_stage_unit_program as unit
+from webtools.core.sifac_stage_unit_program import (blink_on, blink_period, chart_tempo_at, chart_tempo_segments,
+                                                    colour_clamp_of, colour_code, compile_unit_cues,
                                                     decode_unit_command, frames_to_milliseconds, kind3_fade_timeline,
-                                                    palette_index, read_unit_fields, short_cue_threshold, stage_group,
-                                                    stage_lanes, unit_cues, window_milliseconds)
+                                                    palette_index, read_chart_tempo_map, read_unit_fields,
+                                                    short_cue_threshold, stage_group, stage_lanes, unit_cues,
+                                                    window_milliseconds)
 
 try:
     from tests import sifac_unit_real_data as real
@@ -84,6 +86,7 @@ def p212(a, b, sub_animation, speed, mode, beat, period, fade_in, fade_out, patt
 
 
 COMMON = {"audio_lead": 2000, "tempos": [(0, 500000)], "source_id": "fx", "duration": 300}
+CHART = {"chart_tempo_map": {"ppqn": 480, "rows": [(0, 500000)]}}  # the chart ch1 map of the op 212 auto period
 
 
 def _acts(lanes):
@@ -359,13 +362,14 @@ class SpotlightTests(unittest.TestCase):
 
     def test_fades_period_mode_and_kind3_outcome(self):
         cues = [_cue("spot", 26, kind=3, sub_a=1)]
-        tempos = [(0, 352941), (40_000_000, 500000)]
+        tempos = [(0, 352941)]
+        chart = {"ppqn": 480, "rows": [(0, 352941), (480 * 113, 500000)]}  # 120 BPM from about 39.88 s
         raw = _branch([(600, 600, 212, p212(0, 1, 2, .3, 1, 1, -1, -1, -1, 1, [13] * 11)),
                        (1200, 600, 212, p212(0, 1, 0, 1, 2, 0, 22, 7, 5, 1, [13] * 11)),
                        (1800, 600, 212, p212(0, 1, 0, 1, 4, 2, -1, 2, 2, 1, [13] * 11)),
                        (3000, 600, 212, p212(0, 1, 0, 1, 3, 0, -1, 0, 0, 1, [13] * 11))])
-        first, second, third, fourth = [e["values"] for e in _acts(compile_unit_cues(raw, cues, **{**COMMON,
-                                                                                                    "tempos": tempos}))]
+        first, second, third, fourth = [e["values"] for e in _acts(compile_unit_cues(
+            raw, cues, **{**COMMON, "tempos": tempos}, chart_tempo_map=chart))]
         self.assertEqual({k: first[k] for k in ("fadeInFrames", "fadeOutFrames", "blinkPeriodFrames", "blinkMode",
                                                 "blinkPeriodSource", "subAnimation", "gimmickSpeed", "expiry")},
                          {"fadeInFrames": 0.0, "fadeOutFrames": 8.0, "blinkPeriodFrames": 42, "blinkMode": 1,
@@ -467,7 +471,8 @@ def _spot(**options):
 
 
 class DispatchWindowTests(unittest.TestCase):
-    """r13 K11 as corrected by its verifier: short cues, late dispatch and the dispatch bound."""
+    """r13 K11 as corrected by its verifier: short cues and late dispatch; research r18 F3: the dispatch lateness is
+    0..19 ms, never negative."""
 
     TV5 = {**COMMON, "tempos": [(0, 425531)]}  # threshold 6, like song 1030
 
@@ -485,27 +490,35 @@ class DispatchWindowTests(unittest.TestCase):
                          (34, 0))
         self.assertAlmostEqual(late["values"]["windowStop"], 2 + 78.495)
         self.assertEqual(late["values"]["windowMilliseconds"], 35)
-        for event in (default, late):
+        for event in (default, late):  # on time: 34 ms after the dispatch; 19 ms late: 1 + 34 ms after it
             low, high = event["values"]["windowStopRange"]
-            self.assertAlmostEqual(low, 2 + (78450 - 17 + 34) / 1000)
-            self.assertAlmostEqual(high, 2 + (78450 + 17 + 1 + 34) / 1000)
+            self.assertAlmostEqual(low, 2 + (78450 + 34) / 1000)
+            self.assertAlmostEqual(high, 2 + (78450 + 19 + 1 + 34) / 1000)
+        latest, = _acts(compile_unit_cues(raw, [_cue("A", 0)], **self.TV5, dispatch_delay_ms=19))
+        self.assertAlmostEqual(latest["values"]["windowStop"], high)
 
     def test_late_long_cue_keeps_its_absolute_end(self):
         raw = _branch([(4707, 600, 201, p201(0, 0, 0, 1))])
         default, = _acts(compile_unit_cues(raw, [_cue("A", 0)], **self.TV5))
         late, = _acts(compile_unit_cues(raw, [_cue("A", 0)], **self.TV5, dispatch_delay_ms=10))
-        early, = _acts(compile_unit_cues(raw, [_cue("A", 0)], **self.TV5, dispatch_delay_ms=-5))
+        latest, = _acts(compile_unit_cues(raw, [_cue("A", 0)], **self.TV5, dispatch_delay_ms=19))
         self.assertAlmostEqual(default["values"]["windowStop"], 2 + 88.484)
         self.assertAlmostEqual(late["values"]["windowStop"], 2 + 88.484)
         self.assertEqual(late["values"]["windowMilliseconds"], 9990 + 34)
-        self.assertAlmostEqual(early["values"]["windowStop"], 2 + 88.479)
-        self.assertEqual([round(t, 6) for t in default["values"]["windowStopRange"]], [90.467, 90.484])
+        self.assertEqual(latest["values"]["windowMilliseconds"], 9981 + 34)
+        for event in (default, late, latest):  # every lateness 0..19 ms keeps the absolute end
+            self.assertAlmostEqual(event["values"]["windowStop"], 2 + 88.484)
+            self.assertEqual([round(t, 6) for t in event["values"]["windowStopRange"]], [90.484, 90.484])
 
     def test_dispatch_options_are_checked(self):
         raw = _branch([(600, 60, 201, p201(0, 0, 0, 1))])
-        for delay in (18, -18, 1.0, True):
-            with self.assertRaisesRegex(ValueError, "dispatch delay of -17..17"):
+        self.assertEqual(unit.DISPATCH_DELAY_MILLISECONDS, (0, 19))
+        for delay in (20, -1, -17, -5, 1.0, True):  # r18 F3: never negative, at most 19 ms
+            with self.assertRaisesRegex(ValueError, "dispatch delay of 0..19 ms"):
                 compile_unit_cues(raw, [_cue("A", 0)], **COMMON, dispatch_delay_ms=delay)
+        for delay in (0, 19):
+            event, = _acts(compile_unit_cues(raw, [_cue("A", 0)], **COMMON, dispatch_delay_ms=delay))
+            self.assertEqual(event["values"]["dispatchDelayMilliseconds"], delay)
         with self.assertRaisesRegex(ValueError, "first-update order"):
             compile_unit_cues(raw, [_cue("A", 0)], **COMMON, first_update="before")
 
@@ -569,26 +582,132 @@ class ColourTests(unittest.TestCase):
                 stage_group(stage)
 
 
-class TempoSourceTests(unittest.TestCase):
-    def test_auto_periods_name_their_tempo_and_disagreeing_maps_are_typed(self):
+def _score(rows, *, channel=1, ppqn=480, tempo=500000):
+    """A decoded channel score: header '<4s7I' and 32-byte records (u16, u16 kind, tick, value, ...); rows are
+    (kind, tick, value)."""
+    body = b"".join(pack("<HH7I", 0, kind, tick, value, 0, 0, 0, 0, 0) for kind, tick, value in rows)
+    return pack("<4s7I", b"Scor", 64 + len(body), len(rows), tempo, ppqn, 0, 0, channel) + bytes(32) + body
+
+
+AWAKEN = {"ppqn": 480, "rows": [(0, 750000), (7680, 315789)]}  # 1920's chart: 80 BPM, 190 BPM from 12.000 s
+MYMAI = {"ppqn": 480, "rows": [(0, 810810), (9600, 335195), (13440, 335195)]}  # 1290's chart: boundary 16216.2 ms
+
+
+def _auto(frame, beat, *, period=-1):
+    return (frame, 600, 212, p212(0, 0, 0, 1, 1, beat, period, 0, -1, 1, [11] * 11))
+
+
+class ChartTempoTests(unittest.TestCase):
+    """research r18 Q3, r20 C7 and P5 (all confirmed): the op 212 auto blink period is round(K / BPM) with the BPM
+    of the CHART channel 1 tempo map at the dispatch time, its rows in file order; it is refused without that map."""
+
+    def periods(self, rows, chart, **options):
+        return [(e["values"]["sourceFrame"], e["values"]["blinkPeriodFrames"]) for e in _acts(compile_unit_cues(
+            _branch(rows), [_spot()], **{**COMMON, **options}, chart_tempo_map=chart))]
+
+    def test_segments_are_built_in_file_order_in_f32(self):
+        self.assertEqual(chart_tempo_segments(AWAKEN), [(0, 12_000_000, 750000), (12_000_000, 0, 315789)])
+        mymai = chart_tempo_segments(MYMAI)
+        self.assertEqual([row[0] for row in mymai[:2]], [0, 16_216_200])
+        self.assertEqual(mymai[0][1], mymai[1][0])
+        # a duplicate tick (0450, 1470, 1510): the first row of the pair is an empty segment, the last one counts
+        dup = chart_tempo_segments({"ppqn": 480, "rows": [(0, 750000), (15360, 750000), (15360, 357142)]})
+        self.assertEqual([chart_tempo_at(dup, ms) for ms in (23_999, 24_000, 30_000)], [750000, 357142, 357142])
+        # the f32 accumulation truncates: 500000 / 480 is 1041.6666 in f32 and 960 ticks end at 999999 us
+        self.assertEqual(chart_tempo_segments({"ppqn": 480, "rows": [(0, 500000), (960, 250000)]}),
+                         [(0, 999_999, 500000), (999_999, 0, 250000)])
+        # rows that go back in tick: 0x38dbf0 keeps file order, but a negative tick step is not traced
+        with self.assertRaisesRegex(ValueError, "go back in tick"):
+            chart_tempo_segments({"ppqn": 480, "rows": [(0, 500000), (960, 250000), (480, 1_000_000)]})
+
+    def test_lookup_clamps_negative_time_and_falls_back_to_the_first_entry(self):
+        segments = chart_tempo_segments(AWAKEN)
+        self.assertEqual([chart_tempo_at(segments, ms) for ms in (-4500, 0, 11_999, 12_000, 60_000)],
+                         [750000, 750000, 750000, 315789, 315789])
+        self.assertEqual(chart_tempo_at([(1000, 2000, 7), (2000, 0, 8)], 0), 7)  # no entry covers 0 ms
+
+    def test_period_uses_the_chart_bpm_at_the_dispatch(self):
+        rows = [_auto(719, beat) for beat in (0, 1)] + [_auto(720, beat) for beat in (0, 1, 2)]
+        self.assertEqual(self.periods(rows, AWAKEN), [(719, 45), (719, 90), (720, 19), (720, 38), (720, 76)])
+        # the timing tempos (maybe a scene score) never set the period: 1390's chart (329670) gives 20/40/79 even
+        # with its scene tempo (377358, which would give 23/45/91) as the timing map
+        dropout = {"ppqn": 480, "rows": [(0, 329670)]}
+        rows = [_auto(600, beat) for beat in (0, 1, 2)]
+        self.assertEqual([p for _, p in self.periods(rows, dropout, tempos=[(0, 377358)])], [20, 40, 79])
+        self.assertEqual([p for _, p in self.periods(rows, {"ppqn": 480, "rows": [(0, 377358)]})], [23, 45, 91])
+        self.assertEqual([blink_period({"period": -1, "beatSelect": beat}, 329670) for beat in (0, 1, 2, 3)],
+                         [(20, "bpm"), (40, "bpm"), (79, "bpm"), (20, "bpm")])
+
+    def test_dispatch_lateness_moves_a_boundary_event(self):
+        """1290: four auto-period events at frame 972 (16200 ms), 16.2 ms before the boundary at 16216.2 ms."""
+        rows = [_auto(972, 0), _auto(972, 1)]
+        self.assertEqual(frames_to_milliseconds(972), 16200)
+        for delay, expected in ((0, [49, 97]), (16, [49, 97]), (17, [20, 40]), (19, [20, 40])):
+            events = [e["values"] for e in _acts(compile_unit_cues(_branch(rows), [_spot()], **COMMON,
+                                                                   chart_tempo_map=MYMAI, dispatch_delay_ms=delay))]
+            self.assertEqual([v["blinkPeriodFrames"] for v in events], expected, delay)
+            self.assertEqual([v["blinkPeriodRange"] for v in events], [[20, 49], [40, 97]])
+            self.assertEqual({v["blinkTempoMilliseconds"] for v in events}, {16200 + delay})
+        far, = [e["values"] for e in _acts(compile_unit_cues(_branch([_auto(600, 0)]), [_spot()], **COMMON,
+                                                              chart_tempo_map=MYMAI))]
+        self.assertEqual((far["blinkPeriodFrames"], far["blinkPeriodRange"]), (49, [49, 49]))
+
+    def test_auto_period_is_refused_without_the_chart_map(self):
+        auto = _branch([_auto(600, 0)])
+        with self.assertRaisesRegex(ValueError, "auto blink period needs the chart channel 1 tempo map"):
+            compile_unit_cues(auto, [_spot()], **COMMON)
+        with self.assertRaisesRegex(ValueError, "auto blink period needs"):
+            blink_period({"period": -1, "beatSelect": 0}, None)
+        self.assertEqual(blink_period({"period": 22, "beatSelect": 0}, None), (22, "explicit"))
+        explicit, = _acts(compile_unit_cues(_branch([_auto(600, 0, period=22)]), [_spot()], **COMMON))
+        self.assertEqual((explicit["values"]["blinkPeriodFrames"], explicit["values"]["blinkPeriodSource"]),
+                         (22, "explicit"))
+        self.assertFalse({"blinkTempoMicroseconds", "blinkPeriodRange"} & set(explicit["values"]))
+        # a command that is not replayed needs no period: (3,2) while the success latch stays off
+        lanes = compile_unit_cues(_branch([_auto(600, 0, period=22)], [_auto(900, 0)]), [_spot()], **COMMON)
+        self.assertEqual(_ledger(lanes), ["branch_not_selected"])
+        for chart in ({"rows": [(0, 500000)]}, {"ppqn": 0, "rows": [(0, 500000)]}, {"ppqn": 480, "rows": []},
+                      {"ppqn": 480, "rows": [(0, 0)]}, {"ppqn": 480, "rows": [(0, 500000.0)]},
+                      {"ppqn": 480, "rows": "rows"}, [(0, 500000)]):
+            with self.assertRaisesRegex(ValueError, "chart tempo"):
+                compile_unit_cues(auto, [_spot()], **COMMON, chart_tempo_map=chart)
+        with self.assertRaisesRegex(ValueError, "does not start at tick 0"):
+            compile_unit_cues(auto, [_spot()], **COMMON, chart_tempo_map={"ppqn": 480, "rows": [(10, 500000)]})
+
+    def test_auto_periods_name_their_tempo_and_disagreeing_charts_are_typed(self):
         raw = _branch([(600, 600, 212, p212(0, 0, 0, 1, 1, 0, -1, 0, -1, 1, [11] * 11)),
                        (1800, 600, 212, p212(0, 0, 0, 1, 1, 0, 20, 0, -1, 1, [11] * 11))])
-        auto, explicit = [e["values"] for e in _acts(compile_unit_cues(raw, [_spot()], **COMMON))]
-        self.assertEqual((auto["blinkTempoMicroseconds"], auto["blinkTempoSource"], auto["blinkPeriodFrames"]),
-                         (500000, "tempos", 30))
+        auto, explicit = [e["values"] for e in _acts(compile_unit_cues(raw, [_spot()], **COMMON, **CHART))]
+        self.assertEqual((auto["blinkTempoMicroseconds"], auto["blinkTempoSource"], auto["blinkPeriodFrames"],
+                          auto["blinkTempoMilliseconds"]), (500000, "chart_ch1", 30, 10000))
         self.assertNotIn("blinkTempoSource", explicit)
         named, explicit = [e["values"] for e in _acts(compile_unit_cues(
-            raw, [_spot()], **COMMON, tempo_source="score_x_00_a_ch1.scd", tempo_maps_agree=False))]
+            raw, [_spot()], **COMMON, **CHART, tempo_source="score_x_00_a_ch1.scd", tempo_maps_agree=False))]
         self.assertIn({"type": "blink_period_tempo_map_disagrees", "tempoMicroseconds": 500000,
                        "tempoSource": "score_x_00_a_ch1.scd"}, named["outcomes"])
         self.assertNotIn("blink_period_tempo_map_disagrees", [o["type"] for o in explicit["outcomes"]])
-        agreed, _ = [e["values"] for e in _acts(compile_unit_cues(raw, [_spot()], **COMMON, tempo_maps_agree=True))]
+        agreed, _ = [e["values"] for e in _acts(compile_unit_cues(raw, [_spot()], **COMMON, **CHART,
+                                                                  tempo_maps_agree=True))]
         self.assertNotIn("blink_period_tempo_map_disagrees", [o["type"] for o in agreed["outcomes"]])
         for value in ("no", 0):
             with self.assertRaisesRegex(ValueError, "tempo maps agree"):
-                compile_unit_cues(raw, [_spot()], **COMMON, tempo_maps_agree=value)
+                compile_unit_cues(raw, [_spot()], **COMMON, **CHART, tempo_maps_agree=value)
         with self.assertRaisesRegex(ValueError, "tempo source with a string"):
-            compile_unit_cues(raw, [_spot()], **COMMON, tempo_source=1)
+            compile_unit_cues(raw, [_spot()], **COMMON, **CHART, tempo_source=1)
+
+    def test_reads_the_chart_rows_in_file_order(self):
+        data = _score([(1, 0, 7), (2, 0, 750000), (2, 15360, 750000), (3, 100, 9), (2, 15360, 357142)])
+        self.assertEqual(read_chart_tempo_map(data), {"ppqn": 480, "rows": [(0, 750000), (15360, 750000),
+                                                                            (15360, 357142)]})
+        self.assertEqual(read_chart_tempo_map(memoryview(data))["rows"][2], (15360, 357142))
+        with self.assertRaisesRegex(ValueError, "chart channel 1 score timing"):
+            read_chart_tempo_map(_score([(2, 0, 500000)], channel=5))
+        with self.assertRaisesRegex(ValueError, "chart channel 1 score"):
+            read_chart_tempo_map(b"Nope" + _score([(2, 0, 500000)])[4:])
+        with self.assertRaisesRegex(ValueError, "chart tempo rows"):
+            read_chart_tempo_map(_score([(1, 0, 7)]))
+        with self.assertRaisesRegex(ValueError, "tick 0"):
+            read_chart_tempo_map(_score([(2, 480, 500000)]))
 
 
 class LedgerTests(unittest.TestCase):
@@ -657,7 +776,7 @@ class Kind3FadeTests(unittest.TestCase):
 
     def test_example_b_blink_mode_1_with_fade_in_and_fade_out(self):
         values, = self.one([(900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))],
-                           tempos=[(0, 292682)], first_update="dispatch_frame")  # the K13 examples' order
+                           tempos=[(0, 292682)])  # the K13 examples' order is the default (r18 F4)
         dispatch = 2 + 900 / 60
         self.assert_frames(values, dispatch, {0: 0, 1: 1 / 7, 6: 6 / 7, 7: 1, 16: 1, 17: .8, 20: .2, 21: 0, 33: 0,
                                               34: 1 / 7, 40: 1, 50: 1, 51: .8, 577: 0, 580: 3 / 7, 581: 4 / 7,
@@ -666,10 +785,10 @@ class Kind3FadeTests(unittest.TestCase):
                          (9700, 581, "fade_complete"))
         self.assertAlmostEqual(values["fadeStart"], dispatch + 581 / 60)
         self.assertAlmostEqual(values["fadeStop"], dispatch + 586 / 60)
-        # earliest: dispatched 17 ms early, stop update 586 in the dispatch frame; latest: 16 ms late (window
-        # 9684 ms, stop update 586), first update one frame later
+        # earliest: on time, stop update 586; latest: 16 ms late (window 9684 ms, stop update 586); from 17 ms late
+        # the window is 9683 ms and the stop update 585 (r18 F3: the lateness is 0..19 ms; F4: dispatch frame)
         self.assertEqual([round(t - dispatch, 9) for t in values["fadeStopRange"]],
-                         [round(586 / 60 - .017, 9), round(587 / 60 + .016, 9)])
+                         [round(586 / 60, 9), round(586 / 60 + .016, 9)])
         self.assertEqual((values["kind3Clip"], values["animationTake"], values["speed"]), ("fade", "spot_04", 0.0))
         self.assertAlmostEqual(_value(values["clipTimeKeys"], dispatch + 581 / 60), 4 / 7 / 60)
         self.assertEqual(values["outcomes"], [])
@@ -689,24 +808,32 @@ class Kind3FadeTests(unittest.TestCase):
         self.assert_frames(values, 2 + 10, {k: Fraction(1, 7) + Fraction(6, 7) * Fraction(min(k, 7), 7)
                                             for k in range(10)})
 
-    def test_default_next_frame_order_moves_every_update_one_lane_frame_later(self):
-        c, = self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))])
+    def test_next_frame_order_moves_every_update_one_lane_frame_later(self):
+        """research r18 F4: the dispatch frame order is the default; 'next_frame' stays as an option."""
+        row = (230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))
+        self.assertEqual(unit.FIRST_UPDATES, ("dispatch_frame", "next_frame"))
+        self.assertEqual(self.one([row]), self.one([row], first_update="dispatch_frame"))
+        c, = self.one([row], first_update="next_frame")
         dispatch = 2 + 230 / 60
         self.assert_frames(c, dispatch, {0: 1, 63: 1, 64: 7 / 8, 71: 0})
         # compile_cues' KIND3_FADE_RULE: the fade starts on lane frame ceil(W * 60) of the 1034 ms window
         self.assertEqual(c["fadeStartFrame"], math.ceil(Fraction(1034, 1000) * 60))
-        self.assertEqual(c, self.one([(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))],
-                                     first_update="next_frame")[0])
-        b, = self.one([(900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))], tempos=[(0, 292682)])
+        self.assertEqual(self.one([row])[0]["fadeStartFrame"], math.ceil(Fraction(1034, 1000) * 60) - 1)
+        b, = self.one([(900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))], tempos=[(0, 292682)],
+                      first_update="next_frame")
         self.assert_frames(b, 2 + 15, {0: 0, 1: 0, 2: 1 / 7, 8: 1, 18: .8})
+        for order in ("next", "dispatch", None):
+            with self.assertRaisesRegex(ValueError, "first-update order"):
+                self.one([row], first_update=order)
 
-    def test_fade_follows_the_dispatch_moment_of_a_late_or_early_long_cue(self):
-        """Handler 0xbc3e4..0xbc40b: a late long cue keeps its absolute window end, an early one ends earlier;
-        the kind-3 updates run from the same dispatch moment, so the fade starts at the window end."""
+    def test_fade_follows_the_dispatch_moment_of_a_late_long_cue(self):
+        """Handler 0xbc3e4..0xbc40b: a late long cue keeps its absolute window end (r18 F3: the lateness is 0..19
+        ms, never early); the kind-3 updates run from the same dispatch moment, so the fade starts at the window
+        end."""
         row = (900, 580, 212, p212(0, 0, 0, 1, 1, 0, 17, 7, 5, 1, [13] * 11))  # K13 example B
         nominal = 2 + 900 / 60
         for order, shift in (("dispatch_frame", 0), ("next_frame", 1)):
-            for delay in (-17, -5, 0, 10, 16, 17):
+            for delay in (0, 1, 10, 16, 17, 19):
                 v, = self.one([row], tempos=[(0, 292682)], first_update=order, dispatch_delay_ms=delay)
                 moment = nominal + delay / 1000
                 low, high = v["windowStop"] - (1 - shift) / 60, v["windowStop"] + shift / 60
@@ -716,23 +843,20 @@ class Kind3FadeTests(unittest.TestCase):
                 self.assertAlmostEqual(v["fadeValueKeys"][0][0], moment)
                 self.assertAlmostEqual(v["clipTimeKeys"][0][0], moment)
                 self.assertTrue(v["fadeStopRange"][0] - 1e-9 <= v["fadeStop"] <= v["fadeStopRange"][1] + 1e-9)
-        late, = self.one([row], tempos=[(0, 292682)], first_update="dispatch_frame", dispatch_delay_ms=17)
-        early, = self.one([row], tempos=[(0, 292682)], first_update="dispatch_frame", dispatch_delay_ms=-17)
+        late, = self.one([row], tempos=[(0, 292682)], dispatch_delay_ms=17)
         self.assertAlmostEqual(late["windowStop"], nominal + 9.7)
         self.assertAlmostEqual(late["fadeStart"], 2 + (900 + 580) / 60 + .017)  # about lane frame 901 + 580
-        self.assertAlmostEqual(early["windowStop"], nominal + 9.683)
-        self.assertAlmostEqual(early["fadeStart"], 2 + (900 + 581) / 60 - .017)
 
     def test_fade_stop_range_bounds_every_dispatch_delay_of_a_short_cue(self):
         """A short cue's window follows the dispatch (34 ms from now, 35 ms when late); its fade stops follow it and
-        fadeStopRange is their hull over the delays -17..17 ms and both first-update orders."""
+        fadeStopRange is their hull over the delays 0..19 ms (r18 F3) in the chosen first-update order (F4)."""
         rows = [(600, 3, 212, p212(0, 0, 2, 1, 0, 0, 0, -1, -1, 1, [11] * 11))]  # dur 3 <= threshold 7
         nominal = 2 + 600 / 60
-        stops, ranges = [], set()
         for order, shift in (("dispatch_frame", 0), ("next_frame", 1)):
-            for delay in range(-17, 18):
+            stops, ranges = [], set()
+            for delay in range(0, 20):
                 v, = self.one(rows, first_update=order, dispatch_delay_ms=delay, sub_animation="engine")
-                self.assertEqual((v["shortCue"], v["windowMilliseconds"]), (True, 34 if delay <= 0 else 35))
+                self.assertEqual((v["shortCue"], v["windowMilliseconds"]), (True, 34 if delay == 0 else 35))
                 self.assertAlmostEqual(v["windowStop"], nominal + (delay + v["windowMilliseconds"]) / 1000)
                 low, high = v["windowStop"] - (1 - shift) / 60, v["windowStop"] + shift / 60
                 self.assertTrue(low - 1e-9 <= v["fadeStart"] < high - 1e-9, (order, delay))
@@ -740,17 +864,17 @@ class Kind3FadeTests(unittest.TestCase):
                 self.assertAlmostEqual(v["subAnimationStop"], v["fadeStop"])
                 stops.append(v["fadeStop"])
                 ranges.add(tuple(v["fadeStopRange"]))
-        (low, high), = ranges
-        self.assertAlmostEqual(low, min(stops))
-        self.assertAlmostEqual(high, max(stops))
-        self.assertAlmostEqual(low, nominal - .017 + 10 / 60)
-        self.assertAlmostEqual(high, nominal + .017 + 11 / 60)
+            (low, high), = ranges
+            self.assertAlmostEqual(low, min(stops))
+            self.assertAlmostEqual(high, max(stops))
+            self.assertAlmostEqual(low, nominal + (10 + shift) / 60)
+            self.assertAlmostEqual(high, nominal + .019 + (10 + shift) / 60)
 
     def test_a_later_command_cuts_the_fade(self):
         rows = [(230, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11)),
                 (295, 60, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))]
-        # state 3 from update 63 (next_frame); 10 ms late, the window keeps its end and is 1024 ms: update 62
-        for delay, value in ((0, 7 / 8), (10, 6 / 8)):
+        # state 3 from update 62 (dispatch frame); 10 ms late, the window keeps its end and is 1024 ms: update 61
+        for delay, value in ((0, 6 / 8), (10, 5 / 8)):
             first, second = self.one(rows, dispatch_delay_ms=delay)
             dispatch = 2 + 230 / 60 + delay / 1000
             self.assertEqual(first["fadeEndRule"], "stopped_by_restart")
@@ -758,8 +882,8 @@ class Kind3FadeTests(unittest.TestCase):
             self.assertAlmostEqual(first["fadeValueKeys"][-1][0], dispatch + 64 / 60)
             self.assertAlmostEqual(first["fadeValueKeys"][-1][1], value)
             self.assertEqual((first["endRule"], second["fadeEndRule"]), ("window", "fade_complete"))
-        first, _ = self.one(rows, first_update="dispatch_frame")
-        self.assertAlmostEqual(first["fadeValueKeys"][-1][1], .75)
+        first, _ = self.one(rows, first_update="next_frame")  # state 3 from update 63
+        self.assertAlmostEqual(first["fadeValueKeys"][-1][1], 7 / 8)
 
     def test_timeline_edges(self):
         play, keys, expiry, stop = kind3_fade_timeline(1_034_000, fade_in=0, fade_out=0, blink_mode=0, period=0,
@@ -816,7 +940,7 @@ class SubAnimationTests(unittest.TestCase):
         self.assertEqual((v["subAnimationTake"], v["subAnimationSlot"], v["subAnimationRepeat"],
                           v["subAnimationClipIn"], v["subAnimationSpeed"]), ("spot_02", 2, True, 0.0, 1.0))
         self.assertAlmostEqual(v["subAnimationStop"], v["fadeStop"])
-        self.assertAlmostEqual(v["subAnimationStop"], 2 + 230 / 60 + 71 / 60)  # default first update: next frame
+        self.assertAlmostEqual(v["subAnimationStop"], 2 + 230 / 60 + 70 / 60)  # default first update: dispatch frame
         unit_rate, = _acts(compile_unit_cues(raw, [_spot()], **COMMON, take_names=["spot_02"],
                                              sub_animation="engine"))
         self.assertEqual((unit_rate["values"]["subAnimationSpeed"], unit_rate["values"]["outcomes"]),
@@ -846,6 +970,146 @@ class SubAnimationTests(unittest.TestCase):
             self.assertNotIn("subAnimationTake", event["values"])
         with self.assertRaisesRegex(ValueError, "sub-animation rule"):
             compile_unit_cues(raw, [cases["noclip"][0]], **COMMON, sub_animation="on")
+
+
+class EngineRuleTests(unittest.TestCase):
+    """The shared take advance helper (research r18 F5, r20 A1..A6): 2 clip frames x the gimmick speed."""
+
+    def test_constant_and_values(self):
+        self.assertEqual(engine_rules.ENGINE_TAKE_ADVANCE_FRAMES, 2)
+        self.assertEqual(unit.TAKE_ADVANCE_RULES, ("none", "engine"))
+        self.assertEqual(engine_rules.engine_take_advance_frames(), 2)
+        self.assertEqual(engine_rules.engine_take_advance_frames(_f32(.3)), 2 * Fraction(_f32(.3)))
+        self.assertEqual(engine_rules.engine_take_advance(), Fraction(2, 60))
+        self.assertEqual(engine_rules.engine_take_advance(.5), Fraction(1, 60))
+        self.assertEqual(engine_rules.engine_take_advance(_f32(.3)), 2 * Fraction(_f32(.3)) / 60)
+        self.assertEqual(engine_rules.engine_take_advance(1, fps=30), Fraction(2, 30))
+        self.assertEqual(engine_rules.engine_take_advance(0), 0)
+        self.assertIn("r20", engine_rules.ENGINE_TAKE_ADVANCE_RULE)
+        for speed, fps in ((math.nan, 60), (math.inf, 60), ("1", 60), (None, 60), (True, 60), (1, 0), (1, -60),
+                           (1, 1001), (1, math.nan)):
+            with self.assertRaises(ValueError):
+                engine_rules.engine_take_advance(speed, fps=fps)
+
+
+class TakeAdvanceTests(unittest.TestCase):
+    """research r20 A1..A6 (TAKE_ADVANCE_RULE): an op2xx-started take shows its first pose 2 x gimmick speed clip
+    frames in, on top of a carried phase; ANMT fade clips and laser wall phases get no lead."""
+
+    def pair(self, rows, cues, **options):
+        base = _acts(compile_unit_cues(_branch(rows), cues, **{**COMMON, **options}))
+        lead = _acts(compile_unit_cues(_branch(rows), cues, **{**COMMON, **options}, take_advance="engine"))
+        self.assertEqual([e["id"] for e in base], [e["id"] for e in lead])
+        return [(a["values"], b["values"]) for a, b in zip(base, lead)]
+
+    def test_takes_lead_on_top_of_the_carried_phase(self):
+        cues = [_cue("loop3", 0, clip="t", loop=0x103), _cue("once", 1, clip="t", loop=0),
+                _cue("loop1", 2, clip="t", loop=1), _cue("fx", 3, kind=4, clip="t", loop=1)]
+        rows = [(600, 120, 201, p201(t, 0, 0, .5)) for t in range(4)]
+        rows += [(900, 120, 201, p201(t, 0, 0, 2)) for t in range(4)]
+        pairs = self.pair(rows, cues, take_names=["t"], rate="engine_double")
+        self.assertEqual(len(pairs), 8)
+        for base, lead in pairs:
+            self.assertNotIn("takeAdvanceFrames", base)
+            self.assertEqual(lead["takeAdvanceFrames"], 2 * lead["gimmickSpeed"])
+            self.assertEqual({k: v for k, v in base.items() if k != "clipIn"},
+                             {k: v for k, v in lead.items() if k not in ("clipIn", "takeAdvanceFrames")})
+            if lead["sourceFrame"] == 600 or lead["unitType"] == 1:  # nothing carried
+                self.assertAlmostEqual(lead["clipIn"] - base["clipIn"], 2 * lead["gimmickSpeed"] / 60)
+        by_type = {(lead["unitType"], lead["sourceFrame"]): lead["clipIn"] for _, lead in pairs}
+        base_by_type = {(base["unitType"], base["sourceFrame"]): base["clipIn"] for base, _ in pairs}
+        self.assertAlmostEqual(by_type[1, 600], 1 / 60)  # loop 0: from 0 + 2 x .5 frames
+        self.assertAlmostEqual(by_type[1, 900], 4 / 60)  # loop 0 does not carry: 0 + 2 x 2 frames
+        # loops 1/3 and kind 4: the uncut 2034 ms window froze at expiry update ceil(122.04) - 1 = 122 (r20 A5),
+        # 2 x .5 x 122 frames, then the lead 2 x 2; the wall-time carry without the rule is 2 x .5 x 122.04
+        for unit_type in (0, 2, 3):
+            self.assertAlmostEqual(base_by_type[unit_type, 900], 2 * 2.034 * .5)
+            self.assertAlmostEqual(by_type[unit_type, 900], (122 + 4) / 60)
+
+    def test_a_cut_take_carries_its_wall_time(self):
+        rows = [(600, 120, 201, p201(0, 0, 0, .5)), (660, 120, 201, p201(0, 0, 0, 1)),
+                (900, 120, 201, p201(0, 0, 0, 1))]
+        (_, first), (_, second), (base, third) = self.pair(rows, [_cue("loop1", 0, clip="t", loop=1)],
+                                                           take_names=["t"], rate="engine_double")
+        self.assertEqual([v["endRule"] for v in (first, second, third)], ["stopped_by_restart", "window", "window"])
+        self.assertAlmostEqual(first["clipIn"], 1 / 60)
+        self.assertAlmostEqual(second["clipIn"], (2 * .5 * 60 + 2) / 60)  # cut after 60 updates: their wall time
+        # then the second's uncut 2034 ms window: 122 updates at 2 x 1
+        self.assertAlmostEqual(third["clipIn"], (2 * .5 * 60 + 2 * 122 + 2) / 60)
+        self.assertAlmostEqual(base["clipIn"], 2 * (.5 + 2.034))
+
+    def test_a_frame_0_take_carries_the_lead_in_and_its_updates(self):
+        rows = [(0, 120, 201, p201(0, 0, 0, 1)), (900, 120, 201, p201(0, 0, 0, 1))]
+        (base0, first), (base, second) = self.pair(rows, [_cue("loop1", 0, clip="t", loop=1)], take_names=["t"],
+                                                   rate="engine_double")
+        self.assertAlmostEqual(first["clipIn"], 2 / 60)
+        self.assertEqual(base0["clipIn"], 0)
+        self.assertAlmostEqual(base["clipIn"], 2 * (2 + 2.034))  # the wall time of the lane from lane time 0
+        self.assertAlmostEqual(second["clipIn"], 2 * 2 + (2 * 122 + 2) / 60)  # lead-in 2 s, then 122 updates
+
+    def test_a_late_dispatch_counts_its_updates_from_the_dispatch(self):
+        rows = [(600, 120, 201, p201(0, 0, 0, 1)), (900, 120, 201, p201(0, 0, 0, 1))]
+        for delay, updates in ((0, 122), (19, 120)):  # windows 2034 and 2015 ms from the dispatch
+            _, (_, second) = self.pair(rows, [_cue("loop1", 0, clip="t", loop=1)], take_names=["t"],
+                                       rate="engine_double", dispatch_delay_ms=delay)
+            self.assertAlmostEqual(second["clipIn"], (2 * updates + 2) / 60, msg=delay)
+
+    def test_laser_wall_phase_gets_no_lead_but_its_sub_take_does(self):
+        beam = _cue("beam", 17, kind=2, attachment="a", clip="beam_", preset=1)
+        rows = [(600, 120, 210, p210(0, 0, 1, .5, 1, -1, 1, [11] * 11)),
+                (900, 120, 210, p210(0, 0, 1, 1, 1, -1, 1, [11] * 11))]
+        for base, lead in self.pair(rows, [beam], take_names=["beam_01"], rate="engine_double",
+                                    sub_animation="engine"):
+            self.assertEqual((lead["clipIn"], lead.get("takeAdvanceFrames")), (base["clipIn"], None))
+            self.assertEqual(base["subAnimationClipIn"], 0.0)
+            self.assertAlmostEqual(lead["subAnimationClipIn"], 2 * lead["gimmickSpeed"] / 60)
+            self.assertEqual(lead["subAnimationAdvanceFrames"], 2 * lead["gimmickSpeed"])
+
+    def test_kind3_anmt_fade_clip_gets_no_lead_its_sub_take_does(self):
+        rows = [(230, 60, 212, p212(0, 0, 2, .5, 0, 0, 0, -1, -1, 1, [11] * 11))]
+        (base, lead), = self.pair(rows, [_spot()], **ENGINE, sub_animation="engine")
+        self.assertEqual((lead["kind3Clip"], lead["clipIn"], lead["fadeValueKeys"]),
+                         ("fade", base["clipIn"], base["fadeValueKeys"]))
+        self.assertNotIn("takeAdvanceFrames", lead)
+        self.assertAlmostEqual(lead["subAnimationClipIn"], 2 * .5 / 60)
+
+    def test_kind3_ansk_clip_leads_on_top_of_its_carry(self):
+        cue = _cue("ansk", 25, kind=3, sub_a=1, clip="ansk_", loop=1)
+        rows = [(600, 600, 212, p212(0, 0, 0, 1, 0, 0, 0, -1, -1, 1, [11] * 11)),
+                (900, 600, 212, p212(0, 0, 0, .5, 0, 0, 0, -1, -1, 1, [11] * 11))]
+        (_, first), (base, second) = self.pair(rows, [cue], **ENGINE)
+        self.assertEqual((first["kind3Clip"], first["takeAdvanceFrames"]), ("run_then_fade", 2.0))
+        self.assertAlmostEqual(first["clipIn"], 2 / 60)
+        self.assertAlmostEqual(second["clipIn"], 2 * 1 * 5 + 2 * .5 / 60)  # the frozen carry is not led
+        self.assertEqual((second["fadeClipIn"], second["takeAdvanceFrames"]), (base["fadeClipIn"], 1.0))
+
+    def test_the_rule_needs_the_engine_rate_and_the_dispatch_frame(self):
+        raw = _branch([(600, 120, 201, p201(0, 0, 0, 1))])
+        cues, names = [_cue("t", 0, clip="t")], {"take_names": ["t"]}
+        with self.assertRaisesRegex(ValueError, "take advance rule"):
+            compile_unit_cues(raw, cues, **COMMON, **names, rate="engine_double", take_advance="on")
+        for options in ({"rate": "unit"}, {"rate": "engine_double", "first_update": "next_frame"}):
+            with self.assertRaisesRegex(ValueError, "engine take rate and the dispatch-frame first update"):
+                compile_unit_cues(raw, cues, **COMMON, **names, **options, take_advance="engine")
+        self.assertIn("ENGINE_TAKE_ADVANCE_RULE", unit.TAKE_ADVANCE_RULE)
+
+
+class HoldFlagTests(unittest.TestCase):
+    """research r18 Q1a..Q1d as corrected: the op2xx hold byte is 1 only in the pre-roll and the audio-start re-arm
+    passes 0, so every activation is modelled with hold 0 (HOLD_RULE)."""
+
+    def test_every_activation_has_hold_0_also_at_frame_0(self):
+        rows = [(0, 600, 201, p201(0, 0, 0, 1)), (0, 600, 212, p212(0, 0, 0, 1, 0, 0, 0, -1, -1, 1, [11] * 11)),
+                (600, 60, 201, p201(0, 0, 0, 1))]
+        events = _acts(compile_unit_cues(_branch(rows), [_cue("A", 0), _spot()], **COMMON))
+        self.assertEqual(unit.HOLD_FLAG, 0)
+        self.assertEqual([e["values"]["holdFlag"] for e in events], [0, 0, 0])
+        frame0 = [e for e in events if e["values"]["sourceFrame"] == 0]
+        for event in frame0:  # re-armed at the audio start with (S - now) + 34 ms (F9): lead + 10 s + 34 ms
+            self.assertEqual(event["start"], 0)
+            self.assertAlmostEqual(event["values"]["windowStop"], 2 + 10.034)
+            self.assertEqual(event["values"]["windowStopRange"], [event["values"]["windowStop"]] * 2)
+        self.assertIn("pre-roll", unit.HOLD_RULE)
 
 
 def _file(variable):
@@ -893,10 +1157,10 @@ def _stage(stage):
 
 
 def _compile(song, stage, track="success_latch_off", **options):
-    raw, lead, tempos, _, _ = _song(song)
+    raw, lead, tempos, _, _, chart = _song(song)
     cues, stage_options, _ = _stage(stage)
     return compile_unit_cues(raw, cues, audio_lead=lead, tempos=tempos, source_id=song, duration=3600, track=track,
-                             **stage_options, **options)
+                             **stage_options, **{"chart_tempo_map": chart, **options})
 
 
 @unittest.skipUnless(_REAL, _REAL_REASON)
@@ -1041,20 +1305,23 @@ class OriginalRegressionTests(unittest.TestCase):
         self.assertEqual(len(found), 56)
 
     def test_tempo_maps_of_the_songs(self):
+        # research r20 C7: only the chart ch1 scores count (score_<song>_NN_*_ch1.scd); the scene score never does
         disagree = sorted(song for song in _songs() if _song(song)[4] is False)
-        self.assertEqual(disagree, ["1310", "1380", "1390", "1460", "1920", "1940"])
+        self.assertEqual(disagree, ["1310", "1460", "1940"])
         self.assertTrue(re.fullmatch(r"score_1310_00_.+_ch1\.scd", _song("1310")[3]))
 
     def test_r13_rules_resolve_every_take_on_the_default_stage(self):
         _, _, engine = _stage(real.DEFAULT_STAGE)
         self.assertEqual(engine["stage_group"], 1)
-        counts, superseded = Counter(), 0
+        counts, superseded, auto = Counter(), 0, Counter()
         for song in _songs():
-            _, _, _, source, agree = _song(song)
+            _, _, _, source, agree, _ = _song(song)
             lanes = _compile(song, real.DEFAULT_STAGE, **real.r13_options(engine), tempo_source=source,
                              tempo_maps_agree=agree)
             for event in _acts(lanes):
                 counts.update(outcome["type"] for outcome in event["values"]["outcomes"])
+                if event["values"].get("blinkPeriodSource") == "bpm":
+                    auto[agree] += 1
                 if event["values"]["sourceCueKind"] == 3 and "kind3Clip" in event["values"]:
                     self.assertEqual(event["values"]["kind3Clip"], "fade")
                     keys = event["values"]["fadeValueKeys"]
@@ -1067,8 +1334,124 @@ class OriginalRegressionTests(unittest.TestCase):
         self.assertEqual(set(counts), {"blink_period_tempo_map_disagrees", "laser_interval_override_unproven",
                                        "sub_animation_without_clip"})
         self.assertEqual((counts["laser_interval_override_unproven"], counts["sub_animation_without_clip"],
-                          counts["blink_period_tempo_map_disagrees"]), (245, 54, 2787))
+                          counts["blink_period_tempo_map_disagrees"]), (245, 54, 1403))
+        self.assertEqual(auto[False], counts["blink_period_tempo_map_disagrees"])  # every auto period of 1310/1460/1940
         self.assertEqual(superseded, 60)
+
+
+@unittest.skipUnless(_REAL, _REAL_REASON)
+class OriginalEngineRuleTests(unittest.TestCase):
+    """research r20 C7 / P5 (op 212 auto period from the chart ch1 map), r18 Q1d (frame-0 op2xx songs) and r20 A1..A6
+    (take advance) on the original songs and the default stage st102."""
+
+    def auto(self, song, **options):
+        """{(source event index, beat select): (frame, period, period range, tempo)} of the auto-period events."""
+        found = {}
+        for event in _acts(_compile(song, real.DEFAULT_STAGE, **options)):
+            v = event["values"]
+            if v.get("blinkPeriodSource") == "bpm":
+                beat = unit.decode_unit_command(212, bytes.fromhex(v["payload"]))["beatSelect"]
+                row = (v["sourceFrame"], v["blinkPeriodFrames"], tuple(v["blinkPeriodRange"]),
+                       v["blinkTempoMicroseconds"])
+                self.assertEqual(found.setdefault((v["sourceCueOrder"][0], beat), row), row)
+                self.assertEqual(v["blinkTempoSource"], "chart_ch1")
+        return found
+
+    def test_1390_periods_come_from_the_chart_not_the_scene_map(self):
+        self.assertEqual(_song("1390")[5], {"ppqn": 480, "rows": [(0, 329670)]})
+        found = self.auto("1390")
+        self.assertEqual({(beat, row[1]) for (_, beat), row in found.items()}, {(0, 20), (1, 40), (2, 79)})
+        with zipfile.ZipFile(_SONGS) as archive:
+            scene = real.scene_tempo_map(archive, "1390")
+        self.assertNotEqual(scene["rows"], _song("1390")[5]["rows"])
+        wrong = self.auto("1390", chart_tempo_map=scene)  # the scene map would give 23/45/91 (research r20 C7)
+        self.assertEqual({(beat, row[1]) for (_, beat), row in wrong.items()}, {(0, 23), (1, 45), (2, 91)})
+
+    def test_1920_periods_switch_at_twelve_seconds(self):
+        self.assertEqual(_song("1920")[5], AWAKEN)
+        found = self.auto("1920")
+        before = Counter(beat for (_, beat), row in found.items() if frames_to_milliseconds(row[0]) < 12000)
+        self.assertEqual(before, Counter({0: 1, 1: 4}))  # 1 K3600 and 4 K7200 events before 12.000 s
+        for (_, beat), (frame, period, span, _) in found.items():
+            expected = ({0: 45, 1: 90} if frames_to_milliseconds(frame) < 12000 else {0: 19, 1: 38, 2: 76})[beat]
+            self.assertEqual((period, span), (expected, (expected, expected)), frame)
+
+    def test_1290_boundary_events_follow_the_dispatch_lateness(self):
+        self.assertEqual(_song("1290")[5], MYMAI)
+        found = self.auto("1290")
+        moving = {key: row for key, row in found.items() if row[2][0] != row[2][1]}
+        self.assertEqual(len(moving), 4)
+        self.assertEqual({(row[0], key[1], row[1], row[2]) for key, row in moving.items()}, {(972, 1, 97, (40, 97))})
+        late = self.auto("1290", dispatch_delay_ms=17)
+        self.assertEqual({late[key][1] for key in moving}, {40})
+        self.assertEqual({key: row[1] for key, row in late.items() if key not in moving},
+                         {key: row[1] for key, row in found.items() if key not in moving})
+
+    def test_only_1290_changes_period_within_the_lateness(self):
+        """Both branch tracks of every op2xx song, without a stage: the auto periods that the dispatch lateness
+        0..19 ms can change (BLINK_TEMPO_RULE)."""
+        from webtools.core import sifac_stage_timeline
+        moving = set()
+        for song in _songs():
+            raw, _, _, _, _, chart = _song(song)
+            segments = chart_tempo_segments(chart)
+            for row in sifac_stage_timeline.read_timeline(raw):
+                for event in row["events"]:
+                    if event["opcode"] != 212:
+                        continue
+                    command = unit.decode_unit_command(212, bytes.fromhex(event["payload"]))
+                    if command["type"] is None or command["period"] >= 0:
+                        continue
+                    now = frames_to_milliseconds(event["sourceFrame"])
+                    periods = {blink_period(command, chart_tempo_at(segments, now + delay))[0] for delay in range(20)}
+                    if len(periods) > 1:
+                        moving.add((song, event["sourceFrame"], tuple(sorted(periods))))
+        self.assertEqual(moving, {("1290", 972, (40, 97))})
+
+    def test_1380_events_on_the_boundary_take_the_new_tempo(self):
+        found = self.auto("1380")
+        at = {key: row for key, row in found.items() if frames_to_milliseconds(row[0]) == 12000}
+        self.assertEqual(len(at), 5)
+        self.assertEqual({(row[3], row[2][0] == row[2][1]) for row in at.values()}, {(315789, True)})
+
+    def test_frame_0_commands_of_1320_hold_0(self):
+        lanes = _compile("1320", real.DEFAULT_STAGE)
+        lead = _song("1320")[1]
+        zero = [e for e in _acts(lanes) if e["values"]["sourceFrame"] == 0]
+        self.assertEqual(len({e["values"]["sourceCueOrder"][0] for e in zero}), 8)
+        self.assertEqual([e["values"]["outcome"]["type"] for e in lanes[-1]["events"]
+                          if e["values"]["sourceFrame"] == 0], ["no_stage_target"])  # 9 frame-0 commands (Q1d)
+        for event in zero:
+            v = event["values"]
+            self.assertEqual((v["holdFlag"], event["start"], v["shortCue"]), (0, 0, False))
+            self.assertAlmostEqual(v["windowStop"], (lead + frames_to_milliseconds(v["sourceDuration"]) + 34) / 1000)
+
+    def test_take_advance_on_the_default_stage(self):
+        _, _, engine = _stage(real.DEFAULT_STAGE)
+        classes = Counter()
+        for song in ("1090", "1110", "1320"):
+            base = _acts(_compile(song, real.DEFAULT_STAGE, **real.r13_options(engine)))
+            lead = _acts(_compile(song, real.DEFAULT_STAGE, **real.r13_options(engine), take_advance="engine"))
+            self.assertEqual([e["id"] for e in base], [e["id"] for e in lead])
+            frozen = Counter()  # per lane: the bound of the r20 A5 carry correction so far
+            for a, b in zip(base, lead):
+                va, vb, speed = a["values"], b["values"], a["values"]["gimmickSpeed"]
+                lane = ":".join(a["id"].split(":")[:2])  # '<song>:<record ordinal>'
+                if va.get("kind3Clip") == "fade" or va["sourceCueKind"] == 2:
+                    classes["no lead"] += 1
+                    self.assertEqual(vb.get("clipIn"), va.get("clipIn"))
+                elif "animationTake" in va:
+                    # the lead, give or take what the expiry froze of the earlier uncut windows (at most 2 x speed
+                    # frames each; the wall carry also loses up to 1 ms of each to the whole-ms startMs)
+                    shortfall = va["clipIn"] + 2 * speed / 60 - vb["clipIn"]
+                    self.assertLessEqual(abs(shortfall), frozen[lane] + 1e-9, (song, a["id"]))
+                    classes["take" if abs(shortfall) < 1e-9 else "frozen carry"] += 1
+                    if va["endRule"] == "window" and va["repeat"]:
+                        frozen[lane] += 2 * speed / 60
+                if "subAnimationTake" in va:
+                    classes["sub"] += 1
+                    self.assertAlmostEqual(vb["subAnimationClipIn"] - va["subAnimationClipIn"], 2 * speed / 60)
+        self.assertTrue(all(classes[name] for name in ("no lead", "take", "frozen carry", "sub")), classes)
 
 
 if __name__ == "__main__":
