@@ -175,6 +175,23 @@ def _read_mad_materials(data):
     return materials
 
 
+def read_mad_header_flags(data: bytes) -> tuple:
+    """Return the (mask, value) words of the MAD header flag block, exactly as stored.
+
+    The header u32 +0x10 is the block offset from the MAD start; the block holds the mask at +4 and the value at +8
+    (eboot 0x461534..0x461546, read at 0x461610 and 0x4633dc..0x463435). Offset 0 means no block: the loader skips
+    it (0x46153f cmove, 0x46160a), so (0, 0) is returned.
+    """
+    if not 60 <= len(data) <= _MAX_MAD_BYTES or data[:8] != b"mad\x00200\0":
+        raise ValueError("Invalid SIFAC stage MAD material source.")
+    block, = unpack_from("<I", data, 0x10)
+    if not block:
+        return 0, 0
+    if block < 60 or block + 12 > len(data):
+        raise ValueError("Invalid SIFAC stage MAD header flag block.")
+    return unpack_from("<II", data, block + 4)
+
+
 def read_mad_render_states(data: bytes) -> dict:
     """Return each MAD material row's stored render words and its shader program count.
 
@@ -184,9 +201,12 @@ def read_mad_render_states(data: bytes) -> dict:
     the w2 gates). +0x24/+0x26 is the shader program range; a material whose range is empty binds no
     program. +0x28 is the draw-group byte (``group``). The words are reported exactly as stored: the
     flag and render bits are not interpreted here.
+
+    Every row also carries the model-wide MAD header flag block (``read_mad_header_flags``) as
+    ``headerFlagMask`` / ``headerFlagValue``: it sets the model default that a row without its own bit keeps
+    (``decode_mad_render_state``).
     """
-    if not 60 <= len(data) <= _MAX_MAD_BYTES or data[:8] != b"mad\x00200\0":
-        raise ValueError("Invalid SIFAC stage MAD material source.")
+    header_mask, header_value = read_mad_header_flags(data)
     material_count, = unpack_from("<H", data, 10)
     material_offset, = unpack_from("<I", data, 24)
     shader_count, = unpack_from("<H", data, 42)
@@ -206,7 +226,8 @@ def read_mad_render_states(data: bytes) -> dict:
         states[name] = {"index": index, "programs": count, "flags": flags, "renderBits": render_bits,
                         "renderValues": render_values, "group": data[row + 0x28],
                         "descriptor": descriptor_bytes, "priority": descriptor_bytes[0],
-                        "blendPreset": descriptor_bytes[1]}
+                        "blendPreset": descriptor_bytes[1], "headerFlagMask": header_mask,
+                        "headerFlagValue": header_value}
     return states
 
 
@@ -240,6 +261,18 @@ MAD_BLEND_FACTOR = {0: "zero", 1: "one", 2: "srcColor", 3: "oneMinusSrcColor", 4
 MAD_ALPHA_TEST_COMPARE = ("never", "always", "equal", "notEqual", "less", "lessEqual", "greater", "greaterEqual")
 # Render flag word: model default 0x1a (0x45d48c, mask 0 at 0x45d55d; the node default is the same with mask 0).
 _DEFAULT_RENDER_FLAGS = 0x1a
+# MAD header flag block bit 0x40 -> model default bit 0x04 (fog) = value & 0x40 (0x4616ad -> 0x46341d..0x463435).
+_HEADER_FOG = 0x40
+
+
+def model_render_flags(header_mask: int, header_value: int) -> int:
+    """The model default render flags (model+0x740) of a stage MAD: 0x1a, with fog (0x04) set from the header flag
+    block when its mask has 0x40 (then fog = value & 0x40). Only the eboot sandbox code writes model+0x740 again
+    (0x464950), so a stage model keeps this value; a row without its own w3 bit uses it (0x46c220..0x46c25f)."""
+    flags = _DEFAULT_RENDER_FLAGS
+    if header_mask & _HEADER_FOG:
+        flags = flags | 0x04 if header_value & _HEADER_FOG else flags & ~0x04
+    return flags
 # w3/w4 bit -> render flag (0x461ca9, 0x461cdc, 0x461d0f, 0x461bce, 0x461c02).
 _RENDER_BITS = ((0x01, 0x04), (0x02, 0x08), (0x04, 0x10), (0x08, 0x20), (0x10, 0x02))
 _DECODED_FLAGS = 0x01 | 0x02 | 0x04 | 0x08 | 0x20
@@ -249,8 +282,11 @@ _DEFAULT_PRIORITY = 0x80
 def decode_mad_render_state(state: dict) -> dict:
     """Decode a ``read_mad_render_states`` row into the renderer's fixed-function state.
 
-    - Render flags F = (0x1a & ~mask) | (value & mask), mask/value from the w3/w4 bits (merge 0x46c22c):
-      0x04 fog, 0x08 depth test (ZFUNC LEQUAL, 0x46cad2), 0x10 depth write, 0x02 lighting.
+    - Render flags F = (D & ~mask) | (value & mask), mask/value from the w3/w4 bits (merge 0x46c22c):
+      0x04 fog, 0x08 depth test (ZFUNC LEQUAL, 0x46cad2), 0x10 depth write, 0x02 lighting. D is the model
+      default ``model_render_flags``: 0x1a, with fog on when the MAD header flag block has mask and value 0x40
+      (st004, st005, st007, st018, st102, st103, st104, st107, st112). ``headerFlagMask`` / ``headerFlagValue``
+      are required: a state without them is refused, since its fog default is unknown.
     - Blend preset = w7 byte 1 only when w2 & 0x02 (0x461d59); otherwise row 1 (blending off, 0x460827).
       ``blend`` is None for a preset outside the 14-row table.
     - Alpha test enabled = (w4 >> 3) & 1 when w3 & 0x08 (0x461c3b); compare/reference = w7 bytes 3/2 when
@@ -263,6 +299,10 @@ def decode_mad_render_state(state: dict) -> dict:
     """
     flags, bits, values = state["flags"], state["renderBits"], state["renderValues"]
     priority, preset, reference, compare = state["descriptor"]
+    if "headerFlagMask" not in state or "headerFlagValue" not in state:
+        raise ValueError("The SIFAC MAD render state lacks the MAD header flag block (read it with "
+                         "read_mad_render_states): its fog default is unknown.")
+    default = model_render_flags(state["headerFlagMask"], state["headerFlagValue"])
     mask = value = 0
     for word_bit, flag in _RENDER_BITS:
         if bits & word_bit:
@@ -275,7 +315,7 @@ def decode_mad_render_state(state: dict) -> dict:
             value |= 0x40
     else:
         preset = 1
-    render = (_DEFAULT_RENDER_FLAGS & ~mask) | (value & mask)
+    render = (default & ~mask) | (value & mask)
     row = MAD_BLEND_PRESETS[preset] if preset < len(MAD_BLEND_PRESETS) else None
     blend = None if row is None else {
         "enabled": row[6],

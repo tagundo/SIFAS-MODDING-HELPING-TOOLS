@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import sifac_shader_gcn as gcn
 from . import sifac_shader_orb as orb
+from .sifac_stage_emission import model_render_flags
 
 SCHEMA = "sifac-shader-table/1"
 GATE_SCHEMA = "sifac-shader-gate/1"
@@ -1618,8 +1619,13 @@ def read_mad(d):
         if cnt and first + cnt > sc:
             raise ValueError("Invalid SIFAC stage MAD material shader range.")
         mats.append({"i": i, "name": name, "row": r, "raw": d[r:r + 0x60].hex(), "shaders": list(range(first, first + cnt))})
-    return {"header": d[:60].hex(), "counts": [mc, tc, sc, pc], "offsets": [mo, to, so, po], "materials": mats,
-            "shaders": shaders}
+    # Header flag block (sifac_stage_emission.read_mad_header_flags): offset u32 +0x10, mask +4, value +8; 0 = none.
+    block, = struct.unpack_from("<I", d, 0x10)
+    if block and (block < 60 or block + 12 > len(d)):
+        raise ValueError("Invalid SIFAC stage MAD header flag block.")
+    mask, value = struct.unpack_from("<II", d, block + 4) if block else (0, 0)
+    return {"header": d[:60].hex(), "headerFlags": {"block": "%#x" % block, "mask": "%#x" % mask, "value": "%#x" % value},
+            "counts": [mc, tc, sc, pc], "offsets": [mo, to, so, po], "materials": mats, "shaders": shaders}
 
 
 def read_stage_mad(path, *, expected_sha256=None):
@@ -1658,16 +1664,28 @@ def load_table(path):
     return table
 
 
-def render_state(raw):
-    """MAD material row render bits (R18 DECISIONS 1.3; default G.v = 0x1a: lighting on, fog/alpha test off)."""
+def _header_flags(mad):
+    hf = mad.get("headerFlags")
+    if not isinstance(hf, dict) or "mask" not in hf or "value" not in hf:
+        raise ValueError("The decoded MAD has no header flag block (headerFlags): decode it again with read_mad, "
+                         "its fog default is unknown.")
+    return int(hf["mask"], 16), int(hf["value"], 16)
+
+
+def render_state(raw, header_flags):
+    """MAD material row render bits (R18 DECISIONS 1.3). A row bit (w3) takes its value from w4; otherwise the model
+    default holds: sifac_stage_emission.model_render_flags (0x1a = lighting on, fog off, with fog on when the MAD
+    header flag block (mask, value) has 0x40, eboot 0x4616ad -> 0x46341d..0x463435). Alpha test is off by default."""
     w2, w3, w4 = struct.unpack_from("<III", raw, 0x08)
     w7 = raw[0x1c:0x20]
-    fog = bool(w4 & 0x01) if w3 & 0x01 else False
-    lighting = bool(w4 & 0x10) if w3 & 0x10 else True
+    default = model_render_flags(*header_flags)
+    fog = bool(w4 & 0x01) if w3 & 0x01 else bool(default & 0x04)
+    lighting = bool(w4 & 0x10) if w3 & 0x10 else bool(default & 0x02)
     alpha = bool(w4 & 0x08) if w3 & 0x08 else False
     preset = w7[1] if w2 & 2 else 1
-    return {"w2": "%#x" % w2, "w3": "%#x" % w3, "w4": "%#x" % w4, "fog": fog, "lighting": lighting,
-            "alphaTest": alpha, "blendPreset": preset, "blend": preset != 1}
+    return {"w2": "%#x" % w2, "w3": "%#x" % w3, "w4": "%#x" % w4, "fog": fog,
+            "fogFrom": "row" if w3 & 0x01 else ("MAD header" if header_flags[0] & 0x40 else "model default"),
+            "lighting": lighting, "alphaTest": alpha, "blendPreset": preset, "blend": preset != 1}
 
 
 def reachable(prog, rs, assume_set=0, assume_clear=0):
@@ -1725,9 +1743,10 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
     default = cov["default"]
     mats_out, errors = [], []
     shaders = mad["shaders"]
+    header_flags = _header_flags(mad)
     for m in mad["materials"]:
         raw = bytes.fromhex(m["raw"])
-        rs = render_state(raw)
+        rs = render_state(raw, header_flags)
         mo = {"material": m["name"], "madRow": "%#x" % m["row"], "nameHash": "%#010x" % struct.unpack_from("<I", raw, 0)[0],
               "renderState": rs, "programs": [], "features": {}, "madSlotsNotUsedByProgram": [], "problems": []}
         need = {}

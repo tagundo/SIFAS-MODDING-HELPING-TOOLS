@@ -9,8 +9,9 @@ from webtools.core import sifac_stage_emission as emission
 from webtools.core import sifac_stage_source as source
 
 
-def _mad(rows, shaders=1):
-    """rows: (name, flags, render_bits, descriptor bytes, first program, program count)."""
+def _mad(rows, shaders=1, header=None):
+    """rows: (name, flags, render_bits, descriptor bytes, first program, program count); header: the MAD header flag
+    block (mask, value), written after the names (None: header +0x10 = 0, no block)."""
     material = 60
     shader = material + 0x60 * len(rows)
     names = shader + 0x30 * shaders
@@ -32,7 +33,11 @@ def _mad(rows, shaders=1):
     for index in range(shaders):
         pack_into("<I", data, shader + 0x30 * index + 4, names + len(text))
         text += b"pixel\0"
-    return bytes(data + text)
+    data += text
+    if header is not None:
+        pack_into("<I", data, 0x10, len(data))
+        data += pack("<III", 0, *header)
+    return bytes(data)
 
 
 def _bmarc(*members):
@@ -58,7 +63,8 @@ class MadRenderStateTests(unittest.TestCase):
         self.assertEqual(list(states), ["lamp_mt", "ray_mt", "floor_mt"])
         self.assertEqual(states["ray_mt"], {"index": 1, "programs": 0, "flags": 3, "renderBits": 0xf5,
                                             "renderValues": 0xf5 ^ 0x17, "group": 0,
-                                            "descriptor": [128, 2, 127, 6], "priority": 128, "blendPreset": 2})
+                                            "descriptor": [128, 2, 127, 6], "priority": 128, "blendPreset": 2,
+                                            "headerFlagMask": 0, "headerFlagValue": 0})
         self.assertEqual(states["lamp_mt"]["programs"], 1)
         self.assertEqual((states["floor_mt"]["priority"], states["floor_mt"]["blendPreset"]), (136, 1))
 
@@ -76,10 +82,23 @@ class MadRenderStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "table bounds"):
             emission.read_mad_render_states(bytes(truncated))
 
+    def test_header_flag_block_is_reported_on_every_row(self):
+        data = _mad(ROWS, header=(0x6d, 0x7d))
+        self.assertEqual(emission.read_mad_header_flags(data), (0x6d, 0x7d))
+        self.assertEqual({(s["headerFlagMask"], s["headerFlagValue"])
+                          for s in emission.read_mad_render_states(data).values()}, {(0x6d, 0x7d)})
+        # Header +0x10 = 0: the loader skips the block (0x46153f cmove, 0x46160a).
+        self.assertEqual(emission.read_mad_header_flags(_mad(ROWS)), (0, 0))
+        for block in (8, len(data) - 8):
+            bad = bytearray(data)
+            pack_into("<I", bad, 0x10, block)
+            with self.assertRaisesRegex(ValueError, "header flag block"):
+                emission.read_mad_render_states(bytes(bad))
 
-def row(flags, bits, values, descriptor=(128, 1, 127, 6), programs=2, group=0):
+
+def row(flags, bits, values, descriptor=(128, 1, 127, 6), programs=2, group=0, header=(0x2d, 0x3d)):
     return {"flags": flags, "renderBits": bits, "renderValues": values, "descriptor": list(descriptor),
-            "programs": programs, "group": group}
+            "programs": programs, "group": group, "headerFlagMask": header[0], "headerFlagValue": header[1]}
 
 
 class DecodeRenderStateTests(unittest.TestCase):
@@ -136,6 +155,24 @@ class DecodeRenderStateTests(unittest.TestCase):
         state = emission.decode_mad_render_state(row(0, 0, 0xff))
         self.assertEqual((state["renderFlags"], state["fog"], state["lit"], state["depthTest"], state["depthWrite"]),
                          (0x1a, False, True, True, True))
+
+    def test_fog_default_comes_from_the_mad_header_flag_block(self):
+        """model+0x740 bit 0x04 = header value & 0x40 when the header mask has 0x40 (0x46341d..0x463435)."""
+        self.assertEqual([emission.model_render_flags(*h) for h in ((0, 0), (0x2d, 0x3d), (0x40, 0), (0x6d, 0x7d),
+                                                                     (0x44, 0x54), (0, 0x40))],
+                         [0x1a, 0x1a, 0x1a, 0x1e, 0x1e, 0x1a])
+        state = emission.decode_mad_render_state(row(0, 0, 0, header=(0x6d, 0x7d)))
+        self.assertEqual((state["renderFlags"], state["fog"], state["lit"]), (0x1e, True, True))
+        # A row bit w3 & 0x01 still wins: every stage row that has it turns fog off.
+        state = emission.decode_mad_render_state(row(0, 0x01, 0, header=(0x44, 0x54)))
+        self.assertEqual((state["renderFlags"], state["fog"]), (0x1a, False))
+        state = emission.decode_mad_render_state(row(0, 0x11, 0x01, header=(0x2d, 0x3d)))
+        self.assertEqual((state["renderFlags"], state["fog"], state["lit"]), (0x1c, True, False))
+        self.assertFalse(emission.decode_mad_render_state(row(0, 0, 0, header=(0x2d, 0x3d)))["fog"])
+        legacy = row(0, 0, 0)
+        del legacy["headerFlagMask"]
+        with self.assertRaisesRegex(ValueError, "header flag block"):
+            emission.decode_mad_render_state(legacy)
 
 
 class ModelMemberTests(unittest.TestCase):
@@ -199,6 +236,25 @@ class SourceStageRenderStateTests(unittest.TestCase):
                             and not row["undecodedFlags"] and not row["fog"] for row in decoded.values()))
         self.assertEqual(sorted(name for name, row in decoded.items() if row["programLess"]),
                          ["candleflare_mt", "godray01_mt", "shadow_mt", "stendgrass_ray_mt"])
+
+    def test_fog_default_rows_of_all_stages(self):
+        """The MAD header flag block turns fog on by default on nine stages: 169 rows (ANALYSIS2 1.2, verify0/fog.py).
+        Every row that sets its own fog bit turns it off, so these are exactly the rows without w3 & 0x01."""
+        fog_on, rows = {}, 0
+        for pac in sorted(Path(_PACS).glob("st*.pac")):
+            states = source.read_material_render_states(pac)
+            rows += len(states)
+            decoded = {name: emission.decode_mad_render_state(state) for name, state in states.items()}
+            on = [name for name, state in decoded.items() if state["fog"]]
+            if on:
+                fog_on[pac.stem] = len(on)
+                self.assertTrue(all(not states[name]["renderBits"] & 0x01 for name in on), pac.stem)
+                self.assertEqual({(s["headerFlagMask"] & 0x40, s["headerFlagValue"] & 0x40) for s in states.values()},
+                                 {(0x40, 0x40)}, pac.stem)
+        self.assertEqual(rows, 1230)
+        self.assertEqual(fog_on, {"st004": 53, "st005": 11, "st007": 23, "st018": 18, "st102": 4, "st103": 3,
+                                  "st104": 4, "st107": 35, "st112": 18})
+        self.assertEqual(sum(fog_on.values()), 169)
 
     def test_program_less_materials_and_presets(self):
         self.assertEqual(self.program_less("st011.pac"), {"candleflare_mt": 2, "godray01_mt": 2, "shadow_mt": 1,

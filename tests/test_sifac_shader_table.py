@@ -149,8 +149,9 @@ def shader_archive():
 
 
 # ---------------------------------------------------------------------- tiny MAD writer
-def mad(materials, shaders):
-    """materials: (name, w2, w3, w4, w7 bytes, [shader index]); shaders: (name, hash, kind, [(slot, file)])."""
+def mad(materials, shaders, header=None):
+    """materials: (name, w2, w3, w4, w7 bytes, [shader index]); shaders: (name, hash, kind, [(slot, file)]);
+    header: MAD header flag block (mask, value), or None for header +0x10 = 0 (no block)."""
     strings, names = bytearray(), {}
 
     def ptr(text):
@@ -183,7 +184,11 @@ def mad(materials, shaders):
         struct.pack_into("<IIIII", out, r, 0x1000 + i, base + ptr(name), w2, w3, w4)
         out[r + 0x1c:r + 0x20] = bytes(w7)
         struct.pack_into("<HB", out, r + 0x24, used[0] if used else 0, len(used))
-    return bytes(out + strings)
+    out += strings
+    if header is not None:
+        struct.pack_into("<I", out, 0x10, len(out))
+        out += struct.pack("<III", 0, *header)
+    return bytes(out)
 
 
 def _assert_same_program(test, prog, inputs):
@@ -305,6 +310,25 @@ class SyntheticGate(unittest.TestCase):
         self.assertEqual(rep["problems"], ["MAD tEnvMap would be drawn by the converter but testfx-01 never samples it"])
         self.assertEqual(T.gate_exit_code(rep), 1)
 
+    def test_fog_default_from_the_mad_header_flag_block(self):
+        rows = [("plain_mt", 0, 0, 0, (0, 1, 0, 0), [0]), ("nofog_mt", 0, 0x01, 0, (0, 1, 0, 0), [0])]
+        shaders = [("testfx-01", 0x1234abcd, 2, [])]
+        for header, fog in ((None, False), ((0x2d, 0x3d), False), ((0x40, 0), False), ((0x6d, 0x7d), True),
+                            ((0x44, 0x54), True)):
+            decoded = T.read_mad(mad(rows, shaders, header))
+            self.assertEqual(decoded["headerFlags"]["mask"], "%#x" % (header or (0, 0))[0])
+            states = {m["material"]: m["renderState"] for m in self.report(decoded)["materials"]}
+            self.assertEqual((states["plain_mt"]["fog"], states["nofog_mt"]["fog"]), (fog, False), header)
+            self.assertEqual(states["nofog_mt"]["fogFrom"], "row")
+        legacy = copy.deepcopy(self.mad)
+        del legacy["headerFlags"]
+        with self.assertRaisesRegex(ValueError, "header flag block"):
+            self.report(legacy)
+        bad = bytearray(mad(rows, shaders, (0x6d, 0x7d)))
+        struct.pack_into("<I", bad, 0x10, len(bad) - 4)
+        with self.assertRaisesRegex(ValueError, "header flag block"):
+            T.read_mad(bytes(bad))
+
     def test_unknown_program_and_hash_mismatch_are_errors(self):
         bad = copy.deepcopy(self.mad)
         bad["shaders"][0]["name"] = "testfx-99"
@@ -405,6 +429,32 @@ class St011(unittest.TestCase):
         self.assertLessEqual(set(T.FEATURES) | {"builtin_unlit"}, known)
         for p in self.table["programs"].values():
             self.assertLessEqual(set(p["features"]), known, p["name"])
+
+
+_STAGES = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+FOG_DEFAULT_ROWS = {"st004": 53, "st005": 11, "st007": 23, "st018": 18, "st102": 4, "st103": 3, "st104": 4, "st107": 35,
+                    "st112": 18}
+
+
+@unittest.skipUnless(_STAGES and os.environ.get("SIFAC_TOOLS_DIR"),
+                     "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR to the original stage PACs and decoders.")
+class StageFiles(unittest.TestCase):
+    """The gate's MAD render state and engine key bits over the 30 original stage models (ANALYSIS2 1.1, 1.2)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mads = {p.stem: T.read_stage_mad(p) for p in sorted(Path(_STAGES).glob("st*.pac"))}
+
+    def test_fog_default_rows(self):
+        fog, rows = {}, 0
+        for st, mad_ in self.mads.items():
+            states = [T.render_state(bytes.fromhex(m["raw"]), T._header_flags(mad_)) for m in mad_["materials"]]
+            rows += len(states)
+            if any(s["fog"] for s in states):
+                fog[st] = sum(s["fog"] for s in states)
+                self.assertEqual({s["fogFrom"] for s in states if s["fog"]}, {"MAD header"}, st)
+        self.assertEqual((len(self.mads), rows), (30, 1230))
+        self.assertEqual(fog, FOG_DEFAULT_ROWS)
 
 
 _ORIGINALS = [os.environ.get(n) for n in ("SIFAC_TEST_SH_CUSTOM_PAC", "SIFAC_TEST_COMMON_SHADER_TEX_PAC",
