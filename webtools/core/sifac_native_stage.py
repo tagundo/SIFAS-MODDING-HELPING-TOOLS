@@ -461,7 +461,86 @@ def held_constant_takes(stage, cue_tracks, duration):
     return held
 
 
-def build_motion_curves(stage, cue_tracks, duration):
+BINDING_RULES = ("engine", "previous")
+SAME_JOINT_RULE = (
+    "same-joint bindings (research r18 CB11-CB15, CB15 as corrected by its verifier; approved). RESEARCH r20 COULD "
+    "NOT RE-VERIFY THIS RULE: it lists the overlap rule ('translation and scale averaged, rotation from the last "
+    "clip') as unverified because the pose code was not traced again, and the order of cues dispatched in the same "
+    "frame is unverified too; it only shows where cues overlap. Every gimmick clip attaches to the stage model with "
+    "priority 0 at the end of the attach list (0x464680 -> 0x466dd0; CB11), the apply 0x466a90 evaluates the list "
+    "in a stable priority order, so in attach order (CB12), each binding with weight 1.0. Per joint channel (CB13): "
+    "translation and scale are the weighted mean of every attached binding that has a track for it (0x474620 lists, "
+    "resolver 0x4ed270: two weight-1 bindings give the arithmetic mean); rotation is blended in place with weight "
+    "1, so the binding applied last, the most recently attached one, wins. Lane end (CB15 corrected, 0x22d2c2.."
+    "0x22d2f3, stop 0x22ea00): a loop-mode 1/3 main without an ANMT block stops at window expiry and stays attached "
+    "with speed 0 ('freeze', still bound); any other main is detached (loop mode 0 and 2 after playing out). The "
+    "detach (0x464740) calls each binding's reset hook 0x474fe0 with the flag anim+0x58 = (loop byte 0 or 3) for a "
+    "main clip (1 for sub clips and kind-3 '<clip>04', not compiled here; CB14): with the flag the joint channels the "
+    "binding has tracks for return to the BML rest pose ('rest'), without it they keep their last resolved pose "
+    "('keep'); the still-attached bindings rewrite the channel on the next evaluate. A re-activation of the same cue "
+    "(op299: stop(1), then play) first applies its lane-end rule, then attaches it again; a frozen looping main is "
+    "detached and re-attached, so it moves to the end of the list (CB15 b). Cues starting at one soundtrack time "
+    "attach in source order (BTL event index, then record ordinal: the type manager walks records in ascending index, "
+    "CB15 c; the order of different events of one frame is the unverified part). The pose of a channel is therefore: "
+    "the mean (T/S) or the last binding (R) of the attached list when it is not empty; else the rest pose when a "
+    "'rest' detach emptied it, otherwise the last pose. bindings='engine' (default) applies it to the constant takes "
+    "this sampler compiles; bindings='previous' keeps the previous rule (averaged T/S, concurrent differing "
+    "rotations refused, removal only by HOLD_RULE or a loop-mode 0/3 ANMT take, anything else refused). A channel "
+    "that a 'freeze' or 'keep' binding shares with an activated take this sampler does not compile (Elichika "
+    "compile_takes' time-varying takes) is refused, as the previous rule refused it; a spotlight rotation and an "
+    "ordinary rotation on one joint are still refused (their blend needs both samplers)")
+
+
+def _lane_end_rule(loop_mode, anmt):
+    """``SAME_JOINT_RULE``: what a gimmick main does to its bindings at its lane end ('freeze', 'rest' or 'keep')."""
+    if loop_mode not in (0, 1, 2, 3):
+        return None
+    if loop_mode in (1, 3) and not anmt:
+        return "freeze"
+    return "rest" if loop_mode in (0, 3) else "keep"
+
+
+def _engine_channel_poses(spans, rest, rotation, duration):
+    """``SAME_JOINT_RULE`` poses [(stamp, pose)] of one joint channel from its spans
+    (start, stop, value, identity, order, end rule)."""
+    changes = defaultdict(lambda: ([], []))
+    changes[0.]
+    for start, stop, value, identity, order, end in spans:
+        changes[start][1].append((order, identity, value))
+        if stop < duration:
+            changes[stop][0].append((identity, end))
+    attached, pose, poses = [], rest, []  # attached: [identity, value] in attach order
+    for stamp in sorted(changes):
+        ends, attaches = changes[stamp]
+        reset = False
+        for identity, end in ends:
+            index = next((i for i, row in enumerate(attached) if row[0] == identity), None)
+            if index is None or end == "freeze":
+                continue
+            del attached[index]
+            reset = reset or end == "rest"
+        for _, identity, value in sorted(attaches, key=lambda row: row[0]):
+            attached[:] = [row for row in attached if row[0] != identity]  # a frozen main re-attaches at the end
+            attached.append([identity, value])
+        if attached:
+            values = [row[1] for row in attached]
+            pose = values[-1] if rotation else [math.fsum(axes) / len(values) for axes in zip(*values)]
+        elif reset:
+            pose = rest
+        if not poses or not _same_pose(pose, poses[-1][1]):
+            poses.append((stamp, pose))
+    return poses
+
+
+def _append_pose_curves(curves, path, property_name, rest, poses):
+    native_property, _ = _NATIVE_PROPERTIES[property_name]
+    for axis, name in enumerate("xyzw"[:len(rest)]):
+        if property_name == "rotation" or any(abs(pose[axis] - rest[axis]) > _TRANSFORM_PRECISION for _, pose in poses):
+            curves.append({"path": path, "property": native_property + "." + name,
+                           "keys": [[stamp, pose[axis], 0., 0., True] for stamp, pose in poses]})
+
+
+def build_motion_curves(stage, cue_tracks, duration, *, bindings="engine"):
     """Compile source stage transforms on the soundtrack clock.
 
     Native GMK clips start at unit weight. Overlapping translation and scale
@@ -474,15 +553,18 @@ def build_motion_curves(stage, cue_tracks, duration):
     refusal (sakura_default, raw 257 -> 1, take 019_move_wood_all_002) where they
     used to give no take; such takes need a time-varying sampler.
 
-    ``HOLD_RULE``: a constant take whose pose differs from rest and whose every
+    ``bindings`` (default ``"engine"``): ``SAME_JOINT_RULE`` (approved r18 CB13-CB15; r20 could not re-verify it).
+    ``"previous"`` is the previous rule: ``HOLD_RULE``: a constant take whose pose differs from rest and whose every
     activation has loop mode 1 or 2 is held from its first activation on and never
     restored (``held_constant_takes``), when it names no repeated joint and no
     other activated take binds one of its channels, counting the takes of
     ``stage["motionTakeChannels"]`` that a caller left out of ``motionTakes``.
-    Any other non-restoring constant take is still refused.
+    Any other non-restoring constant take is refused there.
     """
     if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 900:
         raise ValueError("Choose a native stage playback duration up to 900 seconds.")
+    if bindings not in BINDING_RULES:
+        raise ValueError("Choose a supported SIFAC same-joint binding rule.")
     nodes = stage["hierarchy"]["nodes"]
     repeated = repeated_names(nodes)
     joints = {node["name"]: node for node in nodes if node["name"] not in repeated}
@@ -496,12 +578,18 @@ def build_motion_curves(stage, cue_tracks, duration):
 
     takes = {take.name: take for take in stage["motionTakes"]}
     material_names = {take["name"] for take in stage["materialTakes"]}
-    held = held_constant_takes(stage, cue_tracks, duration)
+    engine = bindings == "engine"
+    held = set() if engine else held_constant_takes(stage, cue_tracks, duration)
     active = defaultdict(list)
     cached = {}
-    for lane in cue_tracks:
-        for event in lane["events"]:
+    outside = defaultdict(set)  # SAME_JOINT_RULE: channels of activated takes this sampler does not compile
+    for lane_index, lane in enumerate(cue_tracks):
+        for event_index, event in enumerate(lane["events"]):
             take = event["values"].get("animationTake")
+            if (engine and take not in takes and take in stage.get("motionTakeChannels", {})
+                    and event["duration"] > 0 and event["start"] < duration):
+                for channel in stage["motionTakeChannels"][take]:
+                    outside[tuple(channel)].add(take)
             if take not in takes or event["duration"] <= 0 or event["start"] >= duration:
                 continue
             if "kind3Clip" in event["values"]:
@@ -512,17 +600,30 @@ def build_motion_curves(stage, cue_tracks, duration):
                 if any(track.bone_name in repeated for track in takes[take].tracks):
                     raise ValueError(f"Stage take '{take}' names a repeated stage joint.")
                 cached[take] = _constant_channels(takes[take], joints)
+            stop = min(duration, event["start"] + event["duration"])
+            if engine:
+                end = _lane_end_rule(event["stageSourceCue"].get("loopMode"), take in material_names)
+                order = tuple(event["values"].get("sourceCueOrder", (event_index, lane_index)))
+                for channel, value in cached[take].items():
+                    active[channel].append((event["start"], stop, value, (lane_index, take), order, end))
+                continue
             # True: rest on removal; "hold": the HOLD_RULE pose stays; False: refused below.
             restore = "hold" if take in held else (
                 event["stageSourceCue"].get("loopMode") in (0, 3) and take in material_names)
-            stop = min(duration, event["start"] + event["duration"])
             for channel, value in cached[take].items():
                 active[channel].append((event["start"], stop, value, restore))
 
     curves = []
     for (joint, property_name), spans in active.items():
         rest = joints[joint][property_name]
-        if all(_same_pose(value, rest) for _, _, value, _ in spans):
+        if all(_same_pose(span[2], rest) for span in spans):
+            continue
+        if engine:
+            if any(span[5] is None for span in spans) or (
+                    outside.get((joint, property_name)) and any(span[5] != "rest" for span in spans)):
+                raise ValueError(f"Stage joint '{joint}' needs the source clip's removal behavior.")
+            poses = _engine_channel_poses(spans, rest, property_name == "rotation", duration)
+            _append_pose_curves(curves, path_by_name[joint], property_name, rest, poses)
             continue
         changes = defaultdict(list, {0.: []})
         for identifier, (first, last, value, restore) in enumerate(spans):
@@ -548,13 +649,10 @@ def build_motion_curves(stage, cue_tracks, duration):
                 pose = [math.fsum(axes) / len(current) for axes in zip(*current.values())]
             if not poses or not _same_pose(pose, poses[-1][1]):
                 poses.append((stamp, pose))
-        native_property, _ = _NATIVE_PROPERTIES[property_name]
-        for axis, name in enumerate("xyzw"[:len(rest)]):
-            if property_name == "rotation" or any(abs(pose[axis] - rest[axis]) > _TRANSFORM_PRECISION for _, pose in poses):
-                curves.append({"path": path_by_name[joint], "property": native_property + "." + name,
-                               "keys": [[stamp, pose[axis], 0., 0., True] for stamp, pose in poses]})
+        _append_pose_curves(curves, path_by_name[joint], property_name, rest, poses)
     spotlight = sifac_stage_spotlight_motion.build_rotation_curves(
-        stage, cue_tracks, duration, path_by_name, _NATIVE_PROPERTIES["rotation"][1])
+        stage, cue_tracks, duration, path_by_name, _NATIVE_PROPERTIES["rotation"][1],
+        **({} if engine else {"bindings": "previous"}))
     ordinary_bindings = {(curve["path"], curve["property"]) for curve in curves}
     if any((curve["path"], curve["property"]) in ordinary_bindings for curve in spotlight):
         raise ValueError("The native stage needs concurrent spotlight and ordinary rotation blending.")

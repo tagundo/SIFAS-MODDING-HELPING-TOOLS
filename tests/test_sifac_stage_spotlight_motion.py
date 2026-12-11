@@ -104,6 +104,19 @@ class StageSpotlightMotionTests(unittest.TestCase):
         self.assertTrue(x[3.5][-1])
         self.assertAlmostEqual(x[3.5][1], -.6 / hypot(.6, .7))
 
+    def test_an_overlapping_window_takes_the_joint_over_from_its_start(self):
+        """sifac_native_stage.SAME_JOINT_RULE (unverified by research r20): a looping spotlight main stays attached
+        (frozen) after its window, so the most recently attached window owns the rotation; the previous rule refuses
+        the overlap. The 2 s take makes the cut window's phase (3 s) equal the uncut one's (1 s) modulo its length."""
+        stage, overlap = _stage_and_cues([(1., 3.), (2., 1.)])
+        with self.assertRaisesRegex(ValueError, "concurrent rotation blending"):
+            sifac_native_stage.build_motion_curves(stage, overlap, 6., bindings="previous")
+        _, sequential = _stage_and_cues([(1., 1.), (2., 1.)])
+        self.assertEqual(sifac_native_stage.build_motion_curves(stage, overlap, 6.),
+                         sifac_native_stage.build_motion_curves(stage, sequential, 6.))
+        with self.assertRaisesRegex(ValueError, "same-joint binding rule"):
+            motion.build_rotation_curves(stage, overlap, 6., {}, (1, 1, 1, 1), bindings="last")
+
     def test_first_frame_and_unknown_sample_modes(self):
         stage, cues = _stage_and_cues([(0., 1.)])
         first = sifac_native_stage.build_motion_curves(stage, cues, 1.)[0]["keys"][0]

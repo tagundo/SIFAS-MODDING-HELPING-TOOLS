@@ -439,8 +439,11 @@ def _stage_program(raw, row, options):
         raise ValueError("Choose valid SIFAC stage timing and source takes.")
     lead, tempos = sifac_stage_program.score_clock(_path(options["scorePath"]))
     cues = sifac_stage_source.read_cues(_path(options["stagePath"]), expected_sha256=digest)
+    # The engine clip lookup (compile_cues' default, CLIP_LOOKUP_DEFAULT_RULE) needs the archive-ordered entries.
+    entries = sifac_stage_source.read_motion_entries(_path(options["stagePath"]), expected_sha256=digest)
     tracks = sifac_stage_program.compile_cues(raw, cues, audio_lead=lead, tempos=tempos, duration=duration,
-                                               source_id="sifac-program:" + row["id"], take_names=takes)
+                                               source_id="sifac-program:" + row["id"], take_names=takes,
+                                               motion_entries=entries)
     events = [event for track in tracks for event in track["events"] if event["duration"] > 0]
     row["stageProgram"] = {"audioLeadMillis": lead, "cueActivations": len(events),
                            "animationActivations": sum("animationTake" in event["values"] for event in events)}

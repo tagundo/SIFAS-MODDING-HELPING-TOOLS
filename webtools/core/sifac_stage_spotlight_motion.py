@@ -198,8 +198,17 @@ def _targets(anchors, nodes):
     return names
 
 
-def build_rotation_curves(stage, cue_tracks, duration, path_by_name, basis):
-    """Return authored active emitter rotations as stock Unity motion sidecar curves."""
+def build_rotation_curves(stage, cue_tracks, duration, path_by_name, basis, *, bindings="engine"):
+    """Return authored active emitter rotations as stock Unity motion sidecar curves.
+
+    ``bindings`` (default ``"engine"``, ``sifac_native_stage.SAME_JOINT_RULE``, unverified by research r20): every
+    spotlight take here is a looping main without an ANMT block, which stays attached (frozen) after its window, so
+    the rotation of a joint follows the most recently attached window; a window of another record that starts while
+    one is still running takes the joint over from its start (cues starting at one time: source order).
+    ``"previous"`` refuses such an overlap, as before.
+    """
+    if bindings not in ("engine", "previous"):
+        raise ValueError("Choose a supported SIFAC same-joint binding rule.")
     sources = stage.get("sourceSpotlightRotations", {})
     if not sources:
         return []
@@ -223,6 +232,10 @@ def build_rotation_curves(stage, cue_tracks, duration, path_by_name, basis):
 
     curves, key_count = [], 0
     for name, spans in sorted(poses.items()):
+        if bindings == "engine":  # the last attached window owns the rotation (SAME_JOINT_RULE)
+            spans = [(window, take, first, min(last, spans[index + 1][2]) if index + 1 < len(spans) else last)
+                     for index, (window, take, first, last) in enumerate(spans)]
+            spans = [span for span in spans if span[3] > span[2]]
         points = [(0., rest[name], True)]
         end = 0.
         for window, take, first, last in spans:

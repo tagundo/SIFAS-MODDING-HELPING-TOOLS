@@ -234,6 +234,17 @@ SUB_ANIMATION_RULE = (
     "(lasers stop at expiry), the end of the fade-out for kind 3, or an earlier command of the record's type. Songs "
     "use slots 1 and 2 only. The sub-clip name is resolved like a main clip (clip_lookup; the engine's sub-clip "
     "lookup itself was not traced)")
+ENGINE_NO_OP_RULE = (
+    "engine no-ops (research r18 CB4, CB5, confirmed; approved): a sub-animation command whose slot the engine "
+    "never filled does nothing (attach 0x22f0f0 returns at 0x22f144 on a null slot); the outcome gains engineNoOp "
+    "True and stays in the ledger of the activation, and no substitute clip is ever chosen. sub_animation_no_slot: "
+    "a record of kind 1/4/6 loads no sub clips (sub loader gated at 0x238575: (kind & ~1) == 2), e.g. st111/st112 "
+    "record 17 (kind 1, '111_spot_jimen_glow', type 29; 15 outcomes per stage, CB5). sub_animation_without_clip: "
+    "no clip name, so no '<clip>0N' to load. sub_animation_take_not_available with clip_lookup='engine' when no "
+    "motion archive entry contains '<clip>0N' (the engine's strstr lookup finds nothing, CB1), e.g. st108 record 12 "
+    "(kind 2, '108_laser_floor_' -> '108_laser_floor_01'/'_02'; the archive holds only '108_laser_floor_A_01'/'_A_02', "
+    "which no lookup produces; 168 outcomes, CB4). With clip_lookup='exact' a missing take is not marked: a "
+    "substring entry may still play in the engine")
 BLINK_TEMPO_RULE = (
     "auto blink period (op 212 p[0xc] < 0; r11, r13 K7, research r18 Q3 confirmed, r20 C7 confirmed and P5 "
     "confirmed): period = trunc(round(K / X)) (0xbcb18..0xbcb64, stored to g+0x224 by 0x22f440), K = 3600, 7200 "
@@ -920,21 +931,25 @@ def _kind3_life(values, writes, cue, take, mode, ordinal, nominal, delay, window
     return life
 
 
-def _sub_animation(values, writes, cue, kind, resolve, factor, advance):
+def _sub_animation(values, writes, cue, kind, resolve, factor, *, advance, engine_entries=None):
     """The ``SUB_ANIMATION_RULE`` values of one op 210/212 activation; True when a sub take plays. ``advance``
     applies ``TAKE_ADVANCE_RULE``: attach 0x22f0f0 sets t = 0 and the dispatch-frame update advances the slot twice
-    (research r20 A4)."""
+    (research r20 A4). ``engine_entries`` (the motion archive entry names with clip_lookup='engine') marks a sub
+    clip that no entry contains as an engine no-op (``ENGINE_NO_OP_RULE``)."""
     slot = writes["subAnimation"]
     if kind not in (2, 3) or slot > 3:
-        values["outcomes"].append({"type": "sub_animation_no_slot", "slot": slot, "kind": kind})
+        values["outcomes"].append({"type": "sub_animation_no_slot", "slot": slot, "kind": kind, "engineNoOp": True})
         return False
     if not cue["clip"]:
-        values["outcomes"].append({"type": "sub_animation_without_clip", "slot": slot})
+        values["outcomes"].append({"type": "sub_animation_without_clip", "slot": slot, "engineNoOp": True})
         return False
     name = "%s%02d" % (cue["clip"], slot)
     take = resolve(name, 1)
     if take is None:
-        values["outcomes"].append({"type": "sub_animation_take_not_available", "slot": slot, "clip": name})
+        outcome = {"type": "sub_animation_take_not_available", "slot": slot, "clip": name}
+        if engine_entries is not None and resolve_engine_clip(name, engine_entries, kind=1) is None:
+            outcome["engineNoOp"] = True
+        values["outcomes"].append(outcome)
         return False
     values.update(subAnimationTake=take, subAnimationSlot=slot, subAnimationRepeat=True, subAnimationClipIn=0.0,
                   subAnimationSpeed=factor * values["gimmickSpeed"])
@@ -1211,7 +1226,8 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
             elif kind == 3 and kind3 == "none":
                 values["outcomes"].append({"type": "kind3_clip_time_fade_driven"})
             sub = bool(writes.get("subAnimation")) and sub_animation == "engine" and _sub_animation(
-                values, writes, cue, kind, resolve, factor, advance)
+                values, writes, cue, kind, resolve, factor, advance=advance,
+                engine_entries=motion_entries if clip_lookup == "engine" else None)
             life = None
             if kind == 3 and (kind3 != "none" or sub):
                 life = _kind3_life(values, writes, cue, take, mode, ordinal, nominal, dispatch_delay_ms, window_ms,

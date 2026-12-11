@@ -25,8 +25,31 @@ SOURCE_LANE_RULE = (
 ACTIVATION_SPEED_RULE = (
     "activation_speed (compile_cues(rate='engine_double'), ENGINE_RATE_RULE): an event's ANMT channels share the "
     "gimmick controller with its ANSK, so the take time at soundtrack time t is clipIn + speed x (t - start): every "
-    "curve segment, 60 fps byte-ramp frame (take position clipIn + speed x k / 60), take end (start + take length / "
-    "speed) and cue-fade byte (take position speed x k / 60) follows the event's speed")
+    "curve segment, 60 fps byte-ramp frame (take position clipIn + speed x k / 60), take end (start + (take length - "
+    "clipIn) / speed) and cue-fade byte (take position clipIn + speed x k / 60) follows the event's speed")
+TAKE_ADVANCE_LANE_RULE = (
+    "take advance (compile_cues(take_advance='engine'), sifac_stage_engine_rules.ENGINE_TAKE_ADVANCE_RULE): a "
+    "loop-mode 0 clip_end event starts at clipIn = values.takeAdvance (the 2 clip frames the take has advanced when "
+    "it is first drawn) instead of 0; its channels, its take end (start + (take length - clipIn) / speed), its "
+    "end-frame hold and its cue-fade bytes follow that start. Any other non-zero clipIn of a clip_end event is "
+    "still refused")
+CUE_FADE_EXPIRY_RULES = ("next_frame", "dispatch_frame")
+CUE_FADE_EXPIRY_RULE = (
+    "cue_fade_expiry (research r18 F4, confirmed): the dispatch (Live bucket 0) and the gimmick's first window "
+    "decrement (Stage bucket 1, state-1 handler 0x22cf80, W -= dt at 0x22d29b..0x22d2af, no first-update skip) run "
+    "in the same frame, so the window W expires at the update of lane frame ceil(W x 60) - 1 counted from the "
+    "dispatch frame, and the Mod.a cue fade of SOURCE_LANE_RULE starts there (k_exp = ceil(W x 60) - 1). "
+    "'dispatch_frame' applies it; 'next_frame' (default) keeps the previous k_exp = ceil(W x 60), one frame late. "
+    "compile_cues' kind-3 fade (KIND3_FADE_RULE) already uses the dispatch frame. When W x 60 is an integer the real "
+    "16666/16667 us dt can move the expiry by one frame (not modelled)")
+
+
+def _cue_fade_frame(window_milliseconds, expiry):
+    """k_exp of ``SOURCE_LANE_RULE`` under ``CUE_FADE_EXPIRY_RULE``."""
+    frame = ceil(Fraction(window_milliseconds * _LANE_FRAME_RATE, 1000))
+    return frame - 1 if expiry == "dispatch_frame" else frame
+
+
 REMOVAL_HOLD_RULE = (
     "removal_hold (eboot): a loop-mode 1 gimmick reaches stop(1) at window expiry (0x22d2e0: controller loop flag set "
     "and loop byte != 2 -> 0x22d358 -> 0x22ea00) and loop byte 2 after its last cycle; stop(1) detaches a clip with "
@@ -249,20 +272,21 @@ def _fade_byte(byte, step, count):
 def _end_hold(channel, values, fps, event, take_duration, duration, speed=1):
     """The last-frame hold of a one-shot clip_end event from its take end to its lane end."""
     stop = min(duration, event["start"] + event["duration"])
-    begin = event["start"] + (take_duration / speed if speed != 1 else take_duration)
+    played = take_duration - event["clipIn"] if event["clipIn"] else take_duration  # TAKE_ADVANCE_LANE_RULE
+    begin = event["start"] + (played / speed if speed != 1 else played)
     if channel["frames"][-1] / fps > take_duration:
         raise ValueError("SIFAC stage material keys run past the take end.")
     return [(begin, stop, values[-1], 0.)] if stop > begin else []
 
 
-def _faded_alpha_pieces(channel, event, take, duration, rest, speed=1):
+def _faded_alpha_pieces(channel, event, take, duration, rest, speed=1, expiry="next_frame"):
     """Mod.a (code 6) of one clip_end event whose window expires inside its lane (see ``SOURCE_LANE_RULE``)."""
     start = event["start"]
     stop = min(duration, start + event["duration"])
     count = event["fadeOutFrames"]
     if type(count) is not int or not 0 < count <= 255:
         raise ValueError("Invalid SIFAC cue fade length.")
-    first_fade = ceil(Fraction(event["windowMilliseconds"] * _LANE_FRAME_RATE, 1000))
+    first_fade = _cue_fade_frame(event["windowMilliseconds"], expiry)
     frames = [Fraction(frame) for frame in channel["frames"]]
     values = [Fraction(row[0]) for row in channel["values"]]
     extras = channel.get("frameExtras")
@@ -279,6 +303,8 @@ def _faded_alpha_pieces(channel, event, take, duration, rest, speed=1):
         if begin >= stop:
             break
         position = Fraction(frame, _LANE_FRAME_RATE) * Fraction(speed) if speed != 1 else Fraction(frame, _LANE_FRAME_RATE)
+        if event["clipIn"]:  # TAKE_ADVANCE_LANE_RULE: the take starts at its advance
+            position += Fraction(event["clipIn"])
         byte = _packed_byte(frames, values, modes, min(position, period) * rate)
         step = frame - first_fade
         if keyed and 0 <= step <= count:
@@ -302,13 +328,15 @@ def _fades(event, duration):
             and event["windowStop"] < min(duration, event["start"] + event["duration"]))
 
 
-def source_lane_fades(program, *, duration):
+def source_lane_fades(program, *, duration, cue_fade_expiry="next_frame"):
     """List the cue fades of Mod.a (code 6) that ``source_lane_ends`` applies (receipt and ledger)."""
+    if cue_fade_expiry not in CUE_FADE_EXPIRY_RULES:
+        raise ValueError("Choose a supported SIFAC cue fade expiry rule.")
     rows = []
     for event in program["events"]:
         if not _fades(event, duration):
             continue
-        first_fade = ceil(Fraction(event["windowMilliseconds"] * _LANE_FRAME_RATE, 1000))
+        first_fade = _cue_fade_frame(event["windowMilliseconds"], cue_fade_expiry)
         for material, binding in sorted(program["takes"][event["take"]]["bindings"].items()):
             for channel in binding["curves"]:
                 if channel["code"] == 6:
@@ -431,7 +459,7 @@ def _native_keys(intervals):
 
 
 def compile_native_material_curves(program, *, duration, byte_quantized_ramps=False, source_lane_ends=False,
-                                   activation_speed=False, removal_hold=False):
+                                   activation_speed=False, removal_hold=False, cue_fade_expiry="next_frame"):
     """Return score-clock keys for the verified Unity stage material adapter.
 
     ``byte_quantized_ramps`` (default off = the previous behaviour, which rejects such a ramp): a packed colour
@@ -442,7 +470,8 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
     ``source_lane_ends`` (default off = the previous behaviour, which refuses events of the source lane rules;
     only with ``byte_quantized_ramps``): ``SOURCE_LANE_RULE`` for the loop-mode 0 events of
     ``compile_cues(loop0="clip_end")`` lanes. Other events compile exactly as before; loop-mode 2 material takes
-    are refused.
+    are refused. A clip_end event of ``compile_cues(take_advance="engine")`` starts at its ``takeAdvance``
+    (``TAKE_ADVANCE_LANE_RULE``).
 
     ``activation_speed`` (default off = the previous behaviour, which refuses events that carry a take ``speed``):
     ``ACTIVATION_SPEED_RULE`` for the events of ``compile_cues(rate="engine_double")`` lanes; an event without a
@@ -451,9 +480,14 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
     ``removal_hold`` (default off = the previous behaviour, where a property rests whenever no event is active):
     ``REMOVAL_HOLD_RULE``; a property keeps the end value of a loop-mode 1/2 event until another event writes it; a
     loop-mode 2 event first plays on to the end of its running cycle and holds the take-end value.
+
+    ``cue_fade_expiry`` (default ``"next_frame"`` = the previous fade start): ``"dispatch_frame"`` applies
+    ``CUE_FADE_EXPIRY_RULE`` (r18 F4) to the ``source_lane_ends`` cue fade.
     """
     if not 0 < duration <= 3600:
         raise ValueError("Invalid SIFAC native material program duration.")
+    if cue_fade_expiry not in CUE_FADE_EXPIRY_RULES:
+        raise ValueError("Choose a supported SIFAC cue fade expiry rule.")
     if source_lane_ends and not byte_quantized_ramps:
         raise ValueError("The SIFAC source lane ends need byte-quantized ramps.")
     materials = program["materials"]
@@ -481,7 +515,8 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
             if not source_lane_ends:
                 raise ValueError("The SIFAC stage program uses source lane rules; compile its material curves with "
                                  "source_lane_ends.")
-            if not clip_end or "loop2" in event or event["repeat"] or event["clipIn"]:
+            if (not clip_end or "loop2" in event or event["repeat"]
+                    or event["clipIn"] != event.get("takeAdvance", 0)):
                 raise ValueError("The source lane rules support only loop-mode 0 SIFAC material takes.")
         fading = _fades(event, duration)
         if fading and event["replaceModifier"]:
@@ -498,7 +533,7 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
                 pieces = [(event["start"], min(duration, event["start"] + event["duration"]), constant, 0.)]
             elif fading and channel["code"] == 6:
                 pieces = _faded_alpha_pieces(channel, event, take, duration, _rest_value(materials[name], prop),
-                                             **sped)
+                                             **sped, expiry=cue_fade_expiry)
             else:
                 values = _channel_values(materials[name], prop, channel, event)
                 if byte_quantized_ramps:
