@@ -48,16 +48,22 @@ def decode_texture(raw, *, decoder=None):
 
 
 def _engine_joints(hierarchy):
-    """Return the stage joints as (name, Unity path) pairs in the order the engine's loaders test them.
+    """Return the stage joints as (name, Unity path) pairs in depth-first pre-order of the hierarchy.
+
+    This order is a reconstruction of the engine's joint order, and it is exact only for the match sets that
+    ``_attachment_joints`` takes from it on the 30 PS4 stages, not for the whole joint list.
 
     The kind-2 laser loader 0x22c2e0 (and the kind-3 light loader 0x22c470) walks the stage model's joint
     array model+0x1c0 (count u16 at model+0x1c8, stride 0xf0) from index 0 upwards. That array is indexed by
     the BML NODE ordinal (a DRAW's u16 node selects [model+0x1c0] + node * 0xf0 at 0x460518), so the engine
-    order is the NODE table order. ``sifac_native_stage.build_hierarchy`` lists the joints breadth-first and
-    keeps siblings in NODE order, so its depth-first pre-order is the NODE order whenever the table is written
-    subtree by subtree. That holds for every kind-2 and kind-3 prefix match set of the 30 PS4 stages (st003,
-    st011, st014, st015 and st105 interleave extra roots elsewhere in their tables); the breadth-first list
-    order does not (st001 record 33, st002 record 40, st101 record 20, st111 record 70).
+    order is the NODE table order. The hierarchy does not carry the NODE ordinal (Elichika's stage writer
+    refuses any other joint attribute). ``sifac_native_stage.build_hierarchy`` lists the joints breadth-first
+    and keeps siblings in NODE order, so its depth-first pre-order is the NODE order only where the table is
+    written subtree by subtree. Over the whole joint list that fails on st003, st011, st014, st015 and st105,
+    which interleave extra roots elsewhere in their tables. It holds for every kind-2 and kind-3 prefix match
+    set of the 30 stages, which the stage census test checks against the stored NODE tables; the breadth-first
+    list order does not (st001 record 33, st002 record 40, st101 record 20, st111 record 70). A stage outside
+    those 30 can get a different '#n' order than the engine's.
     """
     nodes = hierarchy["nodes"]
     paths, children, roots = [], [[] for _ in nodes], []
@@ -77,7 +83,7 @@ def _engine_joints(hierarchy):
 
 
 def _attachment_joints(attachment, joints):
-    """The joints a kind-2 laser or kind-3 light attachment binds, in engine order.
+    """The joints a kind-2 laser or kind-3 light attachment binds, in the order of ``joints``.
 
     The loaders compare strncmp(joint name, attachment, strlen(attachment)) == 0 (0x22c363 for lasers,
     0x22c513 for lights) for every joint and create one emitter or light per match, so the attachment is a
@@ -89,7 +95,7 @@ def _attachment_joints(attachment, joints):
 
 def _emitter_name(label, ordinal, count):
     """Name the emitter of one matched joint: the lane label for a single match (the names every exact match
-    already had), else '<label>#<n>' with n counting the lane's matches from 1 in engine joint order."""
+    already had), else '<label>#<n>' with n counting the lane's matches from 1 in ``_engine_joints`` order."""
     return label if count == 1 else f"{label}#{ordinal + 1}"
 
 
@@ -113,9 +119,10 @@ def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempo
     authored LSB colors.
 
     A laser attachment is a joint name prefix (``_attachment_joints``): a lane gets one emitter per matching
-    joint, in engine joint order (``_engine_joints``), all with the lane's preset and spans. A lane with one
-    match keeps the lane label as its emitter name; several matches are named '<label>#1', '<label>#2', ...
-    A lane whose attachment matches no joint gets no emitter, as in the engine.
+    joint, in the joint order ``_engine_joints`` reconstructs (the engine's NODE order on the 30 PS4 stages),
+    all with the lane's preset and spans. A lane with one match keeps the lane label as its emitter name;
+    several matches are named '<label>#1', '<label>#2', ... A lane whose attachment matches no joint gets no
+    emitter, as in the engine.
     """
     palette = None
     if character_params is not None or controller_palette is not None:

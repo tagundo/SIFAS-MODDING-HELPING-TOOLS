@@ -11,7 +11,8 @@ import zipfile
 from test_sifac_stage_cues import _gimmicks
 from test_sifac_stage_lighting import _blbn
 from test_sifac_stage_program import _timeline
-from webtools.core import sifac_native_laser as laser, sifac_native_stage, sifac_stage_cues, sifac_stage_source
+from webtools.core import (sifac_native_laser as laser, sifac_native_stage, sifac_stage_cues, sifac_stage_node_fade,
+                           sifac_stage_source, sifac_stage_special_controls)
 
 
 def _pac(name, tag, content):
@@ -211,8 +212,8 @@ class NativeLaserTests(unittest.TestCase):
 
 _SONGS = os.environ.get("SIFAC_TEST_SONG_ARCHIVE")
 _STAGES = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
-_REAL = bool(_SONGS and Path(_SONGS).is_file() and _STAGES and Path(_STAGES).is_dir()
-             and os.environ.get("SIFAC_TOOLS_DIR"))
+_STAGE_DATA = bool(_STAGES and Path(_STAGES).is_dir() and os.environ.get("SIFAC_TOOLS_DIR"))
+_REAL = bool(_STAGE_DATA and _SONGS and Path(_SONGS).is_file())
 
 
 def _stage_controls(name):
@@ -243,27 +244,70 @@ class OriginalLaserAttachmentTests(unittest.TestCase):
         self.assertEqual(len({row["path"] for row in schedule["emitters"]}), 4)
         self.assertEqual(list(schedule["presets"]), [4])
 
+
+def _stored_nodes(packs, native):
+    """The stage model's BML NODE and MATE tables as stored (``read_bml_nodes``), without the decoder's renames."""
+    members = [sifac_stage_source._bmarc_member(data, native, b"BML\0")
+               for name, data in sifac_stage_source._arc(packs["model.pac"], native).items() if name.endswith(".bmarc")]
+    bml, = [member for member in members if member is not None]
+    return sifac_stage_node_fade.read_bml_nodes(bml)
+
+
+@unittest.skipUnless(_STAGE_DATA, "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class OriginalStageAttachmentCensusTests(unittest.TestCase):
     def test_laser_and_light_attachments_bind_every_prefix_joint_in_node_order(self):
-        """The 30 PS4 stages: compile_schedule's joint order is the NODE table order of every kind-2 and kind-3
-        prefix match set, and the 24 kind-2 rows that bind more joints than an exact name match are research
-        r18 CB9's (exact match binds none of them)."""
+        """The 30 PS4 stages, against their NODE tables as stored (the engine compares the stored names, before
+        the decoder's '<name>_dup' and 'Bip001_' renames): every joint whose stored name starts with a kind-2 or
+        kind-3 attachment is bound, in NODE order (strncmp 0x22c363 / 0x22c513).
+
+        Kind 2 goes through compile_schedule's joint order (``_engine_joints`` over the ``build_hierarchy`` nodes,
+        port roots included). Kind 3 goes through ``spotlight_bindings`` with ``load_native``'s inputs (the
+        ``model.bones`` names and the source material names), and each light's material is the engine's: the
+        first MATE whose name starts with the joint name's 'spotlight_gimmick' suffix (0x22c580). The 24 kind-2
+        rows that bind more joints than an exact name match are research r18 CB9's (exact match binds none)."""
+        native, bmarc, *_ = sifac_stage_source.decoder_modules()
+        stages = sorted(Path(_STAGES).glob("st*.pac"))
+        self.assertEqual(len(stages), 30)
         more = {}
-        for path in sorted(Path(_STAGES).glob("st*.pac")):
-            controls, model = _stage_controls(path.stem)
-            bones = sorted(model.bones, key=lambda bone: bone.index)
-            nodes, positions, _ = sifac_native_stage._joints(model.bones)
+        for path in stages:
+            raw, _ = sifac_stage_source._read_pac(path, None)
+            packs = sifac_stage_source._arc(raw, native)
+            controls = sifac_stage_source._arc(packs["data.pac"], native)
+            colors, palettes = {}, {}
+            model = sifac_stage_source._stage_model(packs, native, bmarc, material_colors=colors,
+                                                    bind_palettes=palettes)
+            stored = _stored_nodes(packs, native)
+            names = [node["name"] for node in stored["nodes"]]
+            # The decoder keeps every NODE in NODE order, so a joint's index is its NODE ordinal.
+            self.assertEqual([bone.index for bone in model.bones], list(range(len(names))), path.stem)
+            nodes = sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True,
+                                                       bind_palettes=palettes)["hierarchy"]["nodes"]
+            _, positions, _ = sifac_native_stage._joints(model.bones)
             unity = []
             for node in nodes:
                 unity.append(node["name"] if node["parent"] is None else f"{unity[node['parent']]}/{node['name']}")
+            ordinal = {unity[position]: index for index, position in positions.items()}
             joints = laser._engine_joints({"nodes": nodes})
+            node_names = [bone.name for bone in model.bones]
             for row in sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"]):
-                if row["kind"] not in (2, 3) or not row["attachment"]:
+                attachment = row["attachment"]
+                if row["kind"] not in (2, 3) or not attachment:
                     continue
-                expected = [unity[positions[bone.index]] for bone in bones if bone.name.startswith(row["attachment"])]
-                found = [path for _, path in laser._attachment_joints(row["attachment"], joints)]
-                self.assertEqual(found, expected, (path.stem, row["id"]))
-                exact = sum(bone.name == row["attachment"] for bone in bones)
-                if row["kind"] == 2 and len(found) > exact:
+                engine = [index for index, name in enumerate(names) if name.startswith(attachment)]
+                if row["kind"] == 3:
+                    expected = []
+                    for index in engine:
+                        suffix = names[index].find("spotlight_gimmick")
+                        material = None if suffix < 0 else next(
+                            (name for name in stored["materials"] if name.startswith(names[index][suffix:])), None)
+                        expected.append({"anchor": node_names[index], "material": material})
+                    self.assertEqual(sifac_stage_special_controls.spotlight_bindings(row, node_names, colors),
+                                     expected, (path.stem, row["id"]))
+                    continue
+                found = [ordinal.get(joint) for _, joint in laser._attachment_joints(attachment, joints)]
+                self.assertEqual(found, engine, (path.stem, row["id"]))
+                exact = names.count(attachment)
+                if len(found) > exact:
                     self.assertEqual(exact, 0)
                     more[path.stem, row["id"]] = len(found)
         self.assertEqual(more, {
