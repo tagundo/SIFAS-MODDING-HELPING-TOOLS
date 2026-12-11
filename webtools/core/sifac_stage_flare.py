@@ -1,15 +1,47 @@
-"""Read the SIFAC lens flare cues and their stage environment colours.
+"""Read the SIFAC flare cues and their stage environment colours.
 
-The game's kind-0 track listener handles opcode 100 in a scene timeline such as
-scene_NNNN_000_default.btlb. The first cue with a given key (payload word 0)
-creates a flare from all eleven payload words; a later cue with the same key
-only sets that flare's enable flag. Opcode 101 passes one float to the same
-flares; no shipped song uses it, so it is not read here.
+The game's kind-0 track listener (0xc1c50) handles opcode 100 in a scene
+timeline such as scene_NNNN_000_default.btlb. The first cue with a given key
+(payload word 0) creates a flare from all eleven payload words (0xc2268,
+constructor 0x83930); a later cue with the same key only sets that flare's
+enable flag (0xc1d17 -> 0x244480) and its other words are ignored.
 
-Only the key and the colour are understood. The other payload words keep the
-neutral names p1..p10 with the types found in the game code: p1 and p8 are
-integers, p2, p4, p6, p7, p9 and p10 are floats, and p3 and p5 are only copied,
-so they stay raw 32-bit words. Their meanings are unknown.
+Despite the name the flare is not a lens flare: it is a textured quad locked to
+the camera (placement 0x83e10, draw 0x83fa0) with no light source, no
+occlusion test and no depth test or write.
+
+The payload fields are named after the flare's own debug menu (builder 0x84090,
+labels from 0x5e6dba). The listener copies them into the constructor's
+parameter block (0xc2281..0xc22b8, 0xc242e):
+
+- ``key`` (int32): the flare's id within the scene.
+- ``textureNo`` (int32): index into the resource table (resourceMgr +0xa0,
+  read at 0x83a31); label "textureNo:" printed with %d.
+- ``intensity`` (float): the alpha is intensity * fade * colour A / 255
+  (draw 0x83fce..0x83ff3).
+- ``posX`` and ``posY`` (float): the quad's centre on screen; labels "posX"
+  and "posY" printed with %5.2f, sliders -10..10 in steps of 0.05 (0x8414a).
+  The placement scales posX by 8/9 (16/9 * 0.5) and posY by 0.5 at the depth
+  where the screen is 1 high (0x83e9d..0x83f0a), so posY +1 and -1 are the top
+  and bottom edges and posX +1 and -1 the right and left edges of a 16:9 screen.
+- ``rotZ`` (float, degrees): label "rotZ" printed with %5.1f, slider -360..360
+  (0x8423f); the constructor stores rotZ * 0.0174533 radians (0x83a54).
+- ``sizeW`` and ``sizeH`` (float): labels "size W" and "H"; the constructor
+  stores scale * sizeW and scale * sizeH (0x83a6f..0x83a87) and the quad spans
+  plus and minus those around its centre (0x84960).
+- ``blend`` (int32): label "blend" with the names normal, mul, add and sub
+  (BLEND_NAMES); the draw maps it through the byte table 0x5e6d84 to the
+  engine blend presets 0, 4, 2 and 3 (BLEND_PRESETS, 0x8402d).
+- ``scale`` (float): label "Scale".
+- ``fadeIn`` (float): fade-in time passed to 0x83c10 (0xc242e); 0 shows the
+  flare at full strength at once. The update 0x83cd0 adds the frame's dt to
+  the elapsed time (0x83cf5); the dt unit is not traced here. Every shipped
+  value is 0.
+
+The census of the 130 original song pacs (research r12) found opcode 100 254
+times in 127 songs, every cue at frame 0, with exactly the two parameter sets
+in SHIPPED_FLARE_PARAMETERS. Opcode 101 (key, fade-out time; 0xc1d3c ->
+0x83c60) appears in no shipped song; sifac_source_op_census reports it.
 
 The colour comes from s_camera_stage_env_datas in camera_env_datas.bin: the row
 of the stage's environment, then its entry with the flare's key. A missing
@@ -27,9 +59,25 @@ from .sifac_stage_timeline import read_timeline
 
 _FLARE_OPCODE = 100
 _FLARE_TRACK_KIND = 0
-_FLARE_PAYLOAD = Struct("<iifIfIffiff")  # key, p1..p10
-_FLARE_FIELDS = ("p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10")
-_FLOAT_FIELDS = ("p2", "p4", "p6", "p7", "p9", "p10")
+_FLARE_PAYLOAD = Struct("<iiffffffiff")  # key, then FLARE_FIELDS
+FLARE_FIELDS = ("textureNo", "intensity", "posX", "posY", "rotZ", "sizeW", "sizeH", "blend", "scale", "fadeIn")
+_INT_FIELDS = ("textureNo", "blend")
+BLEND_NAMES = ("normal", "mul", "add", "sub")  # debug menu names, 0x5e6e62..
+BLEND_PRESETS = (0, 4, 2, 3)  # engine blend preset per blend value, byte table 0x5e6d84
+_F32 = Struct("<f")
+
+
+def _f32(value):
+    return _F32.unpack(_F32.pack(value))[0]
+
+
+# The two parameter sets of every opcode 100 cue in the original songs, by key (research r12 census).
+SHIPPED_FLARE_PARAMETERS = {
+    0: {"textureNo": 2, "intensity": _f32(0.35), "posX": 0.0, "posY": _f32(1.1), "rotZ": 0.0, "sizeW": 1.0,
+        "sizeH": _f32(0.35), "blend": 2, "scale": 1.0, "fadeIn": 0.0},
+    1: {"textureNo": 2, "intensity": _f32(0.15), "posX": 0.0, "posY": _f32(-1.1), "rotZ": 0.0, "sizeW": 1.0,
+        "sizeH": _f32(0.35), "blend": 0, "scale": 1.0, "fadeIn": 0.0},
+}
 _STAGE_SYMBOL = "s_stage_datas"
 _STAGE_ROW = Struct("<II320x")  # stage id, environment id
 _ENV_SYMBOL = "s_camera_stage_env_datas"
@@ -39,8 +87,24 @@ _MAX_COLOR_ENTRIES = 256
 _WHITE = (255, 255, 255, 255)
 
 
+def unpack_flare_payload(payload: bytes) -> tuple[int, dict]:
+    """Split one opcode 100 payload into its key and named fields.
+
+    Raises ValueError unless the payload is 44 bytes. Float fields are returned
+    as read, so they may be non-finite."""
+    if len(payload) != _FLARE_PAYLOAD.size:
+        raise ValueError("Invalid SIFAC flare cue.")
+    key, *values = _FLARE_PAYLOAD.unpack(payload)
+    return key, dict(zip(FLARE_FIELDS, values))
+
+
+def pack_flare_payload(key: int, fields: dict) -> bytes:
+    """Build the 44-byte opcode 100 payload of a key and its named fields."""
+    return _FLARE_PAYLOAD.pack(key, *(fields[name] for name in FLARE_FIELDS))
+
+
 def parse_flare_events(timeline: bytes) -> list[dict]:
-    """Return the lens flare cues of a scene timeline in playback order.
+    """Return the flare cues of a scene timeline in playback order.
 
     ``action`` is "create" for the first cue of a key, which carries the payload
     fields, and "enable" for a later cue of that key, whose other words the game
@@ -52,18 +116,14 @@ def parse_flare_events(timeline: bytes) -> list[dict]:
     cues.sort(key=lambda cue: cue[1]["sourceFrame"])
     flares, created = [], set()
     for track, event in cues:
-        payload = bytes.fromhex(event["payload"])
-        if len(payload) != _FLARE_PAYLOAD.size:
-            raise ValueError("Invalid SIFAC lens flare cue.")
-        key, *values = _FLARE_PAYLOAD.unpack(payload)
+        key, fields = unpack_flare_payload(bytes.fromhex(event["payload"]))
         flare = {"track": track, "event": event["index"], "sourceFrame": event["sourceFrame"],
                  "sourceDuration": event["sourceDuration"], "key": key}
         if key in created:
             flare["action"] = "enable"
         else:
-            fields = dict(zip(_FLARE_FIELDS, values))
-            if not all(math.isfinite(fields[name]) for name in _FLOAT_FIELDS):
-                raise ValueError("Invalid SIFAC lens flare cue.")
+            if not all(math.isfinite(value) for name, value in fields.items() if name not in _INT_FIELDS):
+                raise ValueError("Invalid SIFAC flare cue.")
             flare.update(action="create", fields=fields)
             created.add(key)
         flares.append(flare)

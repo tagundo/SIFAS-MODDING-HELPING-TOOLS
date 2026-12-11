@@ -1,14 +1,18 @@
-"""SIFAC lens flare cues and colours from authored records and, when present, the original files."""
+"""SIFAC flare cues and colours from authored records and, when present, the original files."""
 
+from collections import Counter, defaultdict
 import os
 from pathlib import Path
+import re
 from struct import pack, pack_into, unpack
 import unittest
 import zipfile
 
 from webtools.core import sifac_shader_table
-from webtools.core.sifac_stage_flare import (flare_color, parse_environment_colors, parse_flare_events,
-                                             parse_stage_environments, resolve_flare_colors)
+from webtools.core.sifac_stage_flare import (BLEND_NAMES, BLEND_PRESETS, FLARE_FIELDS, SHIPPED_FLARE_PARAMETERS,
+                                             flare_color, pack_flare_payload, parse_environment_colors,
+                                             parse_flare_events, parse_stage_environments, resolve_flare_colors,
+                                             unpack_flare_payload)
 
 
 def _chunk(data, tag, body, alignment=4):
@@ -53,7 +57,8 @@ def _stages(rows):
 
 
 def _payload(*words):
-    return pack("<iifIfIffiff", *words)
+    """key, textureNo, intensity, posX, posY, rotZ, sizeW, sizeH, blend, scale, fadeIn"""
+    return pack("<iiffffffiff", *words)
 
 
 def _timeline(tracks):
@@ -76,6 +81,9 @@ def _f32(value):
 
 A = _payload(1, 2, 0.15, 0, -1.1, 0, 1.0, 0.35, 0, 1.0, 0)
 B = _payload(0, 2, 0.35, 0, 1.1, 0, 1.0, 0.35, 2, 1.0, 0)
+# The two op 100 payloads of every original song (research r12 census), as stored.
+SHIPPED_HEX = {1: "01000000020000009a99193e00000000cdcc8cbf000000000000803f3333b33e000000000000803f00000000",
+               0: "00000000020000003333b33e00000000cdcc8c3f000000000000803f3333b33e020000000000803f00000000"}
 
 
 class FlareEventTests(unittest.TestCase):
@@ -87,23 +95,44 @@ class FlareEventTests(unittest.TestCase):
         flares = parse_flare_events(raw)
         self.assertEqual([(f["sourceFrame"], f["track"], f["key"], f["action"]) for f in flares],
                          [(10, 0, 1, "create"), (10, 2, 0, "create"), (30, 0, 1, "enable")])
-        self.assertEqual(flares[0]["fields"], {"p1": 2, "p2": _f32(0.15), "p3": 0, "p4": _f32(-1.1), "p5": 0,
-                                               "p6": 1.0, "p7": _f32(0.35), "p8": 0, "p9": 1.0, "p10": 0.0})
-        self.assertEqual(flares[1]["fields"]["p8"], 2)
+        self.assertEqual(flares[0]["fields"], {"textureNo": 2, "intensity": _f32(0.15), "posX": 0.0,
+                                               "posY": _f32(-1.1), "rotZ": 0.0, "sizeW": 1.0, "sizeH": _f32(0.35),
+                                               "blend": 0, "scale": 1.0, "fadeIn": 0.0})
+        self.assertEqual(flares[1]["fields"]["blend"], 2)
         self.assertNotIn("fields", flares[2])
         self.assertEqual((flares[2]["event"], flares[2]["sourceDuration"]), (0, 1))
 
-    def test_raw_words_keep_their_bits(self):
-        flare, = parse_flare_events(_timeline([(0, [(0, 100, _payload(5, -1, 0, 0xFFFFFFFF, 0, 0x3F800000,
-                                                                       0, 0, 0, 0, 0))])]))
-        self.assertEqual((flare["fields"]["p3"], flare["fields"]["p5"], flare["fields"]["p1"]),
-                         (0xFFFFFFFF, 0x3F800000, -1))
+    def test_pos_x_and_rot_z_are_floats(self):
+        # The debug menu prints posX with %5.2f and rotZ with %5.1f, and the constructor multiplies rotZ by
+        # 0.0174533 (0x83a54): both are float32, not raw words.
+        flare, = parse_flare_events(_timeline([(0, [(0, 100, _payload(5, -1, 0.5, 0.25, -0.5, 90.0,
+                                                                       2.0, 0.5, 3, 1.5, 0.75))])]))
+        self.assertEqual(flare["fields"], {"textureNo": -1, "intensity": 0.5, "posX": 0.25, "posY": -0.5,
+                                           "rotZ": 90.0, "sizeW": 2.0, "sizeH": 0.5, "blend": 3, "scale": 1.5,
+                                           "fadeIn": 0.75})
+        self.assertEqual(pack_flare_payload(5, flare["fields"]), _payload(5, -1, 0.5, 0.25, -0.5, 90.0,
+                                                                         2.0, 0.5, 3, 1.5, 0.75))
+        self.assertEqual(unpack_flare_payload(B), (0, SHIPPED_FLARE_PARAMETERS[0]))
 
     def test_rejects_short_or_non_finite_cues(self):
-        with self.assertRaisesRegex(ValueError, "lens flare cue"):
+        with self.assertRaisesRegex(ValueError, "flare cue"):
             parse_flare_events(_timeline([(0, [(0, 100, A[:40])])]))
-        with self.assertRaisesRegex(ValueError, "lens flare cue"):
-            parse_flare_events(_timeline([(0, [(0, 100, _payload(1, 0, float("nan"), 0, 0, 0, 0, 0, 0, 0, 0))])]))
+        for at in (2, 3, 5, 10):
+            words = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            words[at] = float("nan")
+            with self.assertRaisesRegex(ValueError, "flare cue"):
+                parse_flare_events(_timeline([(0, [(0, 100, _payload(*words))])]))
+
+    def test_shipped_parameter_sets(self):
+        self.assertEqual(FLARE_FIELDS, ("textureNo", "intensity", "posX", "posY", "rotZ", "sizeW", "sizeH",
+                                        "blend", "scale", "fadeIn"))
+        self.assertEqual({key: pack_flare_payload(key, fields).hex()
+                          for key, fields in SHIPPED_FLARE_PARAMETERS.items()}, SHIPPED_HEX)
+        self.assertEqual((A.hex(), B.hex()), (SHIPPED_HEX[1], SHIPPED_HEX[0]))
+        # key 0 adds (blend 2) a band above the screen centre, key 1 alpha-blends (blend 0) one below it.
+        self.assertEqual([(BLEND_NAMES[f["blend"]], BLEND_PRESETS[f["blend"]], f["posY"] > 0)
+                          for f in (SHIPPED_FLARE_PARAMETERS[0], SHIPPED_FLARE_PARAMETERS[1])],
+                         [("add", 2, True), ("normal", 0, False)])
 
     def test_timelines_without_flares(self):
         self.assertEqual(parse_flare_events(_timeline([(0, [(0, 50, bytes(4))])])), [])
@@ -211,3 +240,31 @@ class OriginalFlareEventTests(unittest.TestCase):
         self.assertEqual([(f["key"], f["action"], f["sourceFrame"]) for f in flares],
                          [(1, "create", 0), (0, "create", 0)])
         self.assertEqual([_payload(f["key"], *f["fields"].values()) for f in flares], [A, B])
+
+    def test_every_song_uses_the_two_shipped_sets(self):
+        """r12 census: op 100 254 times in 127 of the 130 song pacs, all creating at frame 0, in two sets."""
+        sets, songs = defaultdict(set), set()
+        cues = Counter()
+        with zipfile.ZipFile(_SONGS) as archive:
+            members = sorted(name for name in archive.namelist() if re.fullmatch(r"live/(\d{4})/\1\.pac", name))
+            for member in members:
+                song = member.split("/")[1]
+                songs.add(song)
+                data = archive.read(member)
+                for name, raw in _btlb_files(data, sifac_shader_table._arc_tree(data)):
+                    for flare in parse_flare_events(raw):
+                        cues[(flare["action"], flare["sourceFrame"])] += 1
+                        sets[(flare["key"], tuple(flare["fields"].items()))].add(song)
+        self.assertEqual(len(songs), 130)
+        self.assertEqual(cues, {("create", 0): 254})
+        self.assertEqual({key: dict(fields) for key, fields in sets}, SHIPPED_FLARE_PARAMETERS)
+        self.assertEqual([len(found) for found in sets.values()], [127, 127])
+        self.assertEqual(songs - set().union(*sets.values()), {"1130", "1140", "9999"})
+
+
+def _btlb_files(data, entries, prefix=""):
+    for entry in entries:
+        name = prefix + entry["name"]
+        if entry["name"].endswith(".btlb"):
+            yield name, data[entry["offset"]:entry["offset"] + entry["size"]]
+        yield from _btlb_files(data, entry.get("children", []), name + "/")
