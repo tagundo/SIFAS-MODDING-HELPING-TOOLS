@@ -118,15 +118,32 @@ class SifacNativeFaceTests(unittest.TestCase):
         self.assertEqual((preset["sourceFrame"], preset["sourceDuration"], preset["flags"]), (30, 14, 9))
         self.assertEqual(preset["values"], {"presetId": 29, "controlId": 101, "transitionIn": 2,
                                             "transitionOut": 4, "reserved": 99, "playbackRate": .5})
-        self.assertEqual(gaze["values"], {"lookType": 2, "eyeFacialId": 101, "lookParamX": 3,
+        # op 21 byte 1 and op 22's second word are gaze speed codes; op 17 carries the 1400 layer's rate.
+        self.assertEqual(gaze["values"], {"lookType": 2, "speed": 101, "lookParamX": 3,
                                           "lookParamY": 19, "lookTarget": 7})
-        self.assertEqual(control["values"], {"eyeControlValue": 40, "eyeFacialId": 100,
+        self.assertEqual(control["values"], {"eyeControlValue": 40, "speed": 100,
                                              "eyeControlNormalizedValue": .4})
         self.assertEqual(config["values"]["eyeConfigValues"], list(range(14)))
         self.assertEqual(bytes.fromhex(config["values"]["eyeConfigTail"]).rstrip(b"\0"), b"abcd")
-        self.assertEqual(tears["values"], {"tearyStrength": .25})
+        self.assertEqual(tears["values"], {"playbackRate": .25})
+        for values in (gaze["values"], control["values"], tears["values"]):
+            self.assertFalse({"eyeFacialId", "tearyStrength"} & values.keys())
         self.assertEqual(unknown, {"index": 5, "sourceFrame": 70, "sourceDuration": 0,
                                    "opcode": 77, "flags": 9, "payload": b"opaque".hex()})
+
+    def test_gaze_speed_codes_follow_the_eboot_table(self):
+        # 0x29c80 / 0x29d10: 101 -> 1.0 (0x5e4198), 99 -> 0.08 (0x5e4194), anything else 0.34 (0x5e4190).
+        self.assertEqual([face.gaze_speed(code) for code in (101, 99, 100, 0, 255)], [1., .08, .34, .34, .34])
+        self.assertEqual(face.gaze_speed(0x165), 1.)  # op 22 reads only the low byte (0x9c263)
+        self.assertEqual(face.TEARY_FACIAL_ID, 1400)
+
+    def test_facial_layer_records(self):
+        records = pack("<8I", 1100, 1, 0, 2, 1110, 3, 2, 2)
+        self.assertEqual(face.read_facial_layers(_blbn("s_facial_anim_datas", records)), {
+            1100: {"type": 1, "suppressMask": 0, "flags": 2}, 1110: {"type": 3, "suppressMask": 2, "flags": 2}})
+        for records in (bytes(15), pack("<8I", 1100, 1, 0, 2, 1100, 1, 0, 2)):
+            with self.subTest(records=records), self.assertRaisesRegex(ValueError, "facial layer"):
+                face.read_facial_layers(_blbn("s_facial_anim_datas", records))
 
     def test_selects_each_charas_own_lane_in_every_group(self):
         timeline = _lane_timeline(1, 17, pack("<f", .5))

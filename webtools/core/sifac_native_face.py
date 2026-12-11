@@ -7,8 +7,10 @@ from . import sifac_performer_lanes, sifac_stage_lighting, sifac_stage_timeline
 
 
 _PRESET_SYMBOL = "s_facial_preset_datas"
+_LAYER_SYMBOL = "s_facial_anim_datas"
 _EYE_SYMBOL = "s_eye_control_data"
 _PRESET = Struct("<II64s")
+_LAYER = Struct("<4I")
 _COMPONENT = Struct("<If")
 _EYE = Struct("<QQ4f")
 _SCORE_HEADER = Struct("<4s7I")
@@ -24,13 +26,30 @@ _ANIMATION_WEIGHT = Struct("<f")
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_PRESETS = 4096
 _MAX_ANIMATION_KEYS = 24_000
+# Character command payloads, as the eboot character listener 0x9c050 reads them (jump table 0x5e81e4).
+# op 17 turns the fixed additive facial layer 1400 (the looping teary-eye clip) on and off; its float is that
+#   layer's playback rate, not a strength (0xb9cb0 -> 0x2c4e0 stores it at layer +0x68; all 390 source
+#   commands hold 1.0). The end event removes the layer (0xb9cd0).
+# op 21 byte 1 and the low byte of op 22's second word are gaze speed codes, not facial IDs. 101 selects a
+#   smoothing factor of 1.0 per update, 99 selects 0.08 and any other value 0.34 (op 21: 0x9c477 -> flags
+#   0x100/0x200 -> 0x29c80, applied only when the gaze turns on; op 22: 0x9c263 -> 0xb9c80 -> 0x29d10,
+#   applied at every op 22 start). The source data holds only 99, 100 and 101 in both places.
+# op 21 lookTarget is the looked-at performer's facial track ID for lookType 1 (0x9c634 -> 0x1eae0).
 _COMMANDS = {
     10: (Struct("<IBBBBf"), ("presetId", "controlId", "transitionIn", "transitionOut", "reserved", "playbackRate")),
-    17: (Struct("<f"), ("tearyStrength",)),
-    21: (Struct("<BBBBI"), ("lookType", "eyeFacialId", "lookParamX", "lookParamY", "lookTarget")),
-    22: (Struct("<II"), ("eyeControlValue", "eyeFacialId")),
+    17: (Struct("<f"), ("playbackRate",)),
+    21: (Struct("<BBBBI"), ("lookType", "speed", "lookParamX", "lookParamY", "lookTarget")),
+    22: (Struct("<II"), ("eyeControlValue", "speed")),
     49: (Struct("<14f12s"), ()),
 }
+TEARY_FACIAL_ID = 1400
+GAZE_SPEEDS = {101: 1., 99: .08}
+DEFAULT_GAZE_SPEED = .34
+
+
+def gaze_speed(code):
+    """Per-update gaze smoothing factor for an op 21 or op 22 speed code (eboot 0x29c80, 0x29d10)."""
+    return GAZE_SPEEDS.get(code & 0xff, DEFAULT_GAZE_SPEED)
 
 
 def _face_section(raw, name):
@@ -61,6 +80,25 @@ def read_presets(raw):
             components.append({"facialId": facial_id, "weight": weight})
         presets[preset_id] = components
     return presets
+
+
+def read_facial_layers(raw):
+    """Read the facial layer records of facial_datas.bin, keyed by facial ID (preset component + 1000).
+
+    Each record is <facialId, type, suppressMask, flags> (loader eboot 0x121cb). The type is the layer role:
+    0 mouth/base face, 1 blink, 3 overlay, 4 teary. suppressMask bit N mutes layers of type N while this
+    layer is active (0x2c200), so mask bit 1 (value 2) stops the blink timer. Flag 0x4 skips the fade-out,
+    0x8 the fade-in, 0x10 exempts the layer from suppression and 0x20 loops it.
+    """
+    table = _face_section(raw, _LAYER_SYMBOL)
+    if len(table) % _LAYER.size or not 0 < len(table) // _LAYER.size <= _MAX_PRESETS:
+        raise ValueError("Invalid SIFAC facial layer record table.")
+    layers = {}
+    for facial_id, kind, mask, flags in _LAYER.iter_unpack(table):
+        if facial_id in layers:
+            raise ValueError("Duplicate SIFAC facial layer.")
+        layers[facial_id] = {"type": kind, "suppressMask": mask, "flags": flags}
+    return layers
 
 
 def _name(raw, offset, *, label):
