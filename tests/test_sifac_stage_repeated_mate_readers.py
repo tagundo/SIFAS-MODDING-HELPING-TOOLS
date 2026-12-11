@@ -11,8 +11,9 @@ from webtools.core import sifac_stage_uv as uv
 
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 _TOOLS = os.environ.get("SIFAC_TOOLS_DIR")
-# Draws of one MATE record with different MESH +0x5e values (house_b, house_c1): not a repeated-name case.
-_CULL_MIXED = {"st019"}
+# Draws of one MATE record with different MESH +0x5e values: not a repeated-name case. MATE index -> the source
+# (DRAW index, MESH +0x5e) pairs; DRAW +4 names the MESH and the 16-byte DRAW payload has no cull field.
+_CULL_MIXED = {"st019": {"house_c1": [(0, 1), (32, 0), (47, 1)], "house_b": [(1, 1), (31, 0), (48, 1)]}}
 
 
 def _mates_and_draws(bml):
@@ -75,15 +76,20 @@ class AllStagesTests(unittest.TestCase):
             self.assertEqual([len(out[name].get("bmlRecords", ())) for name in self.repeated[stage]], [2, 2])
             self.assertTrue(all("payload" not in out[name] for name in self.repeated[stage]))
 
-    def test_cull_reads_every_stage_but_the_mixed_record(self):
+    def test_cull_reads_every_stage(self):
         for stage, members in self.stages.items():
             with self.subTest(stage=stage):
-                if stage in _CULL_MIXED:
-                    with self.assertRaisesRegex(ValueError, "house_b, house_c1"):
-                        cull.read_draw_cull(members["bml"])
+                result = cull.read_draw_cull(members["bml"])
+                out = result["materials"]
+                mixed = {name: entry for name, entry in out.items() if "meshVariants" in entry}
+                self.assertEqual(sorted(mixed), sorted(_CULL_MIXED.get(stage, {})))
+                for name, pairs in _CULL_MIXED.get(stage, {}).items():
                     self.assertNotIn(stage, self.repeated)
-                    continue
-                out = cull.read_draw_cull(members["bml"])["materials"]
+                    self.assertEqual([(row["draw"], row["mesh5e"]) for row in result["draws"] if row["material"] == name],
+                                     pairs)
+                    self.assertEqual(mixed[name], {"draws": len(pairs), "meshVariants": [
+                        {"mesh5e": value, "cull": cull.cull_of(value),
+                         "draws": [draw for draw, other in pairs if other == value]} for value in (0, 1)]})
                 for name in self.repeated.get(stage, ()):
                     # Both records of each repeated name are drawn and agree on MESH +0x5e in the source.
                     self.assertEqual(out[name]["bmlRecords"], self._expected(stage, name))
@@ -92,6 +98,8 @@ class AllStagesTests(unittest.TestCase):
                 for name, entry in out.items():
                     if name not in self.repeated.get(stage, ()):
                         self.assertIsNone(_uses(entry))
+                        if name not in mixed:
+                            self.assertEqual(entry["cull"], cull.cull_of(entry["mesh5e"]))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ _MAX_NODES = 512
 _MAX_TEXTURES = 64
 _MAX_DRAWS = 512
 _MAX_VERTICES = 1_000_000
+_MAX_INFLUENCES = 4
+_WEIGHT_SUM_TOLERANCE = 1e-6
 
 
 def _joint_name(value):
@@ -73,36 +75,40 @@ def _owner(mesh, joint_indices):
 
 
 def _skinned_joints(mesh, joint_indices):
-    """Each vertex's joint for a draw that binds several joints with one full-weight influence per vertex.
+    """Each vertex's authored (joint, weight) influences for a draw that binds several joints.
 
     None for static and rigid draws, and for invalid weights, which keep the unchanged rigid path
-    (``_owner``) and its errors.
+    (``_owner``) and its errors. Each vertex needs one to four weighted joints (a repeated joint adds up, as in
+    the SIFAC hand accessory path) whose authored weights already sum to 1; they are kept as authored, never
+    renormalized or pruned. A one-joint vertex is the single full-weight row of the original adapter.
     """
     if not len(mesh.skin) or len(mesh.skin) != len(mesh.positions):
         return None
     rows = []
     for influences in mesh.skin:
-        positive = []
+        joined = {}
         for joint, weight in influences:
             if joint not in joint_indices or not math.isfinite(weight) or weight < 0:
                 return None
             if weight > 0:
-                positive.append((joint, weight))
-        rows.append(positive)
-    if len({joint for row in rows for joint, _ in row}) < 2:
+                joined[joint] = joined.get(joint, 0.) + weight
+        rows.append(joined)
+    if len({joint for row in rows for joint in row}) < 2:
         return None
-    if any(len(row) != 1 or row[0][1] != 1. for row in rows):
-        raise ValueError("The native stage skinned-draw adapter needs one full-weight joint per vertex.")
-    return [row[0][0] for row in rows]
+    if any(not 1 <= len(row) <= _MAX_INFLUENCES or abs(math.fsum(row.values()) - 1.) > _WEIGHT_SUM_TOLERANCE
+           for row in rows):
+        raise ValueError("The native stage skinned-draw adapter needs one to four weighted joints per vertex "
+                         "whose weights sum to 1.")
+    return [sorted(row.items()) for row in rows]
 
 
 def _skinned_draw(mesh, joints, joint_indices, palette, material, node):
-    """A skinned draw on an identity carrier node: bind-space geometry, the BML inverse binds and 1-weight joints.
+    """A skinned draw on an identity carrier node: bind-space geometry, the BML inverse binds and authored weights.
 
     Noesis stores the vertices after its pre-transform P (``bind_transform``). The authored MTXP matrix M of
     each joint acts on the unbaked vertices, so the Unity bind pose is M * inverse(P) in the Unity basis.
     """
-    bones = sorted(set(joints), key=joint_indices.__getitem__)
+    bones = sorted({joint for row in joints for joint, _ in row}, key=joint_indices.__getitem__)
     if set(bones) - palette.keys():
         raise ValueError("A native stage skinned draw's MTXP palette is missing a weighted joint.")
     unbake = geometry._inverse(geometry._matrix(mesh.bind_transform))
@@ -113,8 +119,8 @@ def _skinned_draw(mesh, joints, joint_indices, palette, material, node):
     return {"node": node, "submesh": _draw(mesh, np.eye(4), material),
             "bones": [joint_indices[bone] for bone in bones],
             "bindPoses": [{f"e{r}{c}": float(bind[r, c]) for r in range(4) for c in range(4)} for bind in binds],
-            "joints": [[offsets[joint], 0, 0, 0] for joint in joints],
-            "weights": [[1., 0., 0., 0.] for _ in joints]}
+            "joints": [[offsets[joint] for joint, _ in row] + [0] * (4 - len(row)) for row in joints],
+            "weights": [[float(weight) for _, weight in row] + [0.] * (4 - len(row)) for row in joints]}
 
 
 def _unit(vectors):
@@ -208,9 +214,11 @@ def build_hierarchy(model, images, *, skinned_draws=False, bind_palettes=None):
     already decoded by the source reader and stay in memory.
 
     ``skinned_draws`` (default off = the previous behaviour, which rejects a draw bound to several joints):
-    a draw whose vertices each have one full-weight joint, over several joints, becomes a ``skinnedDraws``
-    row on its own identity root node (A1): bind-space geometry, its weighted joints, the authored MTXP
-    inverse binds from ``bind_palettes`` ({id(draw): (draw, {joint: MTXP matrix})}) and 1-weight joints.
+    a draw over several joints whose vertices each have one to four weighted joints with authored weights
+    summing to 1 becomes a ``skinnedDraws`` row on its own identity root node (A1): bind-space geometry, its
+    weighted joints, the authored MTXP inverse binds from ``bind_palettes`` ({id(draw): (draw, {joint: MTXP
+    matrix})}) and the authored weights (one full-weight joint per vertex in st011; two blended joints per
+    vertex in the st014, st015 and st105 flags).
     Rigid and static draws keep the unchanged path, including its rigid-binding check.
     """
     meshes = [mesh for mesh in model.submeshes if len(mesh.positions) and len(mesh.triangles)]

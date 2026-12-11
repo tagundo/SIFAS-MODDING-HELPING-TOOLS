@@ -11,8 +11,10 @@ Read-only. The rule is the eboot's (R18 D1c uv trace, eboot 4a4205fe; anchors as
   table 0x63e038 = (0, 2, 1, 0) (0x47b380 -> 0x3e9090, PA_SU_SC_MODE_CNTL bits 0-1; front face CW at 0x3e90a0):
   MESH +0x5e == 0 -> CULL_BACK, any other value -> no culling.
 
-A Unity material carries one cull state, so ``read_draw_cull`` requires one MESH +0x5e value for every draw of a
-material and refuses a material whose draws mix values.
+The cull is per draw (its MESH), not per MATE: the 16-byte DRAW payload holds no cull field, and st019's MATE records
+house_b and house_c1 are drawn through MESH records with +0x5e 0 and 1. A Unity material carries one cull state, so
+``read_draw_cull`` keeps one value for a material only when all its draws agree; a MATE record whose draws differ lists
+them per value (``meshVariants``) instead, so a consumer can split it and no draw is dropped.
 """
 
 from collections import defaultdict
@@ -52,17 +54,30 @@ def _chunks(data):
         offset = (end + 3) & ~3
 
 
+def _record_cull(seen):
+    """The cull of one MATE record's (draw, MESH +0x5e) pairs: one value, or ``meshVariants`` when they differ."""
+    by_value = defaultdict(list)
+    for draw, value in seen:
+        by_value[value].append(draw)
+    if len(by_value) == 1:
+        value, = by_value
+        return {"cull": cull_of(value), "mesh5e": value}
+    return {"meshVariants": [{"mesh5e": value, "cull": cull_of(value), "draws": draws}
+                             for value, draws in sorted(by_value.items())]}
+
+
 def read_draw_cull(data: bytes) -> dict:
     """Return the source cull of every DRAW and of every drawn material of a BML.
 
     ``draws``: one row per DRAW chunk (draw ordinal, mesh ordinal, material name, MESH +0x5e byte, cull).
-    ``materials``: name -> {"cull", "mesh5e" (the one byte value), "draws"}; refuses a MATE record whose draws
-    carry different MESH +0x5e values.
+    ``materials``: name -> {"cull", "mesh5e" (the one byte value), "draws"}. A MATE record whose draws carry
+    different MESH +0x5e values (st019 house_b, house_c1) keeps only the draw count and ``meshVariants``: one
+    {"mesh5e", "cull", "draws" (DRAW indices)} per value, in value order.
 
     A name held by several MATE records (st102-st104; DRAW +0x08 is the MATE index) lists them in source order as
-    {"mate", "draws" (DRAW indices)}: when every drawn record has the same MESH +0x5e value the name keeps that value
-    and ``bmlRecords``; otherwise it keeps only the draw count and ``bmlVariants`` (each drawn record with its own
-    "cull" and "mesh5e"), so no record is dropped.
+    {"mate", "draws" (DRAW indices)}: when every drawn record has the same single MESH +0x5e value the name keeps that
+    value and ``bmlRecords``; otherwise it keeps only the draw count and ``bmlVariants`` (each drawn record with its
+    own "cull" and "mesh5e", or its own ``meshVariants`` when its draws differ), so no record is dropped.
     """
     if not 28 <= len(data) <= _MAX_MODEL_BYTES or data[:8] != b"BML\0\x10\0\0\0":
         raise ValueError("Invalid SIFAC stage BML cull source.")
@@ -91,23 +106,20 @@ def read_draw_cull(data: bytes) -> dict:
         name, value = materials[material], meshes[mesh]
         rows.append({"draw": index, "mesh": mesh, "material": name, "mesh5e": value, "cull": cull_of(value)})
         values[name][material].append((index, value))
-    mixed = sorted(name for name, by_mate in values.items()
-                   if any(len({value for _, value in seen}) != 1 for seen in by_mate.values()))
-    if mixed:
-        raise ValueError("SIFAC stage materials draw with different MESH +0x5e cull values: " + ", ".join(mixed) + ".")
     out = {}
     for name, by_mate in sorted(values.items()):
-        first = {mate: seen[0][1] for mate, seen in by_mate.items()}
+        cull = {mate: _record_cull(seen) for mate, seen in by_mate.items()}
         entry = {"draws": sum(map(len, by_mate.values()))}
-        if len(set(first.values())) == 1:
-            value = next(iter(first.values()))
-            entry = {"cull": cull_of(value), "mesh5e": value, **entry}
+        single = {value.get("mesh5e") for value in cull.values()}
+        if len(single) == 1 and None not in single:
+            entry = {**next(iter(cull.values())), **entry}
+        elif len(mates[name]) == 1:
+            entry.update(next(iter(cull.values())))
         if len(mates[name]) > 1:
             uses = [{"mate": mate, "draws": [draw for draw, _ in by_mate.get(mate, ())]} for mate in mates[name]]
             if "mesh5e" in entry:
                 entry["bmlRecords"] = uses
             else:
-                entry["bmlVariants"] = [{**use, **({"cull": cull_of(first[use["mate"]]), "mesh5e": first[use["mate"]]}
-                                                    if use["mate"] in first else {})} for use in uses]
+                entry["bmlVariants"] = [{**use, **cull.get(use["mate"], {})} for use in uses]
         out[name] = entry
     return {"rule": RULE, "meshes": len(meshes), "draws": rows, "materials": out}

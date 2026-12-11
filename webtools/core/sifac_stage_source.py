@@ -486,7 +486,7 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
     """Read the original PAC into a rigid Unity hierarchy and source take data.
 
     ``skinned_draws`` (default off = the previous behaviour): also read the authored MTXP palettes and return
-    draws bound to several joints with one full-weight joint per vertex as ``skinnedDraws``
+    draws bound to several joints with one to four authored weights per vertex (summing to 1) as ``skinnedDraws``
     (``sifac_native_stage.build_hierarchy``, A1).
 
     ``bc7_reserved`` (default ``"pillow"`` = the previous behaviour; A12b): the reserved-mode BC7 block rule of the

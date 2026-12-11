@@ -63,12 +63,18 @@ class ReadDrawCullTests(unittest.TestCase):
         out = cull.read_draw_cull(_bml(["m"], [1, 1, 1], [(0, 0, 0), (0, 1, 0), (0, 2, 0)]))
         self.assertEqual(out["materials"], {"m": {"cull": "none", "mesh5e": 1, "draws": 3}})
 
-    def test_mixed_values_on_one_material_are_refused(self):
-        with self.assertRaisesRegex(ValueError, "different MESH \\+0x5e cull values: m0"):
-            cull.read_draw_cull(_bml(["m0", "m1"], [0, 1, 0], [(0, 0, 0), (0, 1, 0), (0, 2, 1)]))
-        # two non-zero values are both "no culling", but the rule keeps one stored value per material
-        with self.assertRaisesRegex(ValueError, "different MESH"):
-            cull.read_draw_cull(_bml(["m0"], [1, 2], [(0, 0, 0), (0, 1, 0)]))
+    def test_mixed_values_on_one_material_are_kept_per_value(self):
+        # The cull is the draw's MESH byte (DRAW +4), so one MATE record can be drawn culled and unculled (st019).
+        out = cull.read_draw_cull(_bml(["m0", "m1"], [0, 1, 0], [(0, 0, 0), (0, 1, 0), (0, 2, 1)]))
+        self.assertEqual(out["materials"]["m0"], {"draws": 2, "meshVariants": [
+            {"mesh5e": 0, "cull": "back", "draws": [0]}, {"mesh5e": 1, "cull": "none", "draws": [1]}]})
+        self.assertEqual(out["materials"]["m1"], {"cull": "back", "mesh5e": 0, "draws": 1})
+        self.assertEqual([(row["draw"], row["mesh"], row["cull"]) for row in out["draws"]],
+                         [(0, 0, "back"), (1, 1, "none"), (2, 2, "back")])
+        # two non-zero values are both "no culling", but each stored value keeps its own draws
+        out = cull.read_draw_cull(_bml(["m0"], [2, 1, 2], [(0, 0, 0), (0, 1, 0), (0, 2, 0)]))
+        self.assertEqual(out["materials"]["m0"], {"draws": 3, "meshVariants": [
+            {"mesh5e": 1, "cull": "none", "draws": [1]}, {"mesh5e": 2, "cull": "none", "draws": [0, 2]}]})
 
     def test_invalid_records_are_refused(self):
         for bml in (_bml(["m"], [0], [(0, 1, 0)]), _bml(["m"], [0], [(0, 0, 1)]),
@@ -130,10 +136,12 @@ class RepeatedMateNameTests(unittest.TestCase):
             {"mate": 1, "draws": [1, 2], "cull": cull.cull_of(1), "mesh5e": 1},
             {"mate": 2, "draws": []}]})
 
-    def test_mixed_values_within_one_record_are_still_refused(self):
-        with self.assertRaisesRegex(ValueError, "different MESH"):
-            cull.read_draw_cull(_bml(["m", "m"], [0, 1], [(0, 0, 0), (0, 1, 0)]))
-
+    def test_mixed_values_within_one_record_are_kept_in_its_variant(self):
+        out = cull.read_draw_cull(_bml(["m", "m"], [0, 1, 1], [(0, 0, 0), (0, 1, 0), (0, 2, 1)]))
+        self.assertEqual(out["materials"]["m"], {"draws": 3, "bmlVariants": [
+            {"mate": 0, "draws": [0, 1], "meshVariants": [{"mesh5e": 0, "cull": "back", "draws": [0]},
+                                                          {"mesh5e": 1, "cull": "none", "draws": [1]}]},
+            {"mate": 1, "draws": [2], "cull": "none", "mesh5e": 1}]})
 
 if __name__ == "__main__":
     unittest.main()

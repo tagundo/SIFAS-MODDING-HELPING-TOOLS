@@ -195,8 +195,8 @@ class NativeSifacStageSkinnedDrawTests(unittest.TestCase):
         self.assertEqual(skinned["skinnedDraws"], [])
         self.assertEqual(skinned["coverage"], {**default["coverage"], "skinnedDraws": 0})
         self.assertNotIn("skinnedDraws", default)
-        model.submeshes[0].skin[1] = [(8, .5), (2, .5)]  # blended, still one draw: the rigid check is unchanged
-        with self.assertRaisesRegex(ValueError, "one full-weight joint per vertex"):
+        model.submeshes[0].skin[1] = [(8, .5), (2, .25)]  # blended, still one draw: the rigid check is unchanged
+        with self.assertRaisesRegex(ValueError, "one to four weighted joints per vertex"):
             sifac_native_stage.build_hierarchy(model, {"Paint": png}, skinned_draws=True)
 
     def test_skinned_row_reproduces_the_engine_skin_at_rest_and_in_motion(self):
@@ -231,7 +231,7 @@ class NativeSifacStageSkinnedDrawTests(unittest.TestCase):
                 engine = pose[joint] @ files[joint] @ np.append(raw[vertex], 1.)
                 np.testing.assert_allclose(skinned, _AXIS @ engine, atol=1e-12)
 
-    def test_skinned_draws_need_one_full_weight_joint_and_an_authored_palette(self):
+    def test_skinned_draws_need_one_to_four_unit_sum_joints_and_an_authored_palette(self):
         model, palettes, *_ = _skinned_fixture()
         draw = model.submeshes[0]
         with self.assertRaisesRegex(ValueError, "unambiguous authored MTXP palette"):
@@ -242,11 +242,15 @@ class NativeSifacStageSkinnedDrawTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing a weighted joint"):
             sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes={
                 id(draw): (draw, {8: palettes[id(draw)][1][8]})})
-        for influences in ([(8, .5), (9, .5)], [(9, .5)], [], [(8, 1.), (8, 1.)]):
+        model.bones += [NS(index=index, parent_index=9, name=f"C{index}", local_matrix=NS(m=np.eye(4)))
+                        for index in (10, 11, 12)]
+        five = [(2, .2), (8, .2), (9, .2), (10, .2), (11, .2)]  # st003 kamome has five-joint vertices
+        for influences in ([(9, .5)], [], [(8, 1.), (8, 1.)], [(8, .3), (9, .6)], five):
             draw.skin[1] = influences
-            with self.assertRaisesRegex(ValueError, "one full-weight joint per vertex"):
+            with self.assertRaisesRegex(ValueError, "one to four weighted joints per vertex whose weights sum to 1"):
                 sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
         draw.skin[1] = [(8, float("nan"))]  # invalid weights keep the rigid path's own error
+        model.bones = model.bones[:3]
         with self.assertRaisesRegex(ValueError, "invalid joint weights"):
             sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
 
@@ -287,6 +291,28 @@ class SourceBindPaletteTests(unittest.TestCase):
         self.assertEqual([palettes[id(draw)] for draw in draws[:4]],
                          [(draws[0], {8: "m8", 9: "m9"}), (draws[1], None), (draws[2], None), (draws[3], None)])
 
+    def test_blended_vertices_keep_their_authored_weights_and_skin_linearly(self):
+        """st014/st015/st105 flags: two joints per seam vertex (0.3/0.7, 0.25/0.75, ...), summing to 1."""
+        model, palettes, raw, worlds, files = _skinned_fixture()
+        draw = model.submeshes[0]
+        draw.skin[1] = [(9, .7), (8, .3)]
+        draw.skin[3] = [(8, .25), (9, 0.), (8, .5), (9, .25)]  # a repeated joint adds up
+        row, = sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)["skinnedDraws"]
+        self.assertEqual(row["bones"], [1, 2])
+        self.assertEqual(row["joints"], [[0, 0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]])
+        self.assertEqual(row["weights"], [[1., 0., 0., 0.], [.3, .7, 0., 0.], [1., 0., 0., 0.], [.75, .25, 0., 0.]])
+        binds = [np.asarray([[bind[f"e{r}{c}"] for c in range(4)] for r in range(4)]) for bind in row["bindPoses"]]
+        positions = np.column_stack((row["submesh"]["positions"], np.ones(4)))
+        bend = _transform((.1, -.2, .3), _unit(np.asarray((.3, -.2, .1, 1.))), (1., 1.1, .9))
+        pose = {8: worlds[8] @ bend}
+        pose[9] = pose[8] @ np.linalg.inv(worlds[8]) @ worlds[9] @ bend
+        for vertex in range(4):
+            unity = sum(weight * (_AXIS @ pose[(8, 9)[joint]] @ _AXIS) @ binds[joint] @ positions[vertex]
+                        for joint, weight in zip(row["joints"][vertex], row["weights"][vertex]) if weight)
+            engine = sum(weight * pose[joint] @ files[joint] @ np.append(raw[vertex], 1.)
+                         for joint, weight in draw.skin[vertex] if weight)
+            np.testing.assert_allclose(unity, _AXIS @ engine, atol=1e-12)
+
 
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 
@@ -319,3 +345,34 @@ class SourceSkinnedFlagTests(unittest.TestCase):
         for bone, bind in zip(row["bones"], row["bindPoses"]):
             matrix = np.asarray([[bind[f"e{r}{c}"] for c in range(4)] for r in range(4)])
             self.assertLess(np.abs(matrix @ worlds[bone] - np.eye(4)).max(), 2e-5)
+
+
+@unittest.skipUnless(_PACS, "Set SIFAC_TEST_STAGE_PAC_DIR (and SIFAC_TOOLS_DIR) to the original stage PAC folder.")
+class SourceBlendedFlagTests(unittest.TestCase):
+    """st014, st015, st105 flags_mt: draws over several joints with two authored weights on the seam vertices."""
+
+    # stage -> per skinned draw (vertices, weighted joints, vertices with two weights)
+    EXPECTED = {"st014": [(479, 8, 33), (479, 8, 33)], "st015": [(900, 2, 60), (463, 2, 30), (463, 2, 30)],
+                "st105": [(895, 2, 58), (900, 2, 60), (895, 2, 58), (900, 2, 60)]}
+
+    def test_blended_flags_load_as_skinned_draws_with_their_authored_weights(self):
+        for name, expected in self.EXPECTED.items():
+            with self.subTest(stage=name):
+                path = Path(_PACS) / f"{name}.pac"
+                with self.assertRaisesRegex(ValueError, "rigidly bound"):
+                    sifac_stage_source.load_native(path)
+                stage = sifac_stage_source.load_native(path, skinned_draws=True)
+                materials = stage["hierarchy"]["materials"]
+                rows = stage["skinnedDraws"]
+                self.assertEqual({materials[row["submesh"]["material"]]["name"] for row in rows}, {"flags_mt"})
+                weights = [np.asarray(row["weights"]) for row in rows]
+                self.assertEqual([(len(row["submesh"]["positions"]), len(row["bones"]),
+                                   int(((weight > 0).sum(axis=1) == 2).sum())) for row, weight in zip(rows, weights)],
+                                 expected)
+                for weight in weights:
+                    self.assertLessEqual(np.abs(weight.sum(axis=1) - 1).max(), 1e-6)
+                    self.assertTrue(((weight > 0).sum(axis=1) <= 2).all())
+
+    def test_st003_five_joint_vertices_are_still_refused(self):
+        with self.assertRaisesRegex(ValueError, "one to four weighted joints per vertex"):
+            sifac_stage_source.load_native(Path(_PACS) / "st003.pac", skinned_draws=True)
