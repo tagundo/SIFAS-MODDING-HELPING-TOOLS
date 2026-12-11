@@ -609,9 +609,21 @@
       mesh.visible = true;
     }
 
+    // A laser attachment is a joint name prefix: the loader (0x22c2e0) creates one emitter for every stage joint
+    // whose name starts with it, and none when no joint does. Draw nodes (meshes) are not joints.
+    function anchorsOf(attachment) {
+      const anchors = [];
+      if (typeof attachment === "string" && attachment) {
+        basis.traverse(node => {
+          if (node !== basis && !node.isMesh && node.name.startsWith(attachment)) anchors.push(node);
+        });
+      }
+      return anchors;
+    }
+
     return {
       update(time, project) {
-        for (const fixture of fixtures.values()) if (fixture) fixture.mesh.visible = false;
+        for (const group of fixtures.values()) for (const fixture of group) fixture.mesh.visible = false;
         for (const track of project.tracks || []) {
           if (track.sourceFormat !== "sifac-stage-program" || track.muted) continue;
           const event = track.events.find(row => Number.isInteger(row.values?.laserIndex) &&
@@ -619,22 +631,20 @@
           if (!event) continue;
           const key = `${event.values.laserIndex}:${event.stageSourceCue?.attachment}`;
           if (!fixtures.has(key)) {
-            const anchor = basis.getObjectByName(event.stageSourceCue?.attachment);
             const config = configs.get(event.values.laserIndex);
-            if (!anchor || !config) fixtures.set(key, null);
-            else {
+            fixtures.set(key, config ? anchorsOf(event.stageSourceCue?.attachment).map(anchor => {
               const mesh = beamMesh(T, config);
               mesh.visible = false;
               effects.add(mesh);
-              fixtures.set(key, { anchor, config, mesh });
-            }
+              return { anchor, config, mesh };
+            }) : []);
           }
-          const fixture = fixtures.get(key);
-          if (fixture) updateFixture(fixture, time - event.start + number(event.values.clipIn, 0));
+          const elapsed = time - event.start + number(event.values.clipIn, 0);
+          for (const fixture of fixtures.get(key)) updateFixture(fixture, elapsed);
         }
       },
       dispose() {
-        for (const fixture of fixtures.values()) if (fixture) {
+        for (const group of fixtures.values()) for (const fixture of group) {
           effects.remove(fixture.mesh);
           fixture.mesh.geometry.dispose();
           fixture.mesh.material.dispose();

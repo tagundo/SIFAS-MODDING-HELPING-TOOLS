@@ -47,18 +47,50 @@ def decode_texture(raw, *, decoder=None):
             "sourceSha256": hashlib.sha256(raw).hexdigest(), "rgbaSha256": hashlib.sha256(texture.rgba).hexdigest()}
 
 
-def _joint_paths(hierarchy):
-    paths = []
-    names = {}
-    for index, node in enumerate(hierarchy["nodes"]):
+def _engine_joints(hierarchy):
+    """Return the stage joints as (name, Unity path) pairs in the order the engine's loaders test them.
+
+    The kind-2 laser loader 0x22c2e0 (and the kind-3 light loader 0x22c470) walks the stage model's joint
+    array model+0x1c0 (count u16 at model+0x1c8, stride 0xf0) from index 0 upwards. That array is indexed by
+    the BML NODE ordinal (a DRAW's u16 node selects [model+0x1c0] + node * 0xf0 at 0x460518), so the engine
+    order is the NODE table order. ``sifac_native_stage.build_hierarchy`` lists the joints breadth-first and
+    keeps siblings in NODE order, so its depth-first pre-order is the NODE order whenever the table is written
+    subtree by subtree. That holds for every kind-2 and kind-3 prefix match set of the 30 PS4 stages (st003,
+    st011, st014, st015 and st105 interleave extra roots elsewhere in their tables); the breadth-first list
+    order does not (st001 record 33, st002 record 40, st101 record 20, st111 record 70).
+    """
+    nodes = hierarchy["nodes"]
+    paths, children, roots = [], [[] for _ in nodes], []
+    for index, node in enumerate(nodes):
         name, parent = node["name"], node.get("parent")
         if (not isinstance(name, str) or not name or "/" in name or "\\" in name
                 or parent is not None and (type(parent) is not int or not 0 <= parent < index)):
             raise ValueError("The stage laser emitter hierarchy is invalid.")
-        path = name if parent is None else paths[parent] + "/" + name
-        paths.append(path)
-        names.setdefault(name, []).append(path)
-    return names
+        paths.append(name if parent is None else paths[parent] + "/" + name)
+        (roots if parent is None else children[parent]).append(index)
+    order, pending = [], roots[::-1]
+    while pending:
+        index = pending.pop()
+        order.append(index)
+        pending.extend(children[index][::-1])
+    return [(nodes[index]["name"], paths[index]) for index in order]
+
+
+def _attachment_joints(attachment, joints):
+    """The joints a kind-2 laser or kind-3 light attachment binds, in engine order.
+
+    The loaders compare strncmp(joint name, attachment, strlen(attachment)) == 0 (0x22c363 for lasers,
+    0x22c513 for lights) for every joint and create one emitter or light per match, so the attachment is a
+    name prefix: st015 record 3 'locate_ef_laser_' binds locate_ef_laser_001, 002, 004 and 003. No match
+    creates nothing and is not an error (0x22e550 then loops over an empty emitter list).
+    """
+    return [(name, path) for name, path in joints if name.startswith(attachment)]
+
+
+def _emitter_name(label, ordinal, count):
+    """Name the emitter of one matched joint: the lane label for a single match (the names every exact match
+    already had), else '<label>#<n>' with n counting the lane's matches from 1 in engine joint order."""
+    return label if count == 1 else f"{label}#{ordinal + 1}"
 
 
 def parse_laser_color_palette(character_params):
@@ -79,6 +111,11 @@ def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempo
     Supply original character parameters and both controller indices to resolve
     selector-1, apply-mode-2 laser colors. Calls without them retain the
     authored LSB colors.
+
+    A laser attachment is a joint name prefix (``_attachment_joints``): a lane gets one emitter per matching
+    joint, in engine joint order (``_engine_joints``), all with the lane's preset and spans. A lane with one
+    match keeps the lane label as its emitter name; several matches are named '<label>#1', '<label>#2', ...
+    A lane whose attachment matches no joint gets no emitter, as in the engine.
     """
     palette = None
     if character_params is not None or controller_palette is not None:
@@ -90,7 +127,7 @@ def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempo
     records = {row["index"]: row for row in sifac_stage_lighting.parse_stage_laser_data(lasers)["records"]}
     lanes = sifac_stage_program.compile_cues(timeline, source, audio_lead=audio_lead, tempos=tempos,
                                             source_id="laser", duration=duration)
-    paths = _joint_paths(hierarchy)
+    joints = _engine_joints(hierarchy)
     emitters, presets, palette_presets = [], {}, {}
     next_preset = max(records, default=-1) + 1
     for lane in lanes:
@@ -98,10 +135,9 @@ def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempo
         if not events:
             continue
         identity = events[0]["values"]["laserIndex"]
-        attachment = events[0]["stageSourceCue"]["attachment"]
-        matches = paths.get(attachment, [])
-        if len(matches) != 1:
-            raise ValueError(f"The stage needs one laser emitter named {attachment}.")
+        matches = _attachment_joints(events[0]["stageSourceCue"]["attachment"], joints)
+        if not matches:
+            continue
         target = identity
         color_source = {}
         if palette is not None:
@@ -135,9 +171,11 @@ def compile_schedule(timeline, gimmicks, lasers, hierarchy, *, audio_lead, tempo
             if palette is not None:
                 preset.update(color=rgba, farAlpha=rgba[3])
             presets[target] = preset
-        emitters.append({"name": lane["label"], "path": matches[0], "preset": target, **color_source,
-                         "spans": [{"start": event["start"], "end": event["start"] + event["duration"],
-                                    "phase": event["values"]["clipIn"]} for event in events]})
+        for ordinal, (_, path) in enumerate(matches):
+            emitters.append({"name": _emitter_name(lane["label"], ordinal, len(matches)), "path": path,
+                             "preset": target, **color_source,
+                             "spans": [{"start": event["start"], "end": event["start"] + event["duration"],
+                                        "phase": event["values"]["clipIn"]} for event in events]})
     return {"fps": _FPS, "presets": presets, "emitters": emitters}
 
 

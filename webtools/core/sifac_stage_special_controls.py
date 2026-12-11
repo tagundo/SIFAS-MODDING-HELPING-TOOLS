@@ -79,7 +79,15 @@ def decode_spotlight_fields(row):
 
 
 def spotlight_bindings(effect, node_names, material_names):
-    """Resolve the GMK prefix to the same stage attachment rows as the original."""
+    """Resolve the GMK prefix to the same stage attachment rows as the original.
+
+    The kind-3 loader 0x22c470 walks the stage joints in NODE table order and creates one light for every joint
+    whose name starts with the attachment (strncmp with the attachment's length, 0x22c513), so pass
+    ``node_names`` in NODE order (``load_native`` passes ``model.bones``). No match creates no light. The
+    material is looked up from the joint name's 'spotlight_gimmick' suffix (strstr 0x22c53f); the engine takes
+    the first stage material whose name starts with that suffix (0x22c580). On all 30 PS4 stages that is the
+    material this exact-name lookup returns (with ``load_native``'s source material names).
+    """
     prefix = effect.get("attachment")
     if effect.get("kind") != 3 or not prefix:
         return []

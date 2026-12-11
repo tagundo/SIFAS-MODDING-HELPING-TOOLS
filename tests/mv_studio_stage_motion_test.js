@@ -255,4 +255,28 @@ assert(!laser.visible);
 lasers.dispose();
 assert.equal(rays.children.length, 0);
 
+// A laser attachment is a joint name prefix: one beam per matching joint, none for a draw or without a match.
+const prefixStage = new T.Group(), prefixBasis = new T.Group(), prefixRays = new T.Group();
+prefixBasis.name = "Stage";
+prefixStage.add(prefixBasis);
+for (const name of ["locate_ef_laser_001", "locate_ef_laser_002", "locate_ef_lase"]) {
+  const joint = new T.Group();
+  joint.name = name;
+  prefixBasis.add(joint);
+}
+const draw = new T.Mesh(new T.BufferGeometry(), new T.MeshBasicMaterial());
+draw.name = "locate_ef_laser_draw";
+prefixBasis.children[0].add(draw);
+const prefixLasers = sifacLasers(T, prefixStage, prefixRays, [{ index: 3, beam }]);
+const prefixCue = attachment => ({ tracks: [{ sourceFormat: "sifac-stage-program", events: [{ start: 1, duration: 2,
+  values: { laserIndex: 3 }, stageSourceCue: { attachment } }] }] });
+prefixLasers.update(1, prefixCue("locate_ef_laser_"));
+assert.equal(prefixRays.children.length, 2);
+assert(prefixRays.children.every(mesh => mesh.visible));
+prefixLasers.update(1, prefixCue("locate_ef_laser_9"));
+assert.equal(prefixRays.children.length, 2);
+assert(prefixRays.children.every(mesh => !mesh.visible));
+prefixLasers.dispose();
+assert.equal(prefixRays.children.length, 0);
+
 console.log("Native stage motion: packed curves, handedness, visibility, zero-length assets and extrapolation.");

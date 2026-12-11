@@ -42,6 +42,17 @@ class StageSpecialControlTests(unittest.TestCase):
         self.assertEqual(matches, [{"anchor": "fixture_spotlight_gimmick_10", "material": None},
                                    {"anchor": "fixture_spotlight_gimmick_11", "material": "spotlight_gimmick_11"}])
 
+    def test_spotlight_binds_one_light_per_prefix_joint_in_node_order_and_none_without_a_match(self):
+        effect = _spotlight()
+        effect["attachment"] = "locate_ef_spotlight_gimmick_0"
+        nodes = ["locate_ef_spotlight_gimmick_024", "locate_ef_spotlight_gimmick_001", "locate_ef_spotlight_gimmick_0",
+                 "Locate_ef_spotlight_gimmick_002", "locate_ef_spotlight_gimmick_1"]
+        self.assertEqual([row["anchor"] for row in controls.spotlight_bindings(effect, nodes, [])],
+                         ["locate_ef_spotlight_gimmick_024", "locate_ef_spotlight_gimmick_001",
+                          "locate_ef_spotlight_gimmick_0"])
+        effect["attachment"] = "gk_deco_circle_lens"  # st102 record 1: no stage joint carries it
+        self.assertEqual(controls.spotlight_bindings(effect, nodes, []), [])
+
     def test_spotlight_reactivation_keeps_source_clip_phase_and_model_binding(self):
         effect = _spotlight()
         events = [{"id": "a", "start": 10., "duration": 5., "stageSourceCue": effect,

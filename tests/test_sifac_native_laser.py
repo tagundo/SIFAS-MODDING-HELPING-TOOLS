@@ -1,15 +1,17 @@
 """Authored inputs for native SIFAC ray topology, texture and stage cues."""
 
-from copy import deepcopy
 import hashlib
 import math
+import os
+from pathlib import Path
 import struct
 import unittest
+import zipfile
 
 from test_sifac_stage_cues import _gimmicks
 from test_sifac_stage_lighting import _blbn
 from test_sifac_stage_program import _timeline
-from webtools.core import sifac_native_laser as laser, sifac_stage_source
+from webtools.core import sifac_native_laser as laser, sifac_native_stage, sifac_stage_cues, sifac_stage_source
 
 
 def _pac(name, tag, content):
@@ -130,16 +132,65 @@ class NativeLaserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid SIFAC character laser color palette"):
             laser.parse_laser_color_palette(bytes(invalid))
 
-    def test_rejects_ambiguous_emitter_or_nonstandard_lsb(self):
+    def test_exact_single_match_keeps_the_lane_label_as_emitter_name(self):
+        schedule = laser.compile_schedule(*_sources(), audio_lead=2400, tempos=[(0, 300000)], duration=10)
+        self.assertEqual([(row["name"], row["path"]) for row in schedule["emitters"]],
+                         [("fixture_effect", "Stage/LaserBox/fixture_anchor")])
         timeline, gimmicks, lsb, rig = _sources()
-        repeated = deepcopy(rig)
-        repeated["nodes"].append({"name": "fixture_anchor", "parent": 0})
+        rig["nodes"].append({"name": "other_anchor", "parent": 1})  # not a prefix match: still one emitter
+        self.assertEqual(laser.compile_schedule(timeline, gimmicks, lsb, rig, audio_lead=2400, tempos=[(0, 300000)],
+                                                duration=10), schedule)
+
+    def test_attachment_is_a_joint_prefix_with_one_emitter_per_joint_in_engine_order(self):
+        timeline, gimmicks, lsb, _ = _sources()
+        # The st001 record 33 layout, listed breadth first as build_hierarchy does. The NODE table (engine order)
+        # is depth first, so the engine order is 001, 004, 003, 002, not the list order 004, 003, 001, 002.
+        rig = {"nodes": [{"name": "Stage"}, {"name": "LaserBeam", "parent": 0},
+                         {"name": "fixture_anchors", "parent": 0}, {"name": "fixture_ancho", "parent": 0},
+                         {"name": "LaserBox_mesh001", "parent": 1}, {"name": "fixture_anchor_004", "parent": 1},
+                         {"name": "fixture_anchor_003", "parent": 1}, {"name": "LaserBox_mesh002", "parent": 1},
+                         {"name": "fixture_anchor_001", "parent": 4}, {"name": "fixture_anchor_002", "parent": 7}]}
         options = {"audio_lead": 2400, "tempos": [(0, 300000)], "duration": 10}
-        with self.assertRaisesRegex(ValueError, "one laser emitter"):
-            laser.compile_schedule(timeline, gimmicks, lsb, repeated, **options)
+        single = laser.compile_schedule(*_sources(), **options)
+        schedule = laser.compile_schedule(timeline, gimmicks, lsb, rig, **options)
+        self.assertEqual([(row["name"], row["path"]) for row in schedule["emitters"]], [
+            ("fixture_effect#1", "Stage/LaserBeam/LaserBox_mesh001/fixture_anchor_001"),
+            ("fixture_effect#2", "Stage/LaserBeam/fixture_anchor_004"),
+            ("fixture_effect#3", "Stage/LaserBeam/fixture_anchor_003"),
+            ("fixture_effect#4", "Stage/LaserBeam/LaserBox_mesh002/fixture_anchor_002"),
+            ("fixture_effect#5", "Stage/fixture_anchors"),
+        ])
+        self.assertEqual(schedule["presets"], single["presets"])
+        for row in schedule["emitters"]:
+            self.assertEqual((row["preset"], row["spans"]), (single["emitters"][0]["preset"],
+                                                             single["emitters"][0]["spans"]))
+
+    def test_repeated_joint_names_each_get_an_emitter(self):
+        timeline, gimmicks, lsb, rig = _sources()
+        rig["nodes"].append({"name": "fixture_anchor", "parent": 0})
+        schedule = laser.compile_schedule(timeline, gimmicks, lsb, rig, audio_lead=2400, tempos=[(0, 300000)],
+                                          duration=10)
+        self.assertEqual([(row["name"], row["path"]) for row in schedule["emitters"]],
+                         [("fixture_effect#1", "Stage/LaserBox/fixture_anchor"),
+                          ("fixture_effect#2", "Stage/fixture_anchor")])
+
+    def test_attachment_without_a_matching_joint_creates_no_emitter(self):
+        timeline, gimmicks, lsb, _ = _sources()
+        rig = {"nodes": [{"name": "Stage"}, {"name": "fixture_ancho", "parent": 0},
+                         {"name": "Fixture_anchor", "parent": 0}, {"name": "x_fixture_anchor", "parent": 0}]}
+        options = {"audio_lead": 2400, "tempos": [(0, 300000)], "duration": 10}
+        self.assertEqual(laser.compile_schedule(timeline, gimmicks, lsb, rig, **options),
+                         {"fps": 60, "presets": {}, "emitters": []})
+        # No emitter needs no preset: an unsupported preset of an unbound lane is not an error either.
+        invalid, _ = _blbn({"s_laser_datas": bytes(84)})
+        self.assertEqual(laser.compile_schedule(timeline, gimmicks, bytes(invalid), rig, **options)["emitters"], [])
+
+    def test_rejects_nonstandard_lsb(self):
+        timeline, gimmicks, _, rig = _sources()
         invalid, _ = _blbn({"s_laser_datas": bytes(84)})
         with self.assertRaisesRegex(ValueError, "unsupported laser preset"):
-            laser.compile_schedule(timeline, gimmicks, bytes(invalid), rig, **options)
+            laser.compile_schedule(timeline, gimmicks, bytes(invalid), rig, audio_lead=2400, tempos=[(0, 300000)],
+                                   duration=10)
 
     def test_reads_exact_btx_rgba_from_nested_common_texture_pac(self):
         try:
@@ -156,6 +207,71 @@ class NativeLaserTests(unittest.TestCase):
         self.assertEqual(result["rgbaSha256"], hashlib.sha256(bytes(range(1, 17))).hexdigest())
         with self.assertRaisesRegex(ValueError, "incomplete pixels"):
             laser.read_texture(_pac(b"laserbeam1", b"tex\0", raw[:-1]))
+
+
+_SONGS = os.environ.get("SIFAC_TEST_SONG_ARCHIVE")
+_STAGES = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+_REAL = bool(_SONGS and Path(_SONGS).is_file() and _STAGES and Path(_STAGES).is_dir()
+             and os.environ.get("SIFAC_TOOLS_DIR"))
+
+
+def _stage_controls(name):
+    raw, _ = sifac_stage_source._read_pac(Path(_STAGES) / f"{name}.pac", None)
+    native, bmarc, *_ = sifac_stage_source.decoder_modules()
+    packs = sifac_stage_source._arc(raw, native)
+    return sifac_stage_source._arc(packs["data.pac"], native), sifac_stage_source._stage_model(packs, native, bmarc)
+
+
+@unittest.skipUnless(_REAL, "Set SIFAC_TEST_SONG_ARCHIVE, SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class OriginalLaserAttachmentTests(unittest.TestCase):
+    def test_st015_record_3_binds_four_emitters_for_0510(self):
+        try:
+            from tests import sifac_unit_real_data as real
+        except ImportError:  # pragma: no cover - run from the tests folder
+            import sifac_unit_real_data as real
+        controls, _ = _stage_controls("st015")
+        record, = [row for row in sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"]) if row["id"] == 3]
+        self.assertEqual((record["kind"], record["attachment"], record["index"]), (2, "locate_ef_laser_", 4))
+        stage = sifac_stage_source.load_native(Path(_STAGES) / "st015.pac", skinned_draws=True)
+        with zipfile.ZipFile(_SONGS) as archive:
+            timeline, lead, tempos, _, _ = real.song_inputs(archive, "0510")
+        schedule = laser.compile_schedule(timeline, controls["gimmick_data.gmk"], controls["laser_data.lsb"],
+                                          stage["hierarchy"], audio_lead=lead, tempos=tempos, duration=3600)
+        self.assertEqual([(row["name"], row["path"].rsplit("/", 1)[1], row["preset"]) for row in schedule["emitters"]],
+                         [(f"{record['name']}#{n}", f"locate_ef_laser_00{joint}", 4)
+                          for n, joint in enumerate((1, 2, 4, 3), 1)])
+        self.assertEqual(len({row["path"] for row in schedule["emitters"]}), 4)
+        self.assertEqual(list(schedule["presets"]), [4])
+
+    def test_laser_and_light_attachments_bind_every_prefix_joint_in_node_order(self):
+        """The 30 PS4 stages: compile_schedule's joint order is the NODE table order of every kind-2 and kind-3
+        prefix match set, and the 24 kind-2 rows that bind more joints than an exact name match are research
+        r18 CB9's (exact match binds none of them)."""
+        more = {}
+        for path in sorted(Path(_STAGES).glob("st*.pac")):
+            controls, model = _stage_controls(path.stem)
+            bones = sorted(model.bones, key=lambda bone: bone.index)
+            nodes, positions, _ = sifac_native_stage._joints(model.bones)
+            unity = []
+            for node in nodes:
+                unity.append(node["name"] if node["parent"] is None else f"{unity[node['parent']]}/{node['name']}")
+            joints = laser._engine_joints({"nodes": nodes})
+            for row in sifac_stage_cues.parse_gimmick_data(controls["gimmick_data.gmk"]):
+                if row["kind"] not in (2, 3) or not row["attachment"]:
+                    continue
+                expected = [unity[positions[bone.index]] for bone in bones if bone.name.startswith(row["attachment"])]
+                found = [path for _, path in laser._attachment_joints(row["attachment"], joints)]
+                self.assertEqual(found, expected, (path.stem, row["id"]))
+                exact = sum(bone.name == row["attachment"] for bone in bones)
+                if row["kind"] == 2 and len(found) > exact:
+                    self.assertEqual(exact, 0)
+                    more[path.stem, row["id"]] = len(found)
+        self.assertEqual(more, {
+            ("st001", 33): 4, ("st002", 50): 4, ("st013", 50): 3, ("st013", 51): 4, ("st013", 52): 3,
+            ("st013", 53): 4, ("st015", 3): 4, ("st017", 33): 4, ("st017", 34): 2, ("st017", 35): 2,
+            ("st017", 36): 2, ("st017", 37): 2, ("st019", 2): 6, ("st019", 3): 6, ("st101", 12): 15,
+            ("st101", 13): 15, ("st106", 100): 2, ("st106", 101): 1, ("st106", 102): 1, ("st108", 12): 2,
+            ("st110", 12): 4, ("st111", 10): 4, ("st111", 12): 3, ("st111", 14): 3})
 
 
 if __name__ == "__main__":
