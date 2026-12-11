@@ -3,7 +3,8 @@
 The always-run tests build synthetic effects and check each module mapping and its ledger class.
 With SIFAC_TEST_EFFECT_PAC_DIR (the original ef.pac / ef2.pac directory) and SIFAC_TEST_STAGE_PAC_DIR
 (the original stNNN.pac files), every effect the 30 stages call is compiled: every node must get a
-ledger class and the counts by class are pinned.
+ledger class, the counts by class are pinned, and so are the class and one reason of a sample of
+nodes that covers each class and each mapping fixed after review.
 """
 import json
 import math
@@ -609,12 +610,32 @@ class StageEffectTests(unittest.TestCase):
     # 30 continuous emitters whose rate adds particles are approximate by one tick (0x4d5ea9 / 0x4d5fcc).
     CLASS_COUNTS = {"exact": 3, "approximate": 279, "impossible": 37}
 
+    # (effect number, node index) -> (node class, a ledger reason fragment with that item's class)
+    NODE_PINS = {
+        (38, 0): (sh.APPROXIMATE, sh.APPROXIMATE, "raw curve time u"),      # colour mode 4, length-0 color_g
+        (147, 0): (sh.EXACT, sh.EXACT, "one-frame emitter"),
+        (147, 3): (sh.EXACT, None, None),
+        (147, 4): (sh.EXACT, None, None),
+        (185, 1): (sh.APPROXIMATE, sh.APPROXIMATE, "every rate particle is born 1/60 s early"),
+        (185, 10): (sh.APPROXIMATE, sh.EXACT, "negative width kept as is"),
+        (132, 9): (sh.APPROXIMATE, sh.APPROXIMATE, "finite emitter"),
+        (7, 4): (sh.APPROXIMATE, sh.APPROXIMATE, "rec 0x143c at 0x4d9e2f"),
+        (5, 0): (sh.APPROXIMATE, sh.APPROXIMATE, "3D rotation"),
+        (1, 0): (sh.APPROXIMATE, sh.APPROXIMATE, "random Z spin sign"),
+        (180, 0): (sh.APPROXIMATE, sh.APPROXIMATE, "rotationvelocity_z curve: max error"),
+        (133, 13): (sh.IMPOSSIBLE, sh.IMPOSSIBLE, "ring / tube"),
+        (12, 0): (sh.IMPOSSIBLE, sh.IMPOSSIBLE, "alpha test"),
+        (144, 4): (sh.IMPOSSIBLE, sh.IMPOSSIBLE, "UV curves"),
+        (180, 14): (sh.IMPOSSIBLE, sh.IMPOSSIBLE, "RevSub"),
+        (7, 5): (sh.IMPOSSIBLE, sh.IMPOSSIBLE, "model animation"),
+    }
+
     def test_every_stage_node_gets_a_class(self):
         table = efx.stage_effect_table(_STAGES)
         numbers = sorted({call.effect & 0xFFFF for rows in table.values() for call in rows})
         self.assertEqual(len(numbers), 68)
         counts = {cls: 0 for cls in sh.CLASSES}
-        nodes = 0
+        nodes, pinned = 0, set()
         with efx.EffectPacs.open(_EFFECTS) as pacs:
             for number in numbers:
                 found = pacs.find(number)
@@ -622,6 +643,14 @@ class StageEffectTests(unittest.TestCase):
                 json.dumps(result, allow_nan=False)
                 for system in result["systems"]:
                     nodes += 1
+                    pin = self.NODE_PINS.get((number, system["node"]["index"]))
+                    if pin is not None:
+                        pinned.add((number, system["node"]["index"]))
+                        cls, item_cls, fragment = pin
+                        with self.subTest(effect=number, node=system["node"]["index"]):
+                            self.assertEqual(system["ledger"]["class"], cls, _reasons(system))
+                            if fragment:
+                                self.assertIn(fragment, _reasons(system, cls=item_cls))
                     self.assertIn(system["ledger"]["class"], sh.CLASSES)
                     self.assertTrue(system["ledger"]["items"])
                     for item in system["ledger"]["items"]:
@@ -631,6 +660,7 @@ class StageEffectTests(unittest.TestCase):
                 self.assertEqual(result["classCounts"], {c: sum(s["ledger"]["class"] == c for s in result["systems"])
                                                          for c in sh.CLASSES})
         self.assertEqual(nodes, 319)
+        self.assertEqual(pinned, set(self.NODE_PINS))
         self.assertEqual(counts, self.CLASS_COUNTS)
 
 
