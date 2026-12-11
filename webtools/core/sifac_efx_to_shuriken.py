@@ -720,12 +720,30 @@ class _Node:
                     self.add("emission", APPROXIMATE, "emitter life %g frames is below Unity's minimum duration "
                              "of %g s" % (frames, UNITY_MIN_DURATION))
         emission["sourceRatePerFrame"] = float(rate)
-        self.add("emission", EXACT, "%s emitter: first tick spawns ceil(rate) = %d (0x4d5ea9), then rate %r per "
-                 "frame accumulates and spawns its floor (0x4d5fcc); rate = count/(dur+1)+1e-6 or count when "
-                 "dur <= 0 (0x4d5e2b..0x4d5e49)%s" % (
-                     kind.replace("_", "-"), burst, float(rate),
-                     "; the last tick of a finite life is not read (+-1 frame of emission)" if kind == "finite"
-                     else ""), assumes=("U3",))
+        # Source (0x4d5e2b..0x4d5fda): rate R = count/(dur+1)+1e-6, or count when dur <= 0. The first tick
+        # seeds acc = ceil(R) - R (vroundss up, 0x4d5ea9), adds R (0x4d5f9b) and spawns floor(acc) (0x4d5fcc):
+        # ceil(R) on tick 0, then floor of the accumulated R on every later tick, ceil(R) + floor(k*R) in
+        # all after tick k. A t=0 burst of ceil(R) plus rateOverTime 60R whose accumulator starts at 0 (U3)
+        # has spawned ceil(R) + floor((k+1)*R) after its update k: the rate runs one tick ahead. No burst
+        # count matches both sequences, so continuous emitters are approximate by that tick.
+        rule = ("first tick spawns ceil(R) = %d (acc = ceil(R) - R at 0x4d5ea9, + R at 0x4d5f9b), later ticks "
+                "spawn floor(acc) (0x4d5fcc); R = count/(dur+1)+1e-6 or count when dur <= 0 "
+                "(0x4d5e2b..0x4d5e49) = %r" % (burst, float(rate)))
+        ticks = int(math.ceil(life.max)) + 1 if kind == "finite" else 0     # the unread last tick included
+        if kind == "one_frame" or float(rate) == 0.0:
+            self.add("emission", EXACT, "%s emitter: %s; a t=0 burst of %d" % (kind.replace("_", "-"), rule, burst),
+                     assumes=("U3",))
+        elif kind == "finite" and source_spawns(rate, ticks)[-1] == burst and float(rate) * ticks < 1.0 - 1e-6:
+            self.add("emission", EXACT, "finite emitter: %s. Over its %d ticks the rate never reaches one more "
+                     "particle in the source or in Unity, so only the t=0 burst of %d is emitted" % (
+                         rule, ticks, burst), assumes=("U3",))
+        else:
+            self.add("emission", APPROXIMATE, "%s emitter: %s. A t=0 burst of ceil(R) plus rateOverTime 60R runs "
+                     "one tick ahead: after tick k the source has spawned ceil(R) + floor(k*R), Unity "
+                     "ceil(R) + floor((k+1)*R), so every rate particle is born 1/60 s early%s" % (
+                         kind, rule, "; the last tick of a finite life is not read (+-1 frame of emission)"
+                         if kind == "finite" else ""),
+                     error="one tick (1/60 s) early per rate-emitted particle", assumes=("U3",))
         if count.random or duration.random:
             self.add("emission", APPROXIMATE, "count (rec 0xf8) or duration (rec 0xe0) is re-rolled every cycle "
                      "(0x4d5bcd); the mean rate %g/frame is used (count %g..%g, duration %g..%g)" % (
@@ -794,12 +812,17 @@ class _Node:
         if shape == 1:
             plane = self.u(0x180)
             arc0, arc1 = self.f(0x194), self.f(0x198)
+            # r = R*sqrt(h + (1-h)u) (0x4d7e6b..0x4d7f83): the inner radius is R*sqrt(h), and Unity's annulus
+            # of thickness t starts at R*(1-t), so t = 1 - sqrt(h)
             out = {"enabled": True, "shapeType": "Cone", "angle": 0.0, "radius": radius,
-                   "radiusThickness": 1.0 - hollow, "arc": math.radians(abs(arc1 - arc0)),
+                   "radiusThickness": 1.0 - math.sqrt(min(max(hollow, 0.0), 1.0)), "arc": math.radians(abs(arc1 - arc0)),
                    "rotation": [0.0, 0.0, math.radians(min(arc0, arc1))], "sourcePlane": {0: "YZ", 1: "XZ", 2: "XY"}.get(plane)}
+            if not 0.0 <= hollow <= 1.0:
+                self.add("shape", APPROXIMATE, "disc hollow %g%% is outside 0..100 (the source takes sqrt of "
+                         "h + (1-h)u as is); clamped" % (hollow * 100))
             if plane == 2 and tilt_none:
                 self.add("shape", EXACT, "disc / arc in XY, r = R*sqrt(h+(1-h)u) (0x4d7e96), direction +Z: a "
-                         "Cone of angle 0 on the same disc", assumes=("U2",))
+                         "Cone of angle 0 on the same disc, radiusThickness 1 - sqrt(h)", assumes=("U2",))
             elif tilt_none:
                 self.add("shape", APPROXIMATE, "disc in the %s plane with direction +Z: Shuriken rotates the "
                          "direction with the shape, so the disc and +Z cannot both be kept" % out["sourcePlane"])
@@ -1563,6 +1586,22 @@ class _Node:
                 self.add("curves", IMPOSSIBLE, "%s time mode %d under a random lifetime (%g..%g frames)" % (
                     name, curve.time_mode, self.life.min, self.life.max))
             self.add("curves", APPROXIMATE, "%s curve is not mapped" % name)
+
+
+def source_spawns(rate, ticks):
+    """Running particle totals of the source emitter after each of ``ticks`` ticks, in f32 with a frame
+    factor of 1: tick 0 seeds acc = ceil(R) - R (0x4d5ea9), every tick adds R (0x4d5f9b) and spawns
+    floor(acc) once acc >= 1 (0x4d5fb5..0x4d5fda)."""
+    rate, one = F(rate), F(1.0)
+    acc, total, out = F(math.ceil(float(rate))) - rate, 0, []
+    for _ in range(ticks):
+        acc = F(acc + max(rate, F(0.0)))
+        if acc >= one:
+            n = math.floor(float(acc))
+            acc = F(acc - F(n))
+            total += n
+        out.append(total)
+    return out
 
 
 def _absolute_time(curve):

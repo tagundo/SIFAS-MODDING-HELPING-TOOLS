@@ -106,7 +106,42 @@ class EmissionTests(unittest.TestCase):
         self.assertEqual(system["emission"]["bursts"][0]["count"], 1)       # ceil(0.500001)
         self.assertEqual((system["main"]["duration"], system["main"]["looping"]), (2.0, False))
         self.assertEqual(system["emitter"]["class"], "finite")
-        self.assertIn("finite emitter", _reasons(system, "emission", sh.EXACT))
+        self.assertIn("finite emitter", _reasons(system, "emission", sh.APPROXIMATE))
+
+    def test_continuous_emission_is_one_tick_ahead_in_unity(self):
+        # source: tick 0 spawns ceil(R) (0x4d5ea9 / 0x4d5f9b), tick k adds R and spawns the floor (0x4d5fcc)
+        def source(rate, ticks):
+            acc, total, out = math.ceil(rate) - rate, 0, []
+            for _ in range(ticks):
+                acc += rate
+                n = math.floor(acc)
+                acc -= n
+                total += n
+                out.append(total)
+            return out
+
+        def unity(rate, ticks):          # t=0 burst of ceil(R) + rate accumulator from 0 (U3)
+            return [math.ceil(rate) + math.floor((k + 1) * rate) for k in range(ticks)]
+
+        rate = 5.000001
+        self.assertEqual(source(rate, 3), [6, 11, 16])
+        self.assertEqual(sh.source_spawns(F(5.0) + F(1e-6), 3), [6, 11, 16])
+        self.assertEqual(unity(rate, 3), [11, 16, 21])
+        for kind, poke in (("infinite", (_rng(0xB0, 0.0),)), ("finite", ())):
+            with self.subTest(kind):
+                system = _system(poke)
+                item = [i for i in _items(system, "emission") if "%s emitter" % kind in i["reason"]][0]
+                self.assertEqual(item["class"], sh.APPROXIMATE)
+                self.assertIn("one tick", item["reason"])
+                self.assertIn("one tick", item["error"])
+                self.assertNotIn(sh.EXACT, [i["class"] for i in _items(system, "emission")])
+        one_frame = _system((_rng(0xB0, 1.0), _rng(0xF8, 5.0), _rng(0xE0, 0.0)))
+        self.assertIn("one-frame emitter", _reasons(one_frame, "emission", sh.EXACT))
+        # a finite emitter whose rate never adds a particle: 1 over 999 frames (R = 0.001000001), life 120
+        burst_only = _system((_rng(0xF8, 1.0), _rng(0xE0, 999.0)))
+        self.assertEqual(burst_only["emission"]["bursts"][0]["count"], 1)
+        self.assertIn("never reaches one more particle", _reasons(burst_only, "emission", sh.EXACT))
+        self.assertNotIn("emission", [i["module"] for i in _items(burst_only, cls=sh.APPROXIMATE)])
 
     def test_epsilon_makes_an_integer_rate_spawn_one_more_on_the_first_tick(self):
         system = _system((_rng(0xF8, 2.0), _rng(0xE0, 1.0)))        # 2 / 2 + 1e-6 -> ceil 2, not 1
@@ -182,12 +217,21 @@ class ShapeTests(unittest.TestCase):
         self.assertTrue(item["error"].startswith("KS "))
         self.assertAlmostEqual(sh._tilt_ks(0.0, 10.0, 10.0), 0.25, places=3)   # u - u^2 peaks at 1/4
 
+    def test_hollow_disc_inner_radius_is_r_sqrt_h(self):
+        # r = R*sqrt(h + (1-h)u) (0x4d7e6b..0x4d7f83): inner radius R*sqrt(h) = R*(1 - radiusThickness)
+        disc = _system(((0x17C, "<I", 1), (0x180, "<I", 2), (0x184, "<f", 4.0), (0x198, "<f", 360.0),
+                        (0x1A4, "<f", 50.0)))
+        inner = disc["shape"]["radius"] * (1.0 - disc["shape"]["radiusThickness"])
+        self.assertAlmostEqual(inner, 4.0 * math.sqrt(0.5))
+        self.assertIn("disc / arc in XY", _reasons(disc, "shape", sh.EXACT))
+
     def test_box_disc_and_sphere(self):
         box = _system(((0x17C, "<I", 3), (0x188, "<3f", 1.0, 2.0, 3.0)))
         self.assertEqual((box["shape"]["shapeType"], box["shape"]["scale"]), ("Box", [1.0, 2.0, 3.0]))
         self.assertIn("box volume", _reasons(box, "shape", sh.EXACT))
         disc = _system(((0x17C, "<I", 1), (0x180, "<I", 2), (0x184, "<f", 4.0), (0x198, "<f", 360.0)))
         self.assertEqual((disc["shape"]["radius"], disc["shape"]["angle"]), (4.0, 0.0))
+        self.assertEqual(disc["shape"]["radiusThickness"], 1.0)
         self.assertAlmostEqual(disc["shape"]["arc"], 2 * math.pi)
         self.assertIn("disc / arc in XY", _reasons(disc, "shape", sh.EXACT))
         sphere = _system(((0x17C, "<I", 2), (0x1A0, "<f", 180.0)))
@@ -562,7 +606,8 @@ class EffectTests(unittest.TestCase):
 class StageEffectTests(unittest.TestCase):
     # node classes over the 319 instances of the 68 stage effects. D1 counted 38 impossible; its 38th
     # (a colour-mode-4 node whose color_g curve is time mode 1 with length 0) is a constant (0x4c1ddb).
-    CLASS_COUNTS = {"exact": 33, "approximate": 249, "impossible": 37}
+    # 30 continuous emitters whose rate adds particles are approximate by one tick (0x4d5ea9 / 0x4d5fcc).
+    CLASS_COUNTS = {"exact": 3, "approximate": 279, "impossible": 37}
 
     def test_every_stage_node_gets_a_class(self):
         table = efx.stage_effect_table(_STAGES)
