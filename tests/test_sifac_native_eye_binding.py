@@ -296,22 +296,24 @@ class BlinkOptionTests(unittest.TestCase):
         values = [draw.draw() for _ in range(2000)]
         self.assertTrue(all(0 <= value < 1 and value * 65536 == int(value * 65536) for value in values))
         self.assertEqual(values[:5], [eyes._Xorshift128(7).draw()] + values[1:5])
+        # Marsaglia's xor128 from his published seeds gives 3701687786, 458299110, 2500872618, 3633119408; the
+        # draw is the high 16 bits of each word over 65536 (0x2b7f7 shr 0x10, 0x2b7fe * 2^-16).
         state = eyes._Xorshift128(7)
-        state.state = [1, 2, 3, 4]
-        x, w = 1, 4
-        t = (x ^ (x << 11)) & 0xffffffff
-        self.assertEqual(state.draw(), ((w ^ (w >> 19) ^ t ^ (t >> 8)) >> 16) / 65536)
-        self.assertEqual(state.state, [2, 3, 4, w ^ (w >> 19) ^ t ^ (t >> 8)])
+        state.state = [123456789, 362436069, 521288629, 88675123]
+        self.assertEqual([state.draw() for _ in range(4)],
+                         [(word >> 16) / 65536 for word in (3701687786, 458299110, 2500872618, 3633119408)])
+        self.assertEqual(state.state[-1], 3633119408)
+
+    SHAPE = {"fps": 60, "endFrame": 12, "tracks": [{"curves": [[{"frame": 0, "weight": 0.},
+             {"frame": 6, "weight": 1.}, {"frame": 12, "weight": 0.}]]}]}
 
     def _timer(self, events, **options):
-        shape = {"fps": 60, "endFrame": 12, "tracks": [{"curves": [[{"frame": 0, "weight": 0.},
-                 {"frame": 6, "weight": 1.}, {"frame": 12, "weight": 0.}]]}]}
         presets = {1: [{"facialId": 110, "weight": 1.}], 2: [{"facialId": 104, "weight": 1.}],
-                   3: [{"facialId": 50, "weight": 1.}]}
+                   3: [{"facialId": 50, "weight": 1.}], 4: [{"facialId": 100, "weight": 1.}]}
         layers = {1110: {"type": 3, "suppressMask": 2, "flags": 2}, 1104: {"type": 3, "suppressMask": 0, "flags": 2},
-                  1050: {"type": 3, "suppressMask": 2, "flags": 12}}
+                  1050: {"type": 3, "suppressMask": 2, "flags": 12}, 1100: {"type": 1, "suppressMask": 0, "flags": 2}}
         clock = {"audio_lead": 0, "duration": 30., "dt_per_frame": 1., "enable_frame": 0, "seed": 3, **options}
-        return eyes.timer_blink_cues({"events": events}, presets, layers, shape, **clock)
+        return eyes.timer_blink_cues({"events": events}, presets, layers, self.SHAPE, **clock)
 
     def test_timer_starts_after_300_and_restarts_after_each_suppression(self):
         cues, coverage = self._timer([])
@@ -339,13 +341,22 @@ class BlinkOptionTests(unittest.TestCase):
         cues, _ = self._timer([_event(0, 10, 100, 400, presetId=3, **values)])
         self.assertEqual(round(cues[0]["start"] * 60), 490 + 299)
 
-    def test_timer_dt_is_required_and_scales_the_interval(self):
+    def test_timer_dt_is_required_and_scales_interval_fades_and_blink_alike(self):
         with self.assertRaisesRegex(TypeError, "dt_per_frame"):
             eyes.timer_blink_cues({"events": []}, {}, {}, {}, audio_lead=0, duration=3., enable_frame=0, seed=1)
         with self.assertRaisesRegex(TypeError, "enable_frame"):
             eyes.timer_blink_cues({"events": []}, {}, {}, {}, audio_lead=0, duration=3., dt_per_frame=1., seed=1)
         cues, _ = self._timer([], dt_per_frame=1000 / 60)  # if dt were milliseconds
         self.assertEqual(round(cues[0]["start"] * 60), 17)
+        # The member update passes one dt to the timer, the fades and the layer playback (0x2b8b6-0x2b9d8), so
+        # at two units per frame the interval, the suppressing fade-out and the blink all take half as long.
+        values = {"controlId": 100, "transitionIn": 0, "transitionOut": 20, "playbackRate": 1., "reserved": 0}
+        for dt in (1., 2.):
+            cues, _ = self._timer([_event(0, 10, 100, 400, presetId=1, **values)], dt_per_frame=dt)
+            # Off until 489.2 + 20 / dt (the fade); the first interval then takes 300 / dt frames.
+            self.assertEqual(round(cues[0]["start"] * 60), 490 + 20 / dt + 300 / dt - 1)
+            self.assertAlmostEqual(cues[0]["stop"] - cues[0]["start"], 12 / 60 / .8 / dt)
+            self.assertEqual(cues[0]["curve"], eyes._blink_curve(self.SHAPE))
         for bad in (0, -1, float("nan"), "1"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "units per 60 Hz frame"):
                 self._timer([], dt_per_frame=bad)
@@ -368,12 +379,57 @@ class BlinkOptionTests(unittest.TestCase):
         self.assertEqual((t0, v0, t1), (0., 0., 1.))
         self.assertAlmostEqual(v1, 2 / 3)
 
-    def test_merge_cuts_the_playing_blink(self):
+    def test_op20_start_removes_a_playing_timer_blink_and_releases_its_layer(self):
+        # op 20 at frame 304 turns the enabled timer off while the first blink (frames 299 to 314) plays, and
+        # 0x2c2b0 unlinks every type 1 layer at once.
+        cues, coverage = self._timer([_event(0, 20, 304, 100)])
+        first = cues[0]
+        self.assertEqual((first["start"], first["stop"], first["release"]), (299 / 60, 304 / 60, 304 / 60))
+        (t0, v0), (t1, v1) = first["curve"]
+        self.assertEqual((t0, v0, t1), (0., 0., 1.))
+        self.assertAlmostEqual(v1, 2 / 3)
+        self.assertEqual((coverage["op20CutBlinks"], coverage["truncatedBlinks"]), (1, 1))
+        # The window ends at 393.2 (180 ms early), and the elapsed time restarts from 0 after it.
+        self.assertGreaterEqual(round(cues[1]["start"] * 60), 394 + eyes.BLINK_TIMER_MIN_INTERVAL - 1)
+        # A blink layer stays held after the blink until the next timer blink replaces it ...
+        cues, coverage = self._timer([])
+        self.assertEqual([cue["release"] for cue in cues[:-1]], [cue["start"] for cue in cues[1:]])
+        self.assertEqual((cues[-1]["release"], coverage["op20CutBlinks"]), (30., 0))
+        # ... or an op 10 end of a preset with its facial ID fades it out earlier (0x2d710): 320 + 30 - 10.8.
+        values = {"controlId": 100, "transitionIn": 0, "transitionOut": 0, "playbackRate": 1., "reserved": 0}
+        cues, _ = self._timer([_event(0, 10, 320, 30, presetId=4, **values)])
+        self.assertEqual((cues[0]["stop"], cues[0]["release"]), (314 / 60, 340 / 60))
+
+    def test_merge_follows_the_blink_layer_rules(self):
         curve = [(0., 0.), (.5, 1.), (1., 0.)]
-        merged = eyes.merge_blink_cues([{"start": 1., "stop": 1.4, "weight": 1., "curve": curve}],
-                                       [{"start": 1.2, "stop": 1.6, "weight": .5, "curve": curve}])
-        self.assertEqual([(c["start"], c["stop"]) for c in merged], [(1., 1.2), (1.2, 1.6)])
+
+        def timer(start, stop, release, layer=1100):
+            return {"start": start, "stop": stop, "weight": 1., "index": 1, "facialId": layer, "curve": curve,
+                    "release": release}
+
+        def authored(start, stop):
+            return {"start": start, "stop": stop, "weight": .5, "curve": curve}
+
+        def spans(merged):
+            return [(cue["start"], cue["stop"], cue.get("facialId")) for cue in merged]
+
+        # A timer blink removes the blink layers before it adds its own (0x2bb83), so it cuts a playing blink.
+        merged = eyes.merge_blink_cues([authored(1., 1.4)], [timer(1.2, 1.45, 2.)])
+        self.assertEqual(spans(merged), [(1., 1.2, None), (1.2, 1.45, 1100)])
         self.assertEqual(merged[0]["curve"], [(0., 0.), (1., 1.)])
+        # An authored blink that starts while the timer's 1100 layer is held is not restarted (0x2c660 returns
+        # the held layer), whether the timer blink still plays or has ended; after the release it plays.
+        merged = eyes.merge_blink_cues([authored(1.1, 1.5), authored(1.6, 2.), authored(2., 2.4)],
+                                       [timer(1., 1.25, 2.)])
+        self.assertEqual(spans(merged), [(1., 1.25, 1100), (2., 2.4, None)])
+        # Released early (an op 10 end fades it out, +0x6c == 2), the layer restarts as the authored blink.
+        merged = eyes.merge_blink_cues([authored(1.1, 1.5)], [timer(1., 1.25, 1.05)])
+        self.assertEqual(spans(merged), [(1., 1.1, 1100), (1.1, 1.5, None)])
+        # 1304 and 1305 are other layers: an authored blink plays beside them, and they still cut it.
+        merged = eyes.merge_blink_cues([authored(1.1, 1.5)], [timer(1., 1.25, 2., 1304)])
+        self.assertEqual(spans(merged), [(1., 1.25, 1304), (1.1, 1.5, None)])
+        merged = eyes.merge_blink_cues([authored(1., 1.4)], [timer(1.2, 1.45, 2., 1305)])
+        self.assertEqual(spans(merged), [(1., 1.2, None), (1.2, 1.45, 1305)])
 
 
 if __name__ == "__main__":

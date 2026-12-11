@@ -1,5 +1,6 @@
 """Retarget verified eyelid closure and gaze intents to SIFAS member lanes."""
 
+from bisect import bisect_right
 from collections import Counter
 from hashlib import sha256
 from heapq import heappop, heappush
@@ -52,7 +53,17 @@ SIFAS_EYE_CLOSE_THRESHOLD = .9167
 # (0x2bf0d), and draws the next interval (0x2b760). The first interval is 300 (0x5e4250 = {0, 300, 300, 60}).
 # op 20 (empty payload) turns the timer off for its window: its start calls listener vtable +0x28 (0xb8df0) with
 # 1 (0x9c3ef, after the +0xc4 end slot store) and its end with 0 (0x9b91c); the functor 0xb9c60 calls 0x2c2b0 with
-# enable = (argument == 0).
+# enable = (argument == 0). When that turns an enabled timer off, 0x2c2b0 also unlinks every type 1 layer
+# (0x2c2de-0x2c383: [+0x10] == 1, no 0x10 exemption check), so an op 20 start removes a playing blink, whoever
+# added it. A suppressing layer's start does the same (0x2c200 -> 0x2c3a0, which skips 0x10-flagged layers; the
+# blink layers have no 0x10 flag).
+# A blink layer stays in the layer list after its morph ends (state 1 makes no transition, 0x2c100 -> 0x2c17a)
+# until one of those removes it, the next timer blink replaces it, or an op 10 end fades out its facial ID
+# (functor 0xb9bb0 -> 0x2d710). While it is held, an op 10 start of the same facial ID does not restart it: the
+# layer add 0x2c660 returns a held layer unless it is fading out (+0x6c == 2, 0x2c74e), and the op 10 start
+# (functor 0xb9b20 -> 0x2cf70) then only rewrites that layer's target weight (+0x50) and rate (+0x68).
+# The member update passes one dt to the timer (0x2bb00), the layer fades (0x2c020: +0x54 += dt toward the
+# transition length at +0x58) and the layer playback (0x2c100 -> 0x246b0: time += dt * rate), 0x2b8b6-0x2b9d8.
 BLINK_TIMER_FIRST_INTERVAL = 300.
 BLINK_TIMER_MAX_INTERVAL = 300.
 BLINK_TIMER_MIN_INTERVAL = 60.
@@ -471,6 +482,17 @@ def _layer_windows(timeline, presets, layers, dt_per_frame, wanted):
     return windows
 
 
+def _op10_end_frames(timeline, presets, facial_id):
+    """Sorted frames at which an op 10 end fades out ``facial_id`` (0xb9bb0 -> 0x2d710; it fires 180 ms early, R9)."""
+    frames = []
+    for row in timeline["events"]:
+        if row["opcode"] == 10 and any(component["facialId"] + 1000 == facial_id
+                                       for component in presets[row["values"]["presetId"]]):
+            first = row["sourceFrame"]
+            frames.append(max(first, math.ceil(first + row["sourceDuration"] - SOURCE_END_ADVANCE_FRAMES)))
+    return sorted(frames)
+
+
 def timer_blink_cues(timeline, presets, layers, animation, *, audio_lead, duration, dt_per_frame, enable_frame,
                      seed, layer_indices=None):
     """Synthesize the SIFAC automatic blinks, which SIFAS live members do not have (r12 sifasface C8).
@@ -478,14 +500,23 @@ def timer_blink_cues(timeline, presets, layers, animation, *, audio_lead, durati
     The timer follows 0x2bb00 / 0x2b760 (constants above): one update per 60 Hz source frame from
     ``enable_frame`` (when the member is set up; its time relative to the timeline is not known), each adding
     ``dt_per_frame`` timer units. The dt unit is unproven (60 Hz frames make the 60..300 intervals 1..5 s), so the
-    caller must state it. Blinks are off inside op 20 windows (source end slots, ends 180 ms early) and while an
-    op 10 preset holds a layer with suppressMask bit 1 (facial_datas.bin: 1050, 1101, 1110-1115, 1120-1125); both
-    reset the elapsed time to 0, so the interval restarts after each one. A suppressing layer also removes a
-    playing blink. Each blink is the ordinary blink morph played at rate 0.8 and full weight; a newer blink cuts
-    the previous one. The source draws r from a global xorshift128 shared with other game systems, so only its
-    distribution is reproduced; ``seed`` makes the sequence repeatable. ``layer_indices`` maps the chosen layer
-    (1100, 1304 or 1305) to a SIFAS eye index; the default maps only 1100 to Close, and blinks on unmapped layers
-    are counted and skipped.
+    caller must state it. The eboot advances the layer fades and the layer playback by the same dt, so
+    ``dt_per_frame`` scales all three alike: a fade lasts transitionOut / dt_per_frame frames and a blink
+    endFrame / fps / 0.8 / dt_per_frame seconds (transitionOut and the 60 fps morph read as 60 Hz frames at dt 1).
+    Blinks are off inside op 20 windows (source end slots, ends 180 ms early) and while an op 10 preset holds a
+    layer with suppressMask bit 1 (facial_datas.bin: 1050, 1101, 1110-1115, 1120-1125); both reset the elapsed time
+    to 0, so the interval restarts after each one. The start of either also removes a playing blink at once: a
+    suppressing start always (0x2c3a0), an op 20 start when it turns the timer off (0x2c2b0), as it does whenever
+    a timer blink is playing. Each blink is the ordinary blink morph played at rate 0.8 and full weight; a newer
+    blink cuts the previous one. The source draws r from a global xorshift128 shared with other game systems, so
+    only its distribution is reproduced; ``seed`` makes the sequence repeatable. ``layer_indices`` maps the chosen
+    layer (1100, 1304 or 1305) to a SIFAS eye index; the default maps only 1100 to Close, and blinks on unmapped
+    layers are counted and skipped.
+
+    Each cue's ``release`` is the time at which the source drops the blink's layer, which stays held after the
+    blink: the next timer blink, a removal, the next op 10 end of a preset with that facial ID, or the soundtrack
+    end. merge_blink_cues needs it. Not modelled: an op 10 end that fades out a timer blink while it still plays
+    (the blink keeps its full length).
     """
     lead = _clock(audio_lead, duration)
     if type(dt_per_frame) not in (int, float) or not math.isfinite(dt_per_frame) or not 0 < dt_per_frame <= 1000:
@@ -497,7 +528,7 @@ def timer_blink_cues(timeline, presets, layers, animation, *, audio_lead, durati
             or any(type(index) is not int or not 1 <= index <= 999 for index in layer_indices.values())):
         raise ValueError("Map SIFAC blink layers 1100, 1304 and 1305 to SIFAS eye indices.")
     curve = _blink_curve(animation)
-    length = animation["endFrame"] / animation["fps"] / BLINK_TIMER_RATE
+    length = animation["endFrame"] / animation["fps"] / BLINK_TIMER_RATE / dt_per_frame
     draw = _Xorshift128(seed)
 
     disabled = list(_source_windows([row for row in timeline["events"] if row["opcode"] == 20],
@@ -530,15 +561,20 @@ def timer_blink_cues(timeline, presets, layers, animation, *, audio_lead, durati
         interval = next_blink_interval(interval, draw.draw())
         elapsed = 0.
 
-    cues, coverage = [], Counter(timerBlinks=0, skippedBlinkLayers=0, truncatedBlinks=0)
-    mute_starts = [first_frame + index for index in range(span)
-                   if muted[index] and (index == 0 or not muted[index - 1])]
+    cues, coverage = [], Counter(timerBlinks=0, skippedBlinkLayers=0, truncatedBlinks=0, op20CutBlinks=0)
+    # Removals after the timer was enabled: an op 20 start that turns it off and a suppressing layer's start.
+    op20_starts = [first_frame + index for index in range(1, span) if off[index] and not off[index - 1]]
+    mute_starts = [first_frame + index for index in range(1, span) if muted[index] and not muted[index - 1]]
+    removals = sorted(op20_starts + mute_starts)
+    op20_starts = set(op20_starts)
+    ends = {layer: _op10_end_frames(timeline, presets, layer) for layer in _BLINK_LAYERS}
     for position, (frame, layer) in enumerate(fired):
         start = lead + frame / _FPS
-        stop = min(duration, start + length)
-        if position + 1 < len(fired):
-            stop = min(stop, lead + fired[position + 1][0] / _FPS)
-        stop = min([stop] + [lead + muted_frame / _FPS for muted_frame in mute_starts if muted_frame > frame])
+        following = fired[position + 1][0] if position + 1 < len(fired) else math.inf
+        removal = next(iter(removals[bisect_right(removals, frame):]), math.inf)
+        faded = next(iter(ends[layer][bisect_right(ends[layer], frame):]), math.inf)
+        stop = min(duration, start + length, lead + min(following, removal) / _FPS)
+        release = min(duration, lead + min(following, removal, faded) / _FPS)
         if layer not in layer_indices:
             coverage["skippedBlinkLayers"] += 1
             continue
@@ -546,21 +582,46 @@ def timer_blink_cues(timeline, presets, layers, animation, *, audio_lead, durati
             continue
         truncated = stop < start + length
         coverage["truncatedBlinks"] += truncated
+        coverage["op20CutBlinks"] += (truncated and removal < following and removal in op20_starts
+                                      and stop == lead + removal / _FPS)
         coverage["timerBlinks"] += 1
         cues.append({"start": start, "stop": stop, "weight": 1., "index": layer_indices[layer], "facialId": layer,
-                     "curve": _truncate_curve(curve, (stop - start) / length) if truncated else curve})
+                     "curve": _truncate_curve(curve, (stop - start) / length) if truncated else curve,
+                     "release": release})
     coverage.update(disabledWindows=len(disabled), suppressingWindows=len(suppressing))
     return cues, dict(coverage)
 
 
-def merge_blink_cues(*groups):
-    """Order blink cues from several sources; a later blink cuts the one still playing (0x2bb83 removes the
-    active blink layers before adding a new one)."""
-    cues = sorted((cue for group in groups for cue in group), key=lambda cue: cue["start"])
+def merge_blink_cues(authored, timer):
+    """One eye lane from the blink_cues and timer_blink_cues cues of one performer and clock.
+
+    - A timer blink cuts any blink still playing: the timer removes 1100, 1304 and 1305 before it adds its own
+      layer (0x2bb83, the timer's own path).
+    - An authored blink (op 10, layer 1100) that starts while a timer blink's 1100 layer is held, from that
+      blink's start until its ``release``, is dropped: the layer add 0x2c660 returns the held layer without
+      restarting it (only a layer fading out, +0x6c == 2, restarts, 0x2c74e), and the op 10 start 0x2cf70 then
+      only rewrites its target weight (+0x50, which the timer layer's zero-length fade never applies) and its rate
+      (+0x68). Not modelled: the rest of a timer blink still playing then runs at the authored rate.
+    - Any other authored blink restarts or replaces a playing 1100 blink, so it cuts it, and plays beside a
+      1304 or 1305 blink, which is another layer.
+
+    Also not modelled: an op 20 or suppressing start that removes a playing authored blink (timer_blink_cues
+    applies those removals to its own blinks only), and a timer blink on an unmapped layer, which cuts a playing
+    authored blink in the source but has no cue here.
+    """
+    held = [(cue["start"], cue["release"]) for cue in timer if cue["facialId"] == 1100]
+    kept = [cue for cue in authored if not any(start <= cue["start"] < release for start, release in held)]
+    cues = sorted([*kept, *timer], key=lambda cue: cue["start"])
     merged = []
     for position, cue in enumerate(cues):
-        if position + 1 < len(cues) and cues[position + 1]["start"] < cue["stop"]:
-            stop = cues[position + 1]["start"]
+        stop = None
+        for later in cues[position + 1:]:
+            if later["start"] >= cue["stop"]:
+                break
+            if "facialId" in later or cue.get("facialId", 1100) == 1100:
+                stop = later["start"]
+                break
+        if stop is not None:
             if stop <= cue["start"]:
                 continue
             fraction = (stop - cue["start"]) / (cue["stop"] - cue["start"])
