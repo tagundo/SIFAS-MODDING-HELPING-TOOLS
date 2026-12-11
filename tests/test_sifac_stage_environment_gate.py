@@ -93,6 +93,9 @@ class OriginalStageGateTests(unittest.TestCase):
         seen = {}
         for path in sorted(Path(_PACS).glob("st*.pac")):
             if path.stem in {"st102", "st103", "st104"}:
+                # Once the import accepts these stages, their gate results must be added to _GATED.
+                with self.assertRaisesRegex(ValueError, "Duplicate SIFAC stage BML material name"):
+                    _stage_programs(path)
                 continue
             _, notes, _ = _stage_programs(path)
             dropped, unknown = [], []
@@ -111,6 +114,7 @@ class OriginalStageGateTests(unittest.TestCase):
         for path in sorted(Path(_PACS).glob("st*.pac")):
             if path.stem not in {"st102", "st103", "st104"}:
                 bound |= _stage_programs(path)[2]
+        self.assertTrue(any(source._LL3MODEL_PROGRAM.fullmatch(program) for program in bound))
         inputs = archive.read_program_inputs(data, bound)
         for program in sorted(bound):
             samples = source.environment_program_samples(_rows(program))
