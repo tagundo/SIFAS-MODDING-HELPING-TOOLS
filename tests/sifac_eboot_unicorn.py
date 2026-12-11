@@ -826,3 +826,208 @@ def easing_machine(eboot, *, sincosf, libc_5ddd90=None):
     machine.write(STACK_GUARD_GOT, _U64.pack(SCRATCH))
     machine.write(SCRATCH, _U64.pack(0x1122334455667788))
     return machine
+
+
+# ---------------------------------------------------------------------- the stage DoF object
+PARAMS_POINTER = 0xE03B90
+CAMERA_ENV_P = 0xE40138
+FREE = 0x49EB70
+DOF_FUNCTIONS = EASING_FUNCTIONS + (
+    0xBFD80,                       # per-frame update
+    0xC1C50, 0xC2540, 0xC2560,     # listener, its thunk, the second slot (ret)
+    0xC1810,                       # far setter
+    0x80B90, 0x80BC0,              # enable, submit
+    0x23B9E0,                      # &camera_env P
+    0x4AC660, 0x4AB630, 0x4AC500, 0x4AC9F0,     # timeline load, track load, clear, set listener
+    0x4ACB00, 0x4ACBD0, 0x4AC0B0, 0x4AC330, 0x503EE0, 0x4AC230,   # seek, advance, query, dispatch
+)
+
+
+class DofMachine:
+    """The stage DoF object, its timeline player and the engine reads it makes, in unicorn."""
+
+    GUARD = SCRATCH
+    PARAMS = SCRATCH + 0x1000                  # *(0xe03b90); the DoF block is at +0x348
+    THIS = SCRATCH + 0x4000                    # the DoF object
+    MESSAGE = SCRATCH + 0x6000
+    ENTRY = SCRATCH + 0x6100
+    HEADER = SCRATCH + 0x6200
+    CAMERA = SCRATCH + 0x7000                  # +0x3d4 position, +0x420 fov
+    MEMBERS = SCRATCH + 0x8000                 # one 0x100 object per member id 1..63; +0x88 -> MODEL2
+    MODEL2 = SCRATCH + 0xC000                  # +0x418a bone index (word)
+    MODEL = SCRATCH + 0xD000                   # autofocus model: +0x1c0 -> NODES
+    NODES = SCRATCH + 0xE000                   # node 0: +0x28 matrix index, +0x58 -> HOLDER
+    HOLDER = SCRATCH + 0xF000                  # +0x40 -> MATRICES
+    MATRICES = SCRATCH + 0x10000               # matrix 0: +0x30 translation
+    INTEREST = SCRATCH + 0x11000               # the non-null +0xf40
+    LISTENER_TABLE = SCRATCH + 0x12000
+    PLAYER = SCRATCH + 0x13000
+    ALLOCATOR = SCRATCH + 0x14000
+    ALLOCATOR_TABLE = SCRATCH + 0x14100
+    BLOCKS = ((0xE00, "near_base"), (0xE40, "far_base"), (0xE80, "near_cmd"), (0xEC0, "far_cmd"))
+
+    def __init__(self, eboot, *, sincosf, libc_5ddd90=None):
+        stubs = _libc_stubs(sincosf, libc_5ddd90)
+        stubs.update({0xB9740: self._member, 0x31500: self._bone, 0xB6C20: self._camera_index,
+                      0xB6C80: self._camera, FREE: lambda machine: None})
+        self.inputs = None
+        self.looked_up = None
+        self.m = m = Machine(eboot, DOF_FUNCTIONS, stubs=stubs)
+        m.write(STACK_GUARD_GOT, _U64.pack(self.GUARD))
+        m.write(self.GUARD, _U64.pack(0x1122334455667788))
+        m.write(PARAMS_POINTER, _U64.pack(self.PARAMS))
+        for member in range(1, 64):
+            m.write(self.MEMBERS + member * 0x100 + 0x88, _U64.pack(self.MODEL2))
+        m.write(self.MODEL + 0x1C0, _U64.pack(self.NODES))
+        m.write(self.NODES + 0x58, _U64.pack(self.HOLDER))
+        m.write(self.HOLDER + 0x40, _U64.pack(self.MATRICES))
+        m.write(self.LISTENER_TABLE, _U64.pack(m.new_stub(self._listen)) + _U64.pack(0xC2560))
+        self.flare_events = []
+        m.write(self.ALLOCATOR, _U64.pack(self.ALLOCATOR_TABLE))
+        alloc = m.new_stub(self._alloc)
+        release = m.new_stub(self._unexpected_release)
+        m.write(self.ALLOCATOR_TABLE, b"".join(_U64.pack(release) for _ in range(16)))
+        m.write(self.ALLOCATOR_TABLE + 0x10, _U64.pack(alloc))
+
+    # -- engine stubs --------------------------------------------------------------------
+    def _need(self, name):
+        value = None if self.inputs is None else getattr(self.inputs, name)
+        if value is None:
+            raise EmulationError(f"the eboot read {name}, which the test did not give")
+        return value
+
+    def _member(self, machine):
+        member = _signed(machine.arg(1), 32)
+        bones = self._need("member_bones")
+        if member in bones and not 1 <= member < 64:
+            raise EmulationError("member ids of the emulated stage are 1..63")
+        self.looked_up = member if member in bones else None
+        machine.set_return(0 if self.looked_up is None else self.MEMBERS + member * 0x100)
+
+    def _bone(self, machine):
+        if self.looked_up is None:
+            raise EmulationError("bone read without a resolved member")
+        out = machine.arg(0)
+        bone = self._need("member_bones")[self.looked_up]
+        machine.write(out, struct.pack("<4f", *(F(v) for v in bone), 0.0))
+        machine.set_return(out)
+
+    def _listen(self, machine):
+        """Slot 0 of the listener at this + 8: the flare ops 100/101 stay out of the emulation.
+
+        Their handlers (0xc1cb4, 0xc1d3c) find or create a flare object in the map at
+        this + 0xd98 and call the flare code; they do not write the DoF fields
+        (this + 0xdd0 .. 0xf54). Every other opcode goes to the real thunk 0xc2540.
+        """
+        message = machine.arg(1)
+        opcode = struct.unpack("<I", machine.read(message + 0x10, 4))[0]
+        if opcode in (100, 101):
+            self.flare_events.append(opcode)
+            return None
+        return 0xC2540
+
+    def _camera_index(self, machine):
+        machine.set_return(0)
+
+    def _camera(self, machine):
+        position = self._need("camera_position")
+        fov = self.inputs.camera_fov
+        machine.write(self.CAMERA + 0x3D4, struct.pack("<4f", *(F(v) for v in position), 0.0))
+        machine.write(self.CAMERA + 0x420, struct.pack("<f", F(0.0 if fov is None else fov)))
+        machine.set_return(self.CAMERA)
+
+    def _alloc(self, machine):
+        machine.set_return(machine.alloc(machine.arg(1), max(8, machine.arg(2))))
+
+    @staticmethod
+    def _unexpected_release(machine):
+        raise EmulationError("the timeline released memory through the allocator")
+
+    # -- state ---------------------------------------------------------------------------
+    def put_state(self, sim):
+        """Write a ``DofSimulator``'s fields into the DoF object (and its params block)."""
+        m, this = self.m, self.THIS
+        m.write(this, b"\0" * 0x1000)
+        m.write(this + 8, _U64.pack(self.LISTENER_TABLE))
+        m.write(this + 0x28, _U64.pack(SCRATCH + 0x20000))
+        m.write(this + 0x30, _U64.pack(SCRATCH + 0x21000))
+        m.write(this + 0xDD0, struct.pack("<6f", *sim.out))
+        m.write(this + 0xDE8, struct.pack("<6f", *sim.defaults))
+        for offset, name in self.BLOCKS:
+            b = getattr(sim, name)
+            m.write(this + offset, struct.pack("<14fiBB2x", *b.start, *b.cur, *b.tgt, b.elapsed, b.time, b.curve,
+                                               b.changed, b.force))
+        m.write(this + 0xF00, struct.pack("<i", sim.member))
+        m.write(this + 0xF08, struct.pack("<4f", *sim.offset_far, *sim.offset_near))
+        m.write(this + 0xF38, _U64.pack(self.MODEL))
+        m.write(this + 0xF48, struct.pack("<f", sim.autofocus_k))
+        m.write(this + 0xF4E, bytes([sim.autofocus, sim.near_mode, sim.far_mode, sim.camera_flag]))
+        m.write(self.PARAMS, b"\0" * 0x1000)
+        m.write(self.PARAMS + 0x368, struct.pack("<6f", *sim.params))
+        m.write(self.PARAMS + 0x382, bytes([sim.enable]))
+
+    def state(self):
+        """The fields of ``DofSimulator.snapshot`` read from the emulated object."""
+        raw = self.m.read(self.THIS, 0x1000)
+        state = {"out": struct.unpack_from("<6I", raw, 0xDD0)}
+        for offset, name in self.BLOCKS:
+            state[name] = struct.unpack_from("<14IiBB", raw, offset)
+        state["member"] = struct.unpack_from("<i", raw, 0xF00)[0]
+        state["offsets"] = struct.unpack_from("<4I", raw, 0xF08)
+        state["autofocus_k"] = struct.unpack_from("<I", raw, 0xF48)[0]
+        state["flags"] = tuple(raw[0xF4E:0xF52])
+        state["params"] = struct.unpack("<6I", self.m.read(self.PARAMS + 0x368, 24))
+        state["enable"] = self.m.read(self.PARAMS + 0x382, 1)[0]
+        return state
+
+    def set_inputs(self, inputs, env_p=None):
+        """Place a frame's ``FrameInputs`` where the eboot reads them."""
+        self.inputs = inputs
+        if env_p is not None:
+            self.m.write(CAMERA_ENV_P, struct.pack("<12f", *(F(v) for v in env_p)))
+        interest = None if inputs is None else inputs.interest_position
+        self.m.write(self.THIS + 0xF40, _U64.pack(0 if interest is None else self.INTEREST))
+        if interest is not None:
+            self.m.write(self.MATRICES + 0x30, struct.pack("<3f", *(F(v) for v in interest)))
+
+    # -- calls ---------------------------------------------------------------------------
+    def command(self, opcode, payload):
+        """Call the listener 0xc1c50 with one event."""
+        m = self.m
+        m.write(self.HEADER, struct.pack("<IIHHI", 0, 1, opcode, len(payload), 0) + payload)
+        m.write(self.ENTRY, _U64.pack(self.HEADER))
+        m.write(self.MESSAGE, b"\0" * 0x20)
+        m.write(self.MESSAGE + 8, _U64.pack(self.ENTRY))
+        m.write(self.MESSAGE + 0x10, struct.pack("<I", opcode))
+        m.call(0xC1C50, self.THIS, self.MESSAGE)
+
+    def update(self, dt):
+        self.m.call(0xBFD80, self.THIS, floats=(dt,))
+
+    def load_timeline(self, raw, mask=1):
+        """0x4ac660(player, raw, mask) then 0x4ac9f0(player, this + 8)."""
+        m = self.m
+        m.write(self.PLAYER, _U64.pack(self.ALLOCATOR) + b"\0" * 0xF8)
+        data = m.alloc(len(raw), 16)
+        m.write(data, raw)
+        loaded, _ = m.call(0x4AC660, self.PLAYER, data, mask)
+        if loaded & 0xFF != 1:
+            raise EmulationError("the eboot did not load the timeline")
+        m.call(0x4AC9F0, self.PLAYER, self.THIS + 8)
+
+    def seek(self, mode, time):
+        self.m.call(0x4ACB00, self.PLAYER, mode, floats=(time,))
+
+    def advance(self, time):
+        self.m.call(0x4ACBD0, self.PLAYER, floats=(time,))
+
+    def tracks(self):
+        """(prev bits, cur bits, index, stopped) of every track."""
+        m = self.m
+        base, count = m.u64(self.PLAYER + 0x10), struct.unpack("<I", m.read(self.PLAYER + 0x18, 4))[0]
+        out = []
+        for index in range(count):
+            raw = m.read(base + index * 0xB0, 0xB0)
+            out.append((struct.unpack_from("<I", raw, 0x58)[0], struct.unpack_from("<I", raw, 0x5C)[0],
+                        struct.unpack_from("<i", raw, 0x40)[0], raw[0x60]))
+        return out
