@@ -45,8 +45,6 @@ L0_CLIP_END_RULE = (
 
 
 RATE_RULES = ("unit", "engine_double")
-# Opcodes whose handlers write the gimmick take speed g+0x228 (0xbc6cc op 201, 0xbc89e op 210, 0xbcaf1 op 212).
-_SPEED_OPCODES = (201, 210, 212)
 ENGINE_SPEED = 2.0
 ENGINE_RATE_RULE = (
     "engine_double (eboot 0x237900, research r11 C3): every attached gimmick controller whose gimmick state is "
@@ -55,7 +53,12 @@ ENGINE_RATE_RULE = (
     "0x466dd0 prevents a third. Each advance is t' = g+0x228 x dt + t (controller 0x466190; t and the take end are "
     "ANHD frames, dt one 60 Hz frame), so the take plays at 2 x g+0x228 x dt (every stage motion entry of the 30 "
     "stages is 60 fps, so that is 2 x g+0x228 take seconds per second). g+0x228 is 1.0 (constructor constant "
-    "0x5f9940) and only the op 201/210/212 handlers change it, so a timeline carrying any of those ops is refused. "
+    "0x5f9940) and only the op 201/210/212 handlers change it (0xbc6cc, 0xbc89e, 0xbcaf1). Those handlers reach a "
+    "gimmick only through the manager 0x239be0, which selects by obj+0xe4 = record +0x0c == the op's type "
+    "(0x239c72), and every op 2xx type is a zero-extended payload byte or a constant >= 0 (0xbc43f..0xbc62b; research "
+    "r11 ops2xx C1/C2/C5), while an op299 group record has record +0x0c == -1 (unknownIds[2]). So no op 2xx changes "
+    "g+0x228 of a gimmick these cues play (also by census: no record of the 30 stages has both), and a timeline "
+    "with op 201/210/212 compiles like one without them. "
     "values.speed = 2 x g+0x228 = 2.0 is the take-time rate of every take activation (kind-1 main clips, ANSK-only "
     "or ANMT+ANSK, whose ANMT material curves share the controller, and kind-4 main clips that resolve to a take), "
     "and values.clipIn is take time: 2 x the accumulated active wall time for loop modes 1/3. With loop0='clip_end' a "
@@ -216,7 +219,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     ``rate`` (default ``"unit"`` = the previous behaviour, where a take plays at the soundtrack rate):
     ``"engine_double"`` applies ``ENGINE_RATE_RULE``: every take activation gains ``speed`` (2.0, take time per
     soundtrack second), its ``clipIn`` and the loop0/loop2 lane ends are in take time at that rate, kind-4 records
-    whose clip resolves to a take get take activations like kind 1, and a timeline with op 201/210/212 is refused.
+    whose clip resolves to a take get take activations like kind 1; op 201/210/212 never reach these records.
     Kind-3 activations whose clip resolves to a take gain ``kind3Clip`` (``"not_modelled"`` unless ``kind3``).
 
     ``clip_lookup`` (default ``"exact"`` = the previous behaviour, ``clip in take_names``): ``"engine"`` resolves a
@@ -256,9 +259,6 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
             raise ValueError("The SIFAC timeline sets gimmick speed or fade lengths (op 212), which the source lane "
                              "rules do not model.")
     engine = rate == "engine_double"
-    if engine and any(event["opcode"] in _SPEED_OPCODES for track in timeline for event in track["events"]):
-        raise ValueError("The SIFAC timeline changes the gimmick take speed (op 201/210/212), which the engine take "
-                         "rate rule does not model.")
 
     groups = {}
     for ordinal, cue in enumerate(cues):

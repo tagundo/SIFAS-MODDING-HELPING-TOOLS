@@ -161,14 +161,18 @@ class EngineRateTests(unittest.TestCase):
             compile_cues(half, cues, **options, rate="engine_double")
         compile_cues(half, cues, **options)
 
-    def test_speed_ops_are_refused_only_by_the_engine_rate(self):
-        for opcode in (201, 210, 212):
+    def test_speed_ops_never_reach_op299_records(self):
+        """Ops 201/210/212 write g+0x228 only on gimmicks whose record +0x0c equals their type (>= 0); an op299 group
+        record has +0x0c == -1, so the engine rate compiles a timeline with those ops like one without them."""
+        plain = _engine(_timeline([[(60, 120, 2)]]))
+        for opcode in (201, 207, 210, 212):
             with self.subTest(opcode=opcode):
-                source = _timeline([[(60, 120, 2), (90, 0, 2, opcode)]])
-                compile_cues(source, _CUES, **_COMMON)
-                with self.assertRaisesRegex(ValueError, "op 201/210/212"):
-                    _engine(source)
-        _engine(_timeline([[(60, 120, 2), (90, 0, 2, 207)]]))  # 207 restarts at the default speed
+                self.assertEqual(_engine(_timeline([[(60, 120, 2), (90, 0, 2, opcode)]])), plain)
+        self.assertNotIn("_SPEED_OPCODES", vars(sifac_stage_program))
+        self.assertIn("record +0x0c == -1", sifac_stage_program.ENGINE_RATE_RULE)
+        # The source lane rules keep their own op 212 refusal (fade length, FADE_OUT_FRAMES).
+        with self.assertRaisesRegex(ValueError, "op 212"):
+            _engine(_timeline([[(60, 120, 2), (90, 0, 2, 212)]]), take_lengths=_LENGTHS, loop0="clip_end")
 
 
 class Kind3ClipTests(unittest.TestCase):
@@ -478,6 +482,18 @@ class OriginalStageEngineRuleTests(unittest.TestCase):
                                   (4, "ANSK", "double"): 2, (3, "ANMT+ANSK", "fade"): 100,
                                   (3, "ANSK", "double_then_fade"): 22, (2, "no_controller"): 99,
                                   (3, "no_controller"): 57, (4, "no_controller"): 127, (6, "no_controller"): 124})
+
+    def test_no_op299_group_record_carries_an_op2xx_type(self):
+        """ENGINE_RATE_RULE: ops 2xx select record +0x0c == type (>= 0) and op299 groups need +0x0c == -1. Census:
+        no record of the 30 stages has both a group 0..6 and a type."""
+        from collections import Counter
+        from webtools.core import sifac_stage_source
+        census = Counter()
+        for path in sorted(Path(_PACS).glob("st*.pac")):
+            for cue in sifac_stage_source.read_cues(path, expected_sha256=None):
+                _, group, kind = cue["unknownIds"]
+                census[0 <= group <= 6, kind != -1] += 1
+        self.assertEqual(census, {(True, False): 176, (False, True): 479, (False, False): 113})
 
     def test_every_stage_motion_entry_is_60_fps(self):
         """The engine advances ANHD frames by one per 60 Hz update, so take seconds = frames / 60 only at 60 fps."""
