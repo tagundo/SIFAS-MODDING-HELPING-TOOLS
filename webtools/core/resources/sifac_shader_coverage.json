@@ -318,8 +318,11 @@
   "monitor_emission_param": {
    "status": "unhandled",
    "new": true,
-   "refs": [],
-   "note": "PLAN.txt defers 'EFX kind6 monitors (12 stages)'; whether those effects are the materials bound to ll3monitor is not traced, so not counted as ledgered"
+   "refs": [
+    "ANALYSIS2 2026-12-11 3.1 / A5: gProgramEmissionParam has no source (no MAD property; name and hash absent from the eboot), so it keeps the zero fill of an absent parameter (0x49385b) and the ll3monitor emission term is 0"
+   ],
+   "note": "value proven (A5): 8 stage materials use ll3monitor (6 monitor_*, monitor, mon_002) and draw no emission. Unhandled until the converter draws that zero term (Elichika bind_stage_emission). The monitor_* materials on ll3model-00000000 (14) keep emission x gProgramParam.x = 1; in logo mode the game writes their gEmissionColor = (0, 0, 0, 1) (SetMonitorMode 0xbd1c0).",
+   "value": "0: ll3monitor emission term = gProgramEmissionParam.x * (10 * vEmissionColor.rgb + gEmissionColor.rgb * gEmissionColor.a) = 0 (sifac_shader_table.ABSENT_PARAMS, sifac_stage_special_controls.monitor_emission)"
   },
   "mesh_dir": {
    "status": "unhandled",

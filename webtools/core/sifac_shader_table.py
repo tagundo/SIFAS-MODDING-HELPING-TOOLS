@@ -1088,6 +1088,20 @@ ENGINE_CAT = [
 ]
 
 
+# Non-registry material parameters that no stage MAD supplies (ANALYSIS2 3.1). A MAD
+# property is copied once at load into the material's own parameter slot by name (0x462c20..0x462cfc -> 0x46eb60);
+# a parameter no MAD row and no engine code writes stays all zero (the slot buffer is zero-filled and the shader's
+# own default is copied only for descriptor byte +0x59, which nothing sets: 0x493852..0x49388c).
+ABSENT_PARAMS = {
+    "gProgramEmissionParam": {
+        "from": "no source (zero)", "value": [0.0, 0.0, 0.0, 0.0],
+        "detail": "no MAD property names it and neither the name nor its hash occurs in the eboot, so the zero fill of "
+                  "an absent parameter holds (0x49385b). ll3monitor multiplies its whole emission sum by .x, so the "
+                  "ll3monitor emission term is 0 (8 stage materials). Open: no data-driven name lookup outside the "
+                  "eboot was searched."},
+}
+
+
 def constant_source(name, mad_props):
     if name in MATE_FED:
         return {"from": "MATE (BML material) via the engine", "detail": MATE_FED[name], "registry": REGISTRY.get(name)}
@@ -1097,6 +1111,8 @@ def constant_source(name, mad_props):
     if name in mad_props:
         return {"from": "MAD per-shader property (name-matched)", "detail": "MAD property table row 0x20: +0 name ptr, +0x10 4xf32 "
                 "value; listed under the MAD shader entry (+0x10 first, +0x15 count)", "stagesWithIt": mad_props[name]}
+    if name in ABSENT_PARAMS:
+        return dict(ABSENT_PARAMS[name])
     if name == "gProgramParam":
         return {"from": "UNRESOLVED", "detail": "not a MAD property on any of the 30 stages and not in the eboot registry "
                 "0x48d590; eboot binds the name by string at 0x2f3ee (model material loop, call 0x46ea10, handle stored at "

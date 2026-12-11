@@ -66,6 +66,33 @@ class StageSpecialControlTests(unittest.TestCase):
         self.assertEqual([row["appliesInNormalPlay"] for row in rows], [True, True, False, True, True, True, False, False])
         self.assertEqual([rows[6]["conditionValue"], rows[7]["conditionValue"]], [2, 4])
         self.assertNotIn("enabled", rows[0])
+        # SetMonitorMode 0xbd1c0: modes 0-2 write back the MAD gEmissionColor, the logo writes (0, 0, 0, 1).
+        self.assertEqual([row.get("gEmissionColorSource") for row in rows],
+                         ["logo", "mad", "mad", "mad", "logo", None, "mad", "mad"])
+        self.assertEqual([row.get("gEmissionColor") for row in rows],
+                         [[0., 0., 0., 1.], None, None, None, [0., 0., 0., 1.], None, None, None])
+
+    def test_monitor_emission_logo_colour_and_zero_ll3monitor_term(self):
+        mad = [.2, .4, .6, .5]
+        # 'monitor_' is matched as an 8-byte prefix (0xbd77b): 'monitor', 'monitor02' and 'mon_002' are not driven.
+        self.assertEqual([controls.is_monitor_material(name) for name in
+                          ("monitor_001", "monitor_001_floor", "monitor", "monitor02", "mon_002", "mon_dotmask_mt")],
+                         [True, True, False, False, False, False])
+        rows = {(material, program, mode): controls.monitor_emission(material, program, mad, mode)
+                for material in ("monitor_001", "monitor") for program in ("ll3model-00000000", "ll3monitor")
+                for mode in (None, "original", "movie", "logo")}
+        for (material, program, mode), row in rows.items():
+            with self.subTest(material=material, program=program, mode=mode):
+                logo = material == "monitor_001" and mode == "logo"
+                self.assertEqual(row["gEmissionColor"], [0., 0., 0., 1.] if logo else mad)
+                self.assertEqual(row["gEmissionColorFrom"], "logo mode (0xbd473)" if logo else "MAD")
+                # gProgramEmissionParam has no source: the ll3monitor emission sum is multiplied by 0.
+                self.assertEqual(row["emissionFactor"], 0. if program == "ll3monitor" else 1.)
+        self.assertEqual(controls.PROGRAM_EMISSION_PARAM, (0., 0., 0., 0.))
+        with self.assertRaisesRegex(ValueError, "monitor mode"):
+            controls.monitor_emission("monitor_001", "ll3monitor", mad, "state4")
+        with self.assertRaisesRegex(ValueError, "gEmissionColor"):
+            controls.monitor_emission("monitor_001", "ll3monitor", mad[:3])
 
     def test_brightness_command_clamps_only_the_fade(self):
         # Opcode 115 payload is u32 100 in the songs; the game reads the low signed word.
@@ -128,3 +155,41 @@ class OriginalSongBrightnessTests(unittest.TestCase):
                         self.assertTrue(6 <= row["lengthFrames"] <= 9, name)
         self.assertEqual(songs, 126)
         self.assertEqual(found, {(100, 1.0, True): 12})
+
+
+_PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+
+
+@unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class OriginalStageMonitorMaterialTests(unittest.TestCase):
+    def test_monitor_materials_and_zero_ll3monitor_emission_on_all_stages(self):
+        """ANALYSIS2 3.1: 8 ll3monitor materials (6 'monitor_', 'monitor', 'mon_002') draw no emission; 14 more
+        'monitor_' materials use ll3model-00000000 and are the ones the logo mode visibly changes."""
+        from webtools.core import sifac_shader_table
+        found = Counter()
+        for path in sorted(Path(_PACS).glob("st*.pac")):
+            mad = sifac_shader_table.read_mad(sifac_stage_source.read_model_members(path)["mad"])
+            for material in mad["materials"]:
+                for index in material["shaders"]:
+                    shader = mad["shaders"][index]
+                    if shader["kind"] != 2:
+                        continue
+                    color = next((prop["v"] for prop in shader["props"] if prop["name"] == "gEmissionColor"), [0.] * 4)
+                    row = controls.monitor_emission(material["name"], shader["name"], color, "logo")
+                    if row["monitorMaterial"] or row["emissionFactor"] == 0:
+                        found[(path.stem, material["name"], shader["name"], row["emissionFactor"],
+                               row["gEmissionColorFrom"])] += 1
+        monitor = {key[:3] for key in found if key[2] == "ll3monitor"}
+        self.assertEqual(monitor, {("st001", "monitor_001", "ll3monitor"), ("st004", "monitor_001", "ll3monitor"),
+                                   ("st005", "monitor_001", "ll3monitor"), ("st006", "monitor_001_mt", "ll3monitor"),
+                                   ("st007", "monitor_001", "ll3monitor"),
+                                   ("st101", "monitor_001_floor", "ll3monitor"),
+                                   ("st017", "mon_002", "ll3monitor"), ("st112", "monitor", "ll3monitor")})
+        self.assertTrue(all(key[3] == 0. for key in found if key[2] == "ll3monitor"))
+        ll3model = sorted(key[:2] for key in found if key[2] != "ll3monitor")
+        self.assertEqual(ll3model, [("st018", "monitor_%03d" % n) for n in range(1, 13)]
+                         + [("st101", "monitor_001"), ("st101", "monitor_004")])
+        self.assertEqual({key[2:] for key in found if key[2] != "ll3monitor"}, {("ll3model-00000000", 1., "logo mode (0xbd473)")})
+        # In logo mode every 'monitor_' material gets (0, 0, 0, 1); 'monitor' and 'mon_002' keep their MAD value.
+        self.assertEqual({key[1]: key[4] for key in found if key[2] == "ll3monitor" and not key[1].startswith("monitor_")},
+                         {"mon_002": "MAD", "monitor": "MAD"})

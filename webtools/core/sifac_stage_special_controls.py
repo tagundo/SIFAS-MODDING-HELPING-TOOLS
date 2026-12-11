@@ -18,6 +18,49 @@ _MONITOR_MODES = ("original", "rendererTexture", "movie")
 # duration. Handler 0xbdc6d: brightness = (value - 1) / 99.0 (float at 0x5e91c0); only the fade path
 # clamps it to 0..1 (0xbdd0f vmaxss / vblendvps with 1.0); the at-once path 0xbddbd stores it as is.
 _BRIGHTNESS_COMMAND = Struct("<h2x")
+# The monitor controller collects the stage materials whose names start with the 8 bytes 'monitor_'
+# (strncmp at 0xbd77b..0xbd78c), so 'monitor', 'monitor02' and 'mon_002' are not monitor materials, and saves
+# each one's MAD gEmissionColor (lookup 0xbd7cb). SetMonitorMode 0xbd1c0 writes that saved value back in modes
+# 0-2 (0xbd2c0..0xbd2ed), writes gEmissionColor = (0, 0, 0, 1) in mode 3, the logo (0xbd460..0xbd473: the vector
+# at 0xe9c0e0, copied from rodata 0x633100 at 0x42abc4), and writes nothing in higher modes (0xbd2af).
+MONITOR_MATERIAL_PREFIX = "monitor_"
+LOGO_EMISSION_COLOR = (0.0, 0.0, 0.0, 1.0)
+# gProgramEmissionParam has no source: no MAD property names it and neither the name nor its hash is in the
+# eboot, so it keeps the zero fill of an absent material parameter (0x49385b). ll3monitor multiplies its whole
+# emission sum by gProgramEmissionParam.x, so the ll3monitor emission term is 0 whatever gEmissionColor holds.
+# ll3model multiplies it by gProgramParam.x, which is 1 on a stage (ANALYSIS2 2.1).
+PROGRAM_EMISSION_PARAM = (0.0, 0.0, 0.0, 0.0)
+_MONITOR_PROGRAM = "ll3monitor"
+_MODE_EMISSION = {"original": "mad", "rendererTexture": "mad", "movie": "mad", "logo": "logo"}
+
+
+def is_monitor_material(name):
+    """True for the materials the monitor controller drives: names starting with the 8 bytes 'monitor_'."""
+    return name.startswith(MONITOR_MATERIAL_PREFIX)
+
+
+def monitor_emission(material, program, mad_emission_color, mode=None):
+    """The emission inputs of one stage material, given its fragment program name, its MAD gEmissionColor
+    (RGBA) and the monitor mode in effect (None before any monitor command, else a read_monitor_commands mode).
+
+    Returns gEmissionColor (the MAD value, or (0, 0, 0, 1) for a 'monitor_' material in logo mode) and
+    emissionFactor, the factor the program puts on its whole emission sum: 0 for ll3monitor
+    (gProgramEmissionParam.x), 1 otherwise (gProgramParam.x on a stage).
+    """
+    if mode is not None and mode not in _MODE_EMISSION:
+        raise ValueError("Choose a SIFAC monitor mode from read_monitor_commands.")
+    color = [float(value) for value in mad_emission_color]
+    if len(color) != 4 or not all(map(isfinite, color)):
+        raise ValueError("Invalid SIFAC MAD gEmissionColor.")
+    source = "MAD"
+    if is_monitor_material(material) and _MODE_EMISSION.get(mode) == "logo":
+        color, source = list(LOGO_EMISSION_COLOR), "logo mode (0xbd473)"
+    monitor_program = program.startswith(_MONITOR_PROGRAM)
+    return {"material": material, "program": program, "monitorMaterial": is_monitor_material(material),
+            "gEmissionColor": color, "gEmissionColorFrom": source,
+            "emissionFactor": PROGRAM_EMISSION_PARAM[0] if monitor_program else 1.0,
+            "emissionFactorFrom": ("gProgramEmissionParam.x (no source, 0)" if monitor_program
+                                   else "gProgramParam.x (1 on a stage)")}
 
 
 def decode_spotlight_fields(row):
@@ -102,6 +145,10 @@ def read_monitor_commands(raw, fps=60):
     the authored word.
     Selector 0 is the material's own texture, 1 a renderer texture, 2 the song's monitor movie and
     3..9 the logo texture monitor_logo_NN with NN = selector - 3; other selectors are ignored.
+    A row with a mode also says what the command does to the gEmissionColor of the 'monitor_' materials
+    (is_monitor_material): gEmissionColorSource "mad" writes back the material's own MAD value (modes 0-2),
+    "logo" writes gEmissionColor = LOGO_EMISSION_COLOR (0, 0, 0, 1). monitor_emission gives the result per
+    material, including the zero ll3monitor emission term.
 
     Opcode 115 rows are brightness fades (condition 2, no game-state gate): the game fades from the
     current brightness to fadeBrightness = clamp((value - 1) / 99, 0, 1) over lengthFrames source
@@ -136,6 +183,7 @@ def read_monitor_commands(raw, fps=60):
                 if selector < 3:
                     row["mode"] = _MONITOR_MODES[selector]
                 else:
-                    row.update(mode="logo", logoIndex=selector - 3)
+                    row.update(mode="logo", logoIndex=selector - 3, gEmissionColor=list(LOGO_EMISSION_COLOR))
+                row["gEmissionColorSource"] = _MODE_EMISSION[row["mode"]]
             commands.append(row)
     return sorted(commands, key=lambda row: (row["sourceFrame"], row["sourceIndex"]))

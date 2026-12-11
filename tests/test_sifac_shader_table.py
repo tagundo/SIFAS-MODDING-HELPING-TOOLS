@@ -330,6 +330,13 @@ class SyntheticGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "header flag block"):
             T.read_mad(bytes(bad))
 
+    def test_monitor_emission_param_has_no_source(self):
+        """ANALYSIS2 3.1 / A5: gProgramEmissionParam keeps the zero fill, so the ll3monitor emission term is 0."""
+        source = T.constant_source("gProgramEmissionParam", {})
+        self.assertEqual((source["from"], source["value"]), ("no source (zero)", [0.0] * 4))
+        self.assertIn("0x49385b", source["detail"])
+        self.assertIn("0", T.load_coverage()["features"]["monitor_emission_param"]["value"])
+
     def test_unknown_program_and_hash_mismatch_are_errors(self):
         bad = copy.deepcopy(self.mad)
         bad["shaders"][0]["name"] = "testfx-99"
