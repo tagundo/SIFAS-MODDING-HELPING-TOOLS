@@ -58,8 +58,12 @@ def _read_bml_record(data, start, size):
 
 def _mate_identity(data, start, end):
     # Everything after the name, with the texture string resolved instead of its pool offset.
+    # Stage MATE records may name an empty texture string.
     texture, = unpack_from("<Q", data, start + 8)
-    return (_name(data, texture) if texture else None), data[start + 0x10:end]
+    stop = data.find(b"\0", texture, texture + _MAX_NAME_BYTES) if texture else 0
+    if texture and stop < 0:
+        raise ValueError("Invalid SIFAC material name reference.")
+    return data[texture:stop], data[start + 0x10:end]
 
 
 def _read_bml_materials(data):
@@ -86,8 +90,9 @@ def _read_bml_materials(data):
             name = _name(data, unpack_from("<Q", data, start)[0])
             records.setdefault(name, []).append((count, start, end, _read_bml_record(data, start, size)))
             count += 1
-        elif tag == b"DRAW" and size >= 12:
-            draws.append(unpack_from("<I", data, start + 8)[0])
+        elif tag == b"DRAW":
+            # A short record keeps its place so later DRAW indices stay exact.
+            draws.append(unpack_from("<I", data, start + 8)[0] if size >= 12 else None)
         offset = (end + 3) & ~3
     materials = {}
     for name, rows in records.items():
@@ -347,8 +352,9 @@ def _emission_takes(materials, takes):
             source = materials.get(material)
             if source is None or source.get("bmlRecords") == []:
                 continue  # Unknown and MAD-only names have no stage draw.
-            if "bmlVariants" in source:
-                raise ValueError("A SIFAC stage material take animates a material name whose BML records differ.")
+            if "bmlVariants" in source or len(source.get("bmlRecords", ())) > 1:
+                # How the original binds a take to a repeated name (first record or all) is not verified.
+                raise ValueError("A SIFAC stage material take animates a material name held by several BML records.")
             binding = bindings.setdefault(material, {"channels": [], "curves": [], "emissionRgb": []})
             for channel in track["channels"]:
                 binding["channels"].append(channel["code"])

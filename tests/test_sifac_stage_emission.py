@@ -17,15 +17,16 @@ def _bml():
 
 
 def _bml_records(mates, draws):
-    """MATE records (name, emission, modifier) and DRAW records naming a MATE index, like the st102 lights."""
+    """MATE records (name, emission, modifier[, texture]) and DRAW records naming a MATE index, like the st102 lights."""
     pool = 28 + 40 * len(mates) + 28 * len(draws) + 12
     offsets, names = {}, b""
-    for name in dict.fromkeys(name for name, *_ in mates):
+    for name in dict.fromkeys(string for name, _, _, *texture in mates for string in (name, *texture)):
         offsets[name] = pool + len(names)
         names += name.encode() + b"\0"
     data = bytearray(pack("<4sII16x", b"BML\0", 16, 0))
-    for name, color, modifier in mates:
-        data += pack("<4sIIQQ4B4x4B", b"MATE", 28, 0, offsets[name], 0, *color, *modifier)
+    for name, color, modifier, *texture in mates:
+        data += pack("<4sIIQQ4B4x4B", b"MATE", 28, 0, offsets[name], offsets[texture[0]] if texture else 0,
+                     *color, *modifier)
     for mate in draws:
         data += pack("<4sII4I", b"DRAW", 16, 0, 0, 0, mate, 0)
     return bytes(data + pack("<4sII", b"DATA", len(names), 0) + names)
@@ -185,10 +186,18 @@ class StageEmissionTests(unittest.TestCase):
 
         take = {"name": "lights", "fps": 60, "endFrame": 60,
                 "tracks": [{"material": "lamp", "channels": [{"code": 9, "frames": [0.], "values": [[1., 1., 1.]]}]}]}
-        self.assertEqual(emission._emission_takes(materials, [take])["lights"]["bindings"]["lamp"]["channels"], [9])
-        take["tracks"][0]["material"] = "bulb"
-        with self.assertRaisesRegex(ValueError, "BML records differ"):
-            emission._emission_takes(materials, [take])
+        for name in ("lamp", "bulb"):
+            take["tracks"][0]["material"] = name
+            with self.assertRaisesRegex(ValueError, "several BML records"):
+                emission._emission_takes(materials, [take])
+
+    def test_repeated_bml_names_compare_their_texture_strings_including_empty_ones(self):
+        lamp = ("lamp", (1, 2, 3, 255), (9, 9, 9, 9), "")
+        same = emission._read_bml_materials(_bml_records([lamp, lamp], [1, 0]))["lamp"]
+        self.assertEqual(same["bmlRecords"], [{"mate": 0, "draws": [1]}, {"mate": 1, "draws": [0]}])
+        other = emission._read_bml_materials(_bml_records([lamp, (*lamp[:3], "lens.tga")], [0, 1]))["lamp"]
+        self.assertEqual([row["mate"] for row in other["bmlVariants"]], [0, 1])
+        self.assertEqual(other["vEmissionRgba8"], [1, 2, 3, 255])
 
     def test_mad_material_without_a_bml_record_is_kept_with_a_note_and_left_unbound(self):
         materials = emission.read_model_materials(_bml_records([("bulb", (0, 0, 0, 0), (0, 0, 0, 0))], [0]), _mad())
