@@ -85,7 +85,7 @@ def read_mate_uv(data: bytes) -> dict:
 
     DRAW records name their MATE by index (+0x08). A name held by several MATE records (st102-st104) lists them in
     source order as {"mate" (MATE index), "payload", "draws" (indices of the DRAW records that use it)}: records whose
-    transform and wrap bytes are identical keep the first record's values and ``bmlRecords``; records that differ
+    transform and wrap bytes are identical keep those values and ``bmlRecords`` (no top-level ``payload``); records that differ
     keep only the values they share and ``bmlVariants`` (each with its own values), so no record is dropped.
     """
     if not 28 <= len(data) <= _MAX_MODEL_BYTES or data[:8] != b"BML\0\x10\0\0\0":
@@ -119,7 +119,9 @@ def read_mate_uv(data: bytes) -> dict:
         uses = [{"mate": index, "payload": row["payload"],
                  "draws": [draw for draw, mate in enumerate(draws) if mate == index]} for index, _, row in rows]
         if len({identity for _, identity, _ in rows}) == 1:
-            materials[name] = {**rows[0][2], "bmlRecords": uses}
+            # Each record keeps its own BML offset (light_bulb differs at +0x10), so no one payload stands for the name.
+            materials[name] = {**{key: value for key, value in rows[0][2].items() if key != "payload"},
+                               "bmlRecords": uses}
             continue
         values = [{key: value for key, value in row.items() if key != "payload"} for *_, row in rows]
         identities = [(identity[:8], identity[8:16], identity[16:]) for _, identity, _ in rows]

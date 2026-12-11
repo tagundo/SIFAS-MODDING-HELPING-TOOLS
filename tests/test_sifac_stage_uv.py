@@ -182,10 +182,6 @@ class St011UvTests(unittest.TestCase):
             self.assertEqual((row["uvOffset"], row["uvScale"]), (theirs[name]["uvOffset"], theirs[name]["uvScale"]))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def _with_draws(data, mates):
     """Append one DRAW chunk per MATE index (DRAW +0x08 names the MATE record)."""
     for mate in mates:
@@ -199,13 +195,14 @@ class RepeatedMateNameTests(unittest.TestCase):
     def test_records_with_identical_uv_bytes_are_one_material(self):
         data = bytearray(_bml([("a", (0, 0), (1, 1), (0, 0)), ("b", (0, 0), (2, 2), (0, 0)),
                                ("a", (0, 0), (1, 1), (0, 0))]))
-        second = uv.read_mate_uv(bytes(data))["materials"]["a"]["bmlRecords"][1]["payload"]
+        first, second = (row["payload"] for row in uv.read_mate_uv(bytes(data))["materials"]["a"]["bmlRecords"])
         data[second + 0x10] = 9  # a colour byte this reader does not return (the light_bulb case)
         out = uv.read_mate_uv(_with_draws(bytes(data), [2, 0, 1, 2]))["materials"]
         a = out["a"]
         self.assertEqual((a["uvOffset"], a["uvScale"], a["wrap"]), ([0.0, 0.0], [1.0, 1.0], [0, 0]))
         self.assertEqual([(row["mate"], row["draws"]) for row in a["bmlRecords"]], [(0, [1]), (2, [0, 3])])
-        self.assertEqual(a["payload"], a["bmlRecords"][0]["payload"])
+        self.assertNotIn("payload", a)
+        self.assertEqual(first, a["bmlRecords"][0]["payload"])
         self.assertEqual(second, a["bmlRecords"][1]["payload"])
         self.assertNotIn("bmlRecords", out["b"])
 
@@ -223,3 +220,7 @@ class RepeatedMateNameTests(unittest.TestCase):
         self.assertNotIn("uvOffset", a)
         self.assertEqual([str(row["uvOffset"][0]) for row in a["bmlVariants"]], ["0.0", "-0.0"])
         self.assertEqual([row["draws"] for row in a["bmlVariants"]], [[], []])
+
+
+if __name__ == "__main__":
+    unittest.main()

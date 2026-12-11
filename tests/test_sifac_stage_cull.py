@@ -114,10 +114,6 @@ class St011CullTests(unittest.TestCase):
                          [(row["draw"], row["mesh"], row["material"], row["b5e"], row["cull"]) for row in reference["draws"]])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RepeatedMateNameTests(unittest.TestCase):
     """st102-st104 repeat MATE names; DRAW +0x08 is the MATE index, so each record keeps its own draws."""
 
@@ -137,3 +133,7 @@ class RepeatedMateNameTests(unittest.TestCase):
     def test_mixed_values_within_one_record_are_still_refused(self):
         with self.assertRaisesRegex(ValueError, "different MESH"):
             cull.read_draw_cull(_bml(["m", "m"], [0, 1], [(0, 0, 0), (0, 1, 0)]))
+
+
+if __name__ == "__main__":
+    unittest.main()

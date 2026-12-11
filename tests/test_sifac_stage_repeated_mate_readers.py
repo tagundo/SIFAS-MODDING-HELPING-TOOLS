@@ -73,6 +73,7 @@ class AllStagesTests(unittest.TestCase):
         for stage in self.repeated:
             out = uv.read_mate_uv(self.stages[stage]["bml"])["materials"]
             self.assertEqual([len(out[name].get("bmlRecords", ())) for name in self.repeated[stage]], [2, 2])
+            self.assertTrue(all("payload" not in out[name] for name in self.repeated[stage]))
 
     def test_cull_reads_every_stage_but_the_mixed_record(self):
         for stage, members in self.stages.items():
@@ -84,9 +85,10 @@ class AllStagesTests(unittest.TestCase):
                     continue
                 out = cull.read_draw_cull(members["bml"])["materials"]
                 for name in self.repeated.get(stage, ()):
-                    if name in out:
-                        self.assertEqual([{"mate": row["mate"], "draws": row["draws"]} for row in _uses(out[name])],
-                                         self._expected(stage, name))
+                    # Both records of each repeated name are drawn and agree on MESH +0x5e in the source.
+                    self.assertEqual(out[name]["bmlRecords"], self._expected(stage, name))
+                    self.assertTrue(all(row["draws"] for row in out[name]["bmlRecords"]))
+                    self.assertEqual(out[name]["draws"], sum(len(row["draws"]) for row in out[name]["bmlRecords"]))
                 for name, entry in out.items():
                     if name not in self.repeated.get(stage, ()):
                         self.assertIsNone(_uses(entry))
