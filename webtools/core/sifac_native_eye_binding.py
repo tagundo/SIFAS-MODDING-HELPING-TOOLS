@@ -1,6 +1,7 @@
 """Retarget verified eyelid closure and gaze intents to SIFAS member lanes."""
 
 from collections import Counter
+from hashlib import sha256
 from heapq import heappop, heappush
 import math
 
@@ -37,6 +38,22 @@ _RETURN_SPEED = gaze_speed(0)
 # A gaze ease stops at this residual of the exponential approach and then settles at once.
 GAZE_SETTLE_RESIDUAL = .01
 
+# SIFAS LiveFacial eye_001 (Close) and eye_005 (Close_Smile) are time-synced to the mixer weight w and hold 0
+# until w = 0.9167, then rise to 100 at w = 1 (r12 sifasface C7, every member's clip). The lid therefore only
+# moves for w >= 0.9167.
+SIFAS_EYE_CLOSE_THRESHOLD = .9167
+
+# SIFAC blink timer (0x2bb00): it runs only while blinks are enabled (+0x1e55, 0 at init and set when the member
+# is set up, 0x2c2b0 from 0xb842f) and no active layer has suppressMask bit 1 (+0x1e38 & 2); otherwise it resets
+# the elapsed time to 0. elapsed += dt; when elapsed >= interval it removes the blink layers 1100/1304/1305, adds
+# 1305 if 1102 or 1104 is active, else 1304 if 1103 or 1105 is active, else 1100, at full weight and rate 0.8
+# (0x2bf0d), and draws the next interval (0x2b760). The first interval is 300 (0x5e4250 = {0, 300, 300, 60}).
+BLINK_TIMER_FIRST_INTERVAL = 300.
+BLINK_TIMER_MAX_INTERVAL = 300.
+BLINK_TIMER_MIN_INTERVAL = 60.
+BLINK_TIMER_RATE = .8
+_BLINK_LAYERS = (1100, 1304, 1305)
+_WINK_BLINKS = ((1102, 1305), (1104, 1305), (1103, 1304), (1105, 1304))
 _TIMING = {"clipIn": 0., "timeScale": 1., "easeIn": 0., "easeOut": 0., "blendIn": -1., "blendOut": -1.,
            "preExtrapolationMode": 0, "postExtrapolationMode": 0, "preExtrapolationTime": 0., "postExtrapolationTime": 0.}
 
@@ -356,6 +373,166 @@ def blink_cues(timeline, presets, animation, *, audio_lead, duration):
     return cues, dict(coverage)
 
 
+class _Xorshift128:
+    """The eboot's shared xorshift128 draw (0x2b7d3): 16 high bits of the new word over 65536."""
+
+    def __init__(self, seed):
+        if type(seed) is not int:
+            raise ValueError("Choose an integer blink timer seed.")
+        digest = sha256(b"sifac-blink-timer\0" + str(seed).encode("ascii")).digest()
+        self.state = [int.from_bytes(digest[index:index + 4], "little") for index in range(0, 16, 4)]
+        if not any(self.state):
+            self.state[0] = 1
+
+    def draw(self):
+        x, y, z, w = self.state
+        t = (x ^ (x << 11)) & 0xffffffff
+        word = w ^ (w >> 19) ^ t ^ (t >> 8)
+        self.state = [y, z, w, word]
+        return (word >> 16) / 65536
+
+
+def next_blink_interval(previous, draw):
+    """0x2b760: clamp(min + (max + min) / 2 - previous + (max - min) * r, min, max), r in [0, 1)."""
+    low, high = BLINK_TIMER_MIN_INTERVAL, BLINK_TIMER_MAX_INTERVAL
+    value = low + (high + low) / 2 - previous + (high - low) * draw
+    return high if high < value else max(low, value)
+
+
+def _truncate_curve(curve, fraction):
+    if fraction >= 1:
+        return curve
+    kept = [(time / fraction, value) for time, value in curve if time < fraction]
+    for (t0, v0), (t1, v1) in zip(curve, curve[1:]):
+        if t0 < fraction <= t1:
+            kept.append((1., v0 + (v1 - v0) * (fraction - t0) / (t1 - t0)))
+            break
+    return kept
+
+
+def _layer_windows(timeline, presets, layers, dt_per_frame, wanted):
+    """Source frames [first, last) while an op 10 preset holds a facial layer for which wanted(id) is true."""
+    windows = []
+    for row in timeline["events"]:
+        if row["opcode"] != 10:
+            continue
+        values = row["values"]
+        if values["presetId"] not in presets:
+            raise ValueError("The SIFAC facial timeline references an unknown preset.")
+        identities = [component["facialId"] + 1000 for component in presets[values["presetId"]]]
+        if any(identity not in layers for identity in identities):
+            raise ValueError("A SIFAC facial preset uses a layer without a facial record.")
+        chosen = [identity for identity in identities if wanted(identity)]
+        if not chosen:
+            continue
+        # The end fires 180 ms early (R9); the layer stays active while it fades out over transOut, unless its
+        # record has flag 0x4 (no fade-out).
+        fade = 0. if all(layers[identity]["flags"] & 4 for identity in chosen) else values["transitionOut"] / dt_per_frame
+        first = row["sourceFrame"]
+        last = first + row["sourceDuration"] - SOURCE_END_ADVANCE_FRAMES + fade
+        if last > first:
+            windows.append((first, last, chosen))
+    return windows
+
+
+def timer_blink_cues(timeline, presets, layers, animation, *, audio_lead, duration, dt_per_frame, enable_frame,
+                     seed, layer_indices=None):
+    """Synthesize the SIFAC automatic blinks, which SIFAS live members do not have (r12 sifasface C8).
+
+    The timer follows 0x2bb00 / 0x2b760 (constants above): one update per 60 Hz source frame from
+    ``enable_frame`` (when the member is set up; its time relative to the timeline is not known), each adding
+    ``dt_per_frame`` timer units. The dt unit is unproven (60 Hz frames make the 60..300 intervals 1..5 s), so the
+    caller must state it. Blinks are off inside op 20 windows (source end slots, ends 180 ms early) and while an
+    op 10 preset holds a layer with suppressMask bit 1 (facial_datas.bin: 1050, 1101, 1110-1115, 1120-1125); both
+    reset the elapsed time to 0, so the interval restarts after each one. A suppressing layer also removes a
+    playing blink. Each blink is the ordinary blink morph played at rate 0.8 and full weight; a newer blink cuts
+    the previous one. The source draws r from a global xorshift128 shared with other game systems, so only its
+    distribution is reproduced; ``seed`` makes the sequence repeatable. ``layer_indices`` maps the chosen layer
+    (1100, 1304 or 1305) to a SIFAS eye index; the default maps only 1100 to Close, and blinks on unmapped layers
+    are counted and skipped.
+    """
+    lead = _clock(audio_lead, duration)
+    if type(dt_per_frame) not in (int, float) or not math.isfinite(dt_per_frame) or not 0 < dt_per_frame <= 1000:
+        raise ValueError("State the SIFAC blink timer units per 60 Hz frame.")
+    if type(enable_frame) not in (int, float) or not math.isfinite(enable_frame) or abs(enable_frame) > 3600 * _FPS:
+        raise ValueError("State the source frame at which the SIFAC member blink timer is enabled.")
+    layer_indices = {1100: _CLOSED_LIDS} if layer_indices is None else layer_indices
+    if (not isinstance(layer_indices, dict) or not set(layer_indices) <= set(_BLINK_LAYERS)
+            or any(type(index) is not int or not 1 <= index <= 999 for index in layer_indices.values())):
+        raise ValueError("Map SIFAC blink layers 1100, 1304 and 1305 to SIFAS eye indices.")
+    curve = _blink_curve(animation)
+    length = animation["endFrame"] / animation["fps"] / BLINK_TIMER_RATE
+    draw = _Xorshift128(seed)
+
+    disabled = list(_source_windows([row for row in timeline["events"] if row["opcode"] == 20],
+                                    SOURCE_END_ADVANCE_FRAMES))
+    suppressing = _layer_windows(timeline, presets, layers, dt_per_frame,
+                                 lambda identity: layers[identity]["suppressMask"] & 2)
+    winks = _layer_windows(timeline, presets, layers, dt_per_frame,
+                           lambda identity: identity in dict(_WINK_BLINKS))
+    first_frame = math.ceil(enable_frame)
+    last_frame = math.ceil((duration - lead) * _FPS)
+    span = max(0, last_frame - first_frame)
+    off = bytearray(span)
+    muted = bytearray(span)
+    for windows, marks in (([(a, b) for _, a, b in disabled], off), ([(a, b) for a, b, _ in suppressing], muted)):
+        for a, b in windows:
+            for frame in range(max(first_frame, math.ceil(a)), min(last_frame, math.ceil(b))):
+                marks[frame - first_frame] = 1
+
+    fired, elapsed, interval = [], 0., BLINK_TIMER_FIRST_INTERVAL
+    for frame in range(first_frame, last_frame):
+        if off[frame - first_frame] or muted[frame - first_frame]:
+            elapsed = 0.
+            continue
+        elapsed += dt_per_frame
+        if elapsed < interval:
+            continue
+        active = {identity for a, b, chosen in winks if a <= frame < b for identity in chosen}
+        layer = next((blink for wink, blink in _WINK_BLINKS if wink in active), 1100)
+        fired.append((frame, layer))
+        interval = next_blink_interval(interval, draw.draw())
+        elapsed = 0.
+
+    cues, coverage = [], Counter(timerBlinks=0, skippedBlinkLayers=0, truncatedBlinks=0)
+    mute_starts = [first_frame + index for index in range(span)
+                   if muted[index] and (index == 0 or not muted[index - 1])]
+    for position, (frame, layer) in enumerate(fired):
+        start = lead + frame / _FPS
+        stop = min(duration, start + length)
+        if position + 1 < len(fired):
+            stop = min(stop, lead + fired[position + 1][0] / _FPS)
+        stop = min([stop] + [lead + muted_frame / _FPS for muted_frame in mute_starts if muted_frame > frame])
+        if layer not in layer_indices:
+            coverage["skippedBlinkLayers"] += 1
+            continue
+        if start < 0 or stop <= start:
+            continue
+        truncated = stop < start + length
+        coverage["truncatedBlinks"] += truncated
+        coverage["timerBlinks"] += 1
+        cues.append({"start": start, "stop": stop, "weight": 1., "index": layer_indices[layer], "facialId": layer,
+                     "curve": _truncate_curve(curve, (stop - start) / length) if truncated else curve})
+    coverage.update(disabledWindows=len(disabled), suppressingWindows=len(suppressing))
+    return cues, dict(coverage)
+
+
+def merge_blink_cues(*groups):
+    """Order blink cues from several sources; a later blink cuts the one still playing (0x2bb83 removes the
+    active blink layers before adding a new one)."""
+    cues = sorted((cue for group in groups for cue in group), key=lambda cue: cue["start"])
+    merged = []
+    for position, cue in enumerate(cues):
+        if position + 1 < len(cues) and cues[position + 1]["start"] < cue["stop"]:
+            stop = cues[position + 1]["start"]
+            if stop <= cue["start"]:
+                continue
+            fraction = (stop - cue["start"]) / (cue["stop"] - cue["start"])
+            cue = {**cue, "stop": stop, "curve": _truncate_curve(cue["curve"], fraction)}
+        merged.append(cue)
+    return merged
+
+
 def _bind(tracks, kind, cues, member_slot):
     binding = f"/EntryPoint/Live/Members/Member{member_slot}"
     matches = [row for row in tracks if row["kind"] == kind and row.get("binding") == binding]
@@ -378,7 +555,7 @@ def _bind(tracks, kind, cues, member_slot):
         cue = cues[index]
         duration = cue["stop"] - cue["start"]
         if blink:
-            values.update(index=_CLOSED_LIDS, weight=cue["weight"], blendIn=duration)
+            values.update(index=cue.get("index", _CLOSED_LIDS), weight=cue["weight"], blendIn=duration)
         else:
             values.update(target=cue["target"], weightForDirection=cue.get("weightForDirection", 1.))
             values.update(cue.get("timing", {}))
@@ -393,13 +570,67 @@ def _mix_curve(curve):
             for (time, weight), incoming, outgoing in zip(curve, [0.] + slopes, slopes + [0.])]
 
 
-def patch_timeline(raw, name, *, blinks, gaze, member_slot):
+def sifas_threshold_weight(closure, threshold=SIFAS_EYE_CLOSE_THRESHOLD):
+    """Mixer weight w at which a SIFAS Close clip shows the lid closure ``closure`` (0 to 1).
+
+    The eye mixer plays the clip at time length * w with input weight w (ProcessFrameDefault 0x27c5174), so the
+    lid is w * H(w), with H = 0 below the threshold and rising to 1 at w = 1. H is taken as linear between its two
+    keys (0.9167, 0) and (1, 100); the shape between them is not decoded. Solving w * (w - a) / (1 - a) = c gives
+    w = (a + sqrt(a^2 + 4c(1 - a))) / 2. An open lid uses weight 0 rather than the threshold, so the clip does not
+    hold weight while the eye is open.
+    """
+    if closure <= 0:
+        return 0.
+    return (threshold + math.sqrt(threshold * threshold + 4 * min(closure, 1.) * (1 - threshold))) / 2
+
+
+_THRESHOLD_STEPS = 8
+_THRESHOLD_ONSET = 1e-4
+
+
+def sifas_threshold_curve(curve, weight, threshold=SIFAS_EYE_CLOSE_THRESHOLD):
+    """Mix curve keys whose SIFAS lid closure follows weight * curve(t) for a time-synced Close clip.
+
+    Each linear source segment is split in eight; where the source leaves or reaches an open lid, a key 1e-4 of
+    the clip length away jumps across the dead zone below the threshold. Between keys the mixer weight is linear,
+    so the closure differs from the source by a small curvature error (see the tests for the bound).
+    """
+    points = []
+    for (t0, v0), (t1, v1) in zip(curve, curve[1:]):
+        points.extend((t0 + (t1 - t0) * step / _THRESHOLD_STEPS, v0 + (v1 - v0) * step / _THRESHOLD_STEPS)
+                      for step in range(_THRESHOLD_STEPS))
+    points.append(curve[-1])
+    keys = []
+    for (ta, va), (tb, vb) in zip(points, points[1:]):
+        keys.append((ta, sifas_threshold_weight(weight * va, threshold)))
+        gap = min(_THRESHOLD_ONSET, (tb - ta) / 4)
+        if va <= 0 < vb:
+            keys.append((ta + gap, sifas_threshold_weight(weight * (va + (vb - va) * gap / (tb - ta)), threshold)))
+        elif vb <= 0 < va:
+            keys.append((tb - gap, sifas_threshold_weight(weight * (vb + (va - vb) * gap / (tb - ta)), threshold)))
+    keys.append((points[-1][0], sifas_threshold_weight(weight * points[-1][1], threshold)))
+    return keys
+
+
+def sifas_threshold_blinks(blinks, threshold=SIFAS_EYE_CLOSE_THRESHOLD):
+    """Fold each cue's weight into a threshold-aware mix curve and play the clip itself at weight 1."""
+    return [{**cue, "weight": 1., "curve": sifas_threshold_curve(cue["curve"], cue["weight"], threshold)}
+            for cue in blinks]
+
+
+def patch_timeline(raw, name, *, blinks, gaze, member_slot, blink_mix="source"):
     """Replace native eye/gaze lanes and serialize ordinary blink mixer curves.
 
-    Gaze cues with mixInCurve / mixOutCurve (gaze_cues speed option) get those Timeline mix curves.
+    ``blink_mix`` "source" (default) writes the SIFAC blink curve as the mixer curve and the source weight as the
+    clip weight. "sifas_threshold" uses sifas_threshold_blinks, so partial closures pass the SIFAS 0.9167 dead
+    zone. Gaze cues with mixInCurve / mixOutCurve (gaze_cues speed option) get those Timeline mix curves.
     """
     if type(member_slot) is not int or not 1 <= member_slot <= 12 or not (blinks or gaze):
         raise ValueError("Choose a native performer and at least one supported eye or gaze cue.")
+    if blink_mix not in ("source", "sifas_threshold"):
+        raise ValueError("Choose the source or the SIFAS threshold blink mix.")
+    if blink_mix == "sifas_threshold":
+        blinks = sifas_threshold_blinks(blinks)
     parsed = mv_studio_timeline.parse_timeline(raw, name)
     tracks = parsed["tracks"]
     eye = _bind(tracks, "eyes", blinks, member_slot)

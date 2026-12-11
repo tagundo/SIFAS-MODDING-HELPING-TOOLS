@@ -1,5 +1,6 @@
 """Authored blink and gaze commands bound to synthetic native member lanes."""
 
+import math
 import unittest
 
 from webtools.core import sifac_native_eye_binding as eyes
@@ -89,6 +90,18 @@ def _look(identity, frame, duration, look_type, direction=0, *, speed=100, targe
 def _control(identity, frame, duration, value, *, speed=100):
     return _event(identity, 22, frame, duration, eyeControlValue=value, speed=speed,
                   eyeControlNormalizedValue=value / 100)
+
+
+def _closure(weight, threshold=eyes.SIFAS_EYE_CLOSE_THRESHOLD):
+    """SIFAS lid closure w * H(w) of a time-synced Close clip, H linear from (threshold, 0) to (1, 1)."""
+    return weight * max(0., (weight - threshold) / (1 - threshold))
+
+
+def _evaluate(keys, time):
+    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
+        if t0 <= time <= t1:
+            return v0 if t1 == t0 else v0 + (v1 - v0) * (time - t0) / (t1 - t0)
+    raise AssertionError(time)
 
 
 class GazeOptionTests(unittest.TestCase):
@@ -216,6 +229,120 @@ class GazeOptionTests(unittest.TestCase):
         self.assertEqual((second["values"]["weightForDirection"], second["values"]["easeIn"]), (1., 0.))
         with self.assertRaisesRegex(ValueError, "one active gaze lane"):
             eyes._bind([gaze, {**gaze, "id": "second"}], "gaze", cues, 1)
+
+
+class BlinkOptionTests(unittest.TestCase):
+    def test_threshold_curve_reproduces_partial_closures(self):
+        self.assertEqual(eyes.sifas_threshold_weight(0.), 0.)
+        self.assertAlmostEqual(eyes.sifas_threshold_weight(1.), 1.)
+        self.assertAlmostEqual(eyes.sifas_threshold_weight(1e-12), eyes.SIFAS_EYE_CLOSE_THRESHOLD)
+        for closure in (.01, .25, .5, .75, .99):
+            self.assertAlmostEqual(_closure(eyes.sifas_threshold_weight(closure)), closure, places=12)
+        curve = [(0., 0.), (.2, .5), (.4, 1.), (.6, .7407410144805908), (.8, .25925999879837036), (1., 0.)]
+        for weight in (1., .75, .5):
+            keys = eyes.sifas_threshold_curve(curve, weight)
+            self.assertEqual((keys[0], keys[-1]), ((0., 0.), (1., 0.)))
+            self.assertTrue(all(a[0] < b[0] for a, b in zip(keys, keys[1:])))
+            error = max(abs(_closure(_evaluate(keys, step / 10000)) - weight * _evaluate(curve, step / 10000))
+                        for step in range(10001))
+            self.assertLess(error, .003, weight)
+            # The source mix (weight on the clip, curve as the mixer curve) never opens the lid past 0.9167.
+            legacy = max(_closure(weight * _evaluate(curve, step / 1000)) for step in range(1001))
+            if weight < eyes.SIFAS_EYE_CLOSE_THRESHOLD:
+                self.assertEqual(legacy, 0.)
+        cue = {"start": 1., "stop": 1.2, "weight": .75, "curve": curve}
+        folded, = eyes.sifas_threshold_blinks([cue])
+        self.assertEqual((folded["weight"], folded["curve"]), (1., eyes.sifas_threshold_curve(curve, .75)))
+        self.assertEqual(cue["weight"], .75)
+
+    def test_interval_rule_and_random_draw(self):
+        # 0x2b760 with max 300, min 60: clamp(240 - previous + 240 r, 60, 300).
+        self.assertEqual(eyes.next_blink_interval(300., 0.), 60.)
+        self.assertEqual(eyes.next_blink_interval(300., .75), 120.)
+        self.assertEqual(eyes.next_blink_interval(60., .5), 300.)
+        self.assertEqual(eyes.next_blink_interval(100., .25), 200.)
+        draw = eyes._Xorshift128(7)
+        values = [draw.draw() for _ in range(2000)]
+        self.assertTrue(all(0 <= value < 1 and value * 65536 == int(value * 65536) for value in values))
+        self.assertEqual(values[:5], [eyes._Xorshift128(7).draw()] + values[1:5])
+        state = eyes._Xorshift128(7)
+        state.state = [1, 2, 3, 4]
+        x, w = 1, 4
+        t = (x ^ (x << 11)) & 0xffffffff
+        self.assertEqual(state.draw(), ((w ^ (w >> 19) ^ t ^ (t >> 8)) >> 16) / 65536)
+        self.assertEqual(state.state, [2, 3, 4, w ^ (w >> 19) ^ t ^ (t >> 8)])
+
+    def _timer(self, events, **options):
+        shape = {"fps": 60, "endFrame": 12, "tracks": [{"curves": [[{"frame": 0, "weight": 0.},
+                 {"frame": 6, "weight": 1.}, {"frame": 12, "weight": 0.}]]}]}
+        presets = {1: [{"facialId": 110, "weight": 1.}], 2: [{"facialId": 104, "weight": 1.}],
+                   3: [{"facialId": 50, "weight": 1.}]}
+        layers = {1110: {"type": 3, "suppressMask": 2, "flags": 2}, 1104: {"type": 3, "suppressMask": 0, "flags": 2},
+                  1050: {"type": 3, "suppressMask": 2, "flags": 12}}
+        clock = {"audio_lead": 0, "duration": 30., "dt_per_frame": 1., "enable_frame": 0, "seed": 3, **options}
+        return eyes.timer_blink_cues({"events": events}, presets, layers, shape, **clock)
+
+    def test_timer_starts_after_300_and_restarts_after_each_suppression(self):
+        cues, coverage = self._timer([])
+        frames = [round(cue["start"] * 60) for cue in cues]
+        self.assertEqual(frames[0], 299)  # elapsed reaches 300 on the 300th update (frame 299)
+        draw = eyes._Xorshift128(3)
+        interval, expected = 300., [299]
+        for _ in frames[1:]:
+            interval = eyes.next_blink_interval(interval, draw.draw())
+            expected.append(expected[-1] + math.ceil(interval))
+        self.assertEqual(frames, expected)
+        for cue in cues[:-1]:
+            self.assertAlmostEqual(cue["stop"] - cue["start"], 12 / 60 / .8)  # the blink morph at rate 0.8
+        self.assertEqual({cue["index"] for cue in cues}, {1})
+        # op 20 from frame 100 for 400 frames: off until 489.2 (180 ms early), so the timer restarts at frame 490.
+        cues, coverage = self._timer([_event(0, 20, 100, 400)])
+        self.assertEqual(round(cues[0]["start"] * 60), 490 + 299)
+        self.assertEqual(coverage["disabledWindows"], 1)
+        # A suppressing layer (1110) does the same, and lasts through its fade-out (transOut / dt frames).
+        values = {"controlId": 100, "transitionIn": 0, "transitionOut": 20, "playbackRate": 1., "reserved": 0}
+        cues, coverage = self._timer([_event(0, 10, 100, 400, presetId=1, **values)])
+        self.assertEqual(round(cues[0]["start"] * 60), 510 + 299)
+        self.assertEqual(coverage["suppressingWindows"], 1)
+        # Flag 0x4 (1050) skips the fade.
+        cues, _ = self._timer([_event(0, 10, 100, 400, presetId=3, **values)])
+        self.assertEqual(round(cues[0]["start"] * 60), 490 + 299)
+
+    def test_timer_dt_is_required_and_scales_the_interval(self):
+        with self.assertRaisesRegex(TypeError, "dt_per_frame"):
+            eyes.timer_blink_cues({"events": []}, {}, {}, {}, audio_lead=0, duration=3., enable_frame=0, seed=1)
+        with self.assertRaisesRegex(TypeError, "enable_frame"):
+            eyes.timer_blink_cues({"events": []}, {}, {}, {}, audio_lead=0, duration=3., dt_per_frame=1., seed=1)
+        cues, _ = self._timer([], dt_per_frame=1000 / 60)  # if dt were milliseconds
+        self.assertEqual(round(cues[0]["start"] * 60), 17)
+        for bad in (0, -1, float("nan"), "1"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "units per 60 Hz frame"):
+                self._timer([], dt_per_frame=bad)
+
+    def test_timer_blink_variants_and_cuts(self):
+        values = {"controlId": 100, "transitionIn": 0, "transitionOut": 0, "playbackRate": 1., "reserved": 0}
+        # 1104 (right smile wink) active at the first blink: the eboot picks 1305, unmapped by default.
+        events = [_event(0, 10, 250, 100, presetId=2, **values)]
+        cues, coverage = self._timer(events)
+        self.assertNotIn(299, [round(cue["start"] * 60) for cue in cues])
+        self.assertEqual(coverage["skippedBlinkLayers"], 1)
+        cues, _ = self._timer(events, layer_indices={1100: 1, 1305: 13})
+        self.assertEqual([(round(c["start"] * 60), c["index"], c["facialId"]) for c in cues[:2]][0], (299, 13, 1305))
+        # A suppressing layer starting mid-blink removes the blink at once (0x2c24b).
+        cues, coverage = self._timer([_event(0, 10, 304, 100, presetId=1, **values)])
+        self.assertAlmostEqual(cues[0]["stop"], 304 / 60)
+        self.assertEqual(coverage["truncatedBlinks"], 1)
+        # 5 of 15 blink frames played: the curve is cut at 1/3 and rescaled, ending part-way up (2/3 closed).
+        (t0, v0), (t1, v1) = cues[0]["curve"]
+        self.assertEqual((t0, v0, t1), (0., 0., 1.))
+        self.assertAlmostEqual(v1, 2 / 3)
+
+    def test_merge_cuts_the_playing_blink(self):
+        curve = [(0., 0.), (.5, 1.), (1., 0.)]
+        merged = eyes.merge_blink_cues([{"start": 1., "stop": 1.4, "weight": 1., "curve": curve}],
+                                       [{"start": 1.2, "stop": 1.6, "weight": .5, "curve": curve}])
+        self.assertEqual([(c["start"], c["stop"]) for c in merged], [(1., 1.2), (1.2, 1.6)])
+        self.assertEqual(merged[0]["curve"], [(0., 0.), (1., 1.)])
 
 
 if __name__ == "__main__":
