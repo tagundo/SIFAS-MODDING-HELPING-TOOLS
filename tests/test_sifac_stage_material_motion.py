@@ -1,5 +1,7 @@
 """Tests of native material envelopes compiled from synthetic score cues."""
 
+import os
+from pathlib import Path
 import unittest
 
 from webtools.core.sifac_stage_emission import compile_program
@@ -89,3 +91,110 @@ class MaterialMotionTests(unittest.TestCase):
         curve, = compile_native_material_curves(program, duration=3.)
         self.assertEqual(curve["property"], "_MainTex.offset.x")
         self.assertEqual(_sample(curve["keys"], 1.5), .25)
+
+
+def _looped(name, start, duration, order, loop, *, clip_in=0., apply=0):
+    event = _event(name, start, duration, order, clip_in=clip_in, repeat=loop != 0, mode=apply)
+    event["stageSourceCue"]["loopMode"] = loop
+    return event
+
+
+def _hold_curves(takes, events, duration=6., **options):
+    program = compile_program(_MATERIALS, takes, [{"events": events}], palette=_PALETTE, controller_palette=[0, 1])
+    return {curve["property"]: curve["keys"]
+            for curve in compile_native_material_curves(program, duration=duration, **options)}
+
+
+class RemovalHoldTests(unittest.TestCase):
+    """REMOVAL_HOLD_RULE: a loop-mode 1/2 ANMT event keeps its last value after removal (reset flag 0, eboot
+    0x23947c..0x23949a, ANMT reset hook 0x46f8e0); loop modes 0/3 restore rest."""
+
+    SCROLL = {"code": 4, "frames": [0., 4.], "values": [[0.], [1.]]}  # 1 s take, offset.x 0 -> 1
+
+    def test_loop_mode_1_holds_its_end_value_until_the_next_activation(self):
+        takes = [_take("scroll", self.SCROLL)]
+        events = [_looped("scroll", 1., .5, 0, 1), _looped("scroll", 3., .25, 1, 1, clip_in=.5)]
+        default = _hold_curves(takes, events)["_MainTex.offset.x"]
+        held = _hold_curves(takes, events, removal_hold=True)["_MainTex.offset.x"]
+        for at, rest, hold in ((.5, 0., 0.), (1.25, .25, .25), (2., 0., .5), (3.125, .625, .625), (4., 0., .75),
+                               (5.9, 0., .75)):
+            with self.subTest(at=at):
+                self.assertAlmostEqual(_sample(default, at), rest)
+                self.assertAlmostEqual(_sample(held, at), hold)
+        two = [_looped("scroll", 1., .5, 0, 2)]
+        self.assertAlmostEqual(_sample(_hold_curves(takes, two, removal_hold=True)["_MainTex.offset.x"], 3.), .5)
+
+    def test_loop_modes_0_and_3_still_rest_and_compile_as_before(self):
+        takes = [_take("scroll", self.SCROLL)]
+        for loop in (0, 3):
+            with self.subTest(loop=loop):
+                events = [_looped("scroll", 1., .5, 0, loop), _looped("scroll", 3., .25, 1, loop, clip_in=.5)]
+                self.assertEqual(_hold_curves(takes, events, removal_hold=True), _hold_curves(takes, events))
+
+    def test_a_later_restoring_event_rests_and_a_later_holding_event_holds(self):
+        takes = [_take("scroll", self.SCROLL)]
+        events = [_looped("scroll", 1., .5, 0, 1), _looped("scroll", 3., .25, 1, 3, clip_in=.5)]
+        keys = _hold_curves(takes, events, removal_hold=True)["_MainTex.offset.x"]
+        self.assertAlmostEqual(_sample(keys, 2.), .5)
+        self.assertAlmostEqual(_sample(keys, 4.), 0.)
+
+    def test_unsettled_orders_and_palette_replacements_are_refused(self):
+        takes = [_take("scroll", self.SCROLL)]
+        same_end = [_looped("scroll", 1., 1., 0, 1), _looped("scroll", 1.5, .5, 1, 3)]
+        with self.assertRaisesRegex(ValueError, "holding and a restoring cue at one time"):
+            _hold_curves(takes, same_end, removal_hold=True)
+        _hold_curves(takes, same_end)  # the default rule rests either way
+        paint = [_take("paint", {"code": 9, "frames": [0.], "values": [[13.8, 30.9, 236.4]]})]
+        with self.assertRaisesRegex(ValueError, "palette-replaced modifier on a loop-mode 1/2"):
+            _hold_curves(paint, [_looped("paint", 1., 1., 0, 1, apply=1)], removal_hold=True)
+        _hold_curves(paint, [_looped("paint", 1., 1., 0, 3, apply=1)], removal_hold=True)
+
+_SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
+_PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+_COMMON = os.environ.get("SIFAC_TEST_COMMON_PAC")
+
+
+@unittest.skipUnless(_SONGS and _PACS and _COMMON and os.environ.get("SIFAC_TOOLS_DIR"),
+                     "Set SIFAC_TEST_SONG_ZIP, SIFAC_TEST_STAGE_PAC_DIR, SIFAC_TEST_COMMON_PAC and SIFAC_TOOLS_DIR.")
+class SourceRemovalHoldTests(unittest.TestCase):
+    def test_0550_on_st001_holds_the_lightbar_scroll_between_its_loop_mode_1_windows(self):
+        """0550@st001 default cues: removal_hold changes only lightbar_mt _MainTex.offset.y (001_stageoflive_Lightbar,
+        loop mode 1), which keeps its scroll offset in the gaps after 23.85 s, 56.815 s and 73.315 s instead of
+        snapping to rest; every other sampled value moves by less than 1e-6 (Glow_denkyu_A_mt holds an end value
+        within 2e-7 of its rest emission after 73.315 s)."""
+        import zipfile
+        from webtools.core import sifac_stage_program, sifac_stage_source
+        from webtools.core.sifac_stage_emission import parse_image_color_palette
+        native = sifac_stage_source.decoder_modules()[0]
+        common = sifac_stage_source._arc(Path(_COMMON).read_bytes(), native)
+        palette = parse_image_color_palette(
+            sifac_stage_source._arc(common["character_common.pac"], native)["character_params.bin"])
+        stage = sifac_stage_source.load_native(Path(_PACS) / "st001.pac")
+        with zipfile.ZipFile(_SONGS) as archive:
+            live = sifac_stage_source._arc(archive.read("live/0550/0550.pac"), native)
+        timeline = sifac_stage_source._arc(live["timeline.pac"], native)["scene_stage_0550_00.btlb"]
+        lead, tempos = sifac_stage_program._read_score(next(
+            sifac_stage_source._decompress(data, native) if data.startswith(b"cmp\0") else data
+            for name, data in sifac_stage_source._arc(live["score.pac"], native).items()
+            if sifac_stage_program._CHART_MEMBER.fullmatch(name)))
+        duration = 5_540_153 / 48_000
+        names = {take.name for take in stage["motionTakes"]} | {take["name"] for take in stage["materialTakes"]}
+        tracks = sifac_stage_program.compile_cues(timeline, stage["sourceCues"], audio_lead=lead, tempos=tempos,
+                                                  source_id="st001", duration=duration, take_names=names)
+        program = compile_program(stage["sourceMaterialEmission"], stage["materialTakes"], tracks, palette=palette,
+                                  controller_palette=[9, 9], scene_mode=0)
+        default = {(row["material"], row["property"]): row["keys"]
+                   for row in compile_native_material_curves(program, duration=duration)}
+        held = {(row["material"], row["property"]): row["keys"]
+                for row in compile_native_material_curves(program, duration=duration, removal_hold=True)}
+        self.assertEqual(default.keys(), held.keys())
+        grid = [index / 20 for index in range(int(duration * 20))]
+        changed = {key for key in default
+                   if any(abs(_sample(default[key], at) - _sample(held[key], at)) > 1e-6 for at in grid)}
+        self.assertEqual(changed, {("lightbar_mt", "_MainTex.offset.y")})
+        lightbar = default["lightbar_mt", "_MainTex.offset.y"], held["lightbar_mt", "_MainTex.offset.y"]
+        for at, end in ((25., 23.85), (60., 56.8147), (80., 73.3147)):
+            with self.subTest(at=at):
+                self.assertEqual(_sample(lightbar[0], at), 0.)  # rest offset
+                self.assertAlmostEqual(_sample(lightbar[1], at), _sample(lightbar[0], end - 1e-3), places=2)
+                self.assertNotAlmostEqual(_sample(lightbar[1], at), 0., places=3)

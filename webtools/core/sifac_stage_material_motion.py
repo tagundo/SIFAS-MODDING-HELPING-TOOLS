@@ -27,6 +27,21 @@ ACTIVATION_SPEED_RULE = (
     "gimmick controller with its ANSK, so the take time at soundtrack time t is clipIn + speed x (t - start): every "
     "curve segment, 60 fps byte-ramp frame (take position clipIn + speed x k / 60), take end (start + take length / "
     "speed) and cue-fade byte (take position speed x k / 60) follows the event's speed")
+REMOVAL_HOLD_RULE = (
+    "removal_hold (eboot): a loop-mode 1 gimmick reaches stop(1) at window expiry (0x22d2e0: controller loop flag set "
+    "and loop byte != 2 -> 0x22d358 -> 0x22ea00) and loop byte 2 after its last cycle; stop(1) detaches a clip with "
+    "an ANMT block (g+0x256 != 0: 0x22ea5d..0x22ea72 -> 0x464740), and the detach calls the ANMT track's reset hook "
+    "(vtable 0xc13980 +0x28 = 0x46f8e0, via 0x4647f0..0x4647ff) with the controller flag (+0x58) = (loop byte == 0 "
+    "or == 3) (0x23947c..0x23949a). With flag 0 the hook returns at once (0x46f8ef test dl, dl; je 0x46fa70); with "
+    "flag 1 it copies the material's base values back per channel code (fields +0x28/+0x2c, +0x38, +0x58..+0x6c). So a "
+    "loop-mode 1/2 event's ANMT channels keep their last value until another event writes them, while a loop-mode "
+    "0/3 event restores rest. compile: when no event is active, a property holds the value its last active event had "
+    "when it ended if that event has loop mode 1/2, else it rests; two events with different rules ending at one "
+    "stamp are refused. Not traced: that nothing else rewrites a material from its base values every frame (the "
+    "reset hook would be needless then), whether the palette factor folded into an emission value persists, and how "
+    "a palette-replaced modifier (replaceModifier) is removed (refused on loop-mode 1/2 events); the held value is "
+    "the value at the event end, not at the last 60 Hz update before it")
+_HOLD_LOOP_MODES = (1, 2)
 _PROPERTIES = {
     4: ("_MainTex.offset.x",),
     5: ("_MainTex.offset.y",),
@@ -330,7 +345,9 @@ def _merge_similar(intervals, row):
     intervals.append(row)
 
 
-def _merge_segments(segments, rest, duration):
+def _merge_segments(segments, rest, duration, holds=None):
+    """``holds`` (``REMOVAL_HOLD_RULE``, None = the previous behaviour, rest whenever no segment is active): one bool
+    per segment, True when its event keeps its last value on removal."""
     points = defaultdict(list, {0.: [], _float32(duration): []})
     for identifier, (start, stop, value, slope, priority) in enumerate(segments):
         first, last = _float32(start), _float32(stop)
@@ -338,18 +355,31 @@ def _merge_segments(segments, rest, duration):
             points[first].append((identifier, (priority, value, slope, first)))
             points[last].append((identifier, None))
     intervals, active = [], {}
+    carry = rest
     stamps = sorted(points)
     for start, stop in zip(stamps, stamps[1:]):
+        ended = []
         for identifier, sample in points[start]:
             if sample is None:
-                active.pop(identifier, None)
+                if active.pop(identifier, None) is not None:
+                    ended.append(identifier)
             else:
                 active[identifier] = sample
         if active:
             _, value, slope, first = max(active.values(), key=lambda row: row[0])
             _merge_similar(intervals, (start, stop, value + slope * (start - first), slope))
-        else:
-            _merge_similar(intervals, (start, stop, rest, 0.))
+            continue
+        if holds is not None and ended:
+            rules = {holds[identifier] for identifier in ended}
+            if len(rules) > 1:
+                raise ValueError("A SIFAC material property loses a holding and a restoring cue at one time, whose "
+                                 "order the removal rule does not settle.")
+            if rules == {True}:
+                prior_start, prior_stop, prior_value, prior_slope = intervals[-1]
+                carry = prior_value + prior_slope * (prior_stop - prior_start)
+            else:
+                carry = rest
+        _merge_similar(intervals, (start, stop, carry if holds is not None else rest, 0.))
     return intervals
 
 
@@ -376,7 +406,7 @@ def _native_keys(intervals):
 
 
 def compile_native_material_curves(program, *, duration, byte_quantized_ramps=False, source_lane_ends=False,
-                                   activation_speed=False):
+                                   activation_speed=False, removal_hold=False):
     """Return score-clock keys for the verified Unity stage material adapter.
 
     ``byte_quantized_ramps`` (default off = the previous behaviour, which rejects such a ramp): a packed colour
@@ -392,6 +422,9 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
     ``activation_speed`` (default off = the previous behaviour, which refuses events that carry a take ``speed``):
     ``ACTIVATION_SPEED_RULE`` for the events of ``compile_cues(rate="engine_double")`` lanes; an event without a
     speed compiles exactly as before.
+
+    ``removal_hold`` (default off = the previous behaviour, where a property rests whenever no event is active):
+    ``REMOVAL_HOLD_RULE``; a property keeps the end value of a loop-mode 1/2 event until another event writes it.
     """
     if not 0 < duration <= 3600:
         raise ValueError("Invalid SIFAC native material program duration.")
@@ -399,6 +432,7 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
         raise ValueError("The SIFAC source lane ends need byte-quantized ramps.")
     materials = program["materials"]
     curves = defaultdict(list)
+    holds = defaultdict(list)
     segment_count = 0
     for priority, event in enumerate(program["events"]):
         if event["start"] >= duration:
@@ -426,6 +460,9 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
         fading = _fades(event, duration)
         if fading and event["replaceModifier"]:
             raise ValueError("A SIFAC cue fade over a palette-replaced modifier is not supported.")
+        hold = removal_hold and event.get("loopMode") in _HOLD_LOOP_MODES
+        if hold and event["replaceModifier"]:
+            raise ValueError("The removal of a palette-replaced modifier on a loop-mode 1/2 SIFAC cue is not traced.")
         for name, prop, channel, constant in _event_properties(event, take):
             if channel is None:
                 pieces = [(event["start"], min(duration, event["start"] + event["duration"]), constant, 0.)]
@@ -451,11 +488,15 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
                 if segment_count > _SEGMENT_LIMIT:
                     raise ValueError("The native stage exceeds the material segment limit.")
                 target.append((*piece, priority))
+                holds[name, prop].append(hold)
 
     native, total_keys = [], 0
     for (name, prop), pieces in sorted(curves.items()):
         rest = _rest_value(materials[name], prop)
-        intervals = _merge_segments(pieces, rest, duration)
+        if removal_hold:
+            intervals = _merge_segments(pieces, rest, duration, holds[name, prop])
+        else:  # the previous call, unchanged
+            intervals = _merge_segments(pieces, rest, duration)
         if not intervals or all(value == rest and not slope for _, _, value, slope in intervals):
             continue
         keys = _native_keys(intervals)
