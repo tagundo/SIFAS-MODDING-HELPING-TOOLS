@@ -122,9 +122,21 @@ class StageSpotlightMotionTests(unittest.TestCase):
         first = sifac_native_stage.build_motion_curves(stage, cues, 1.)[0]["keys"][0]
         self.assertEqual(first[0], 0.)
         self.assertAlmostEqual(first[1], -.8)
-        stage, cues = _stage_and_cues([(0., 1.)], flags=2)
-        with self.assertRaisesRegex(ValueError, "unsupported rotation interpolation"):
-            sifac_native_stage.build_motion_curves(stage, cues, 1.)
+        for flags in (2, 4, 0x1ff):
+            stage, cues = _stage_and_cues([(0., 1.)], flags=flags)
+            with self.assertRaisesRegex(ValueError, "unsupported rotation interpolation"):
+                sifac_native_stage.build_motion_curves(stage, cues, 1.)
+
+    def test_modes_one_and_three_sample_like_mode_zero(self):
+        # r21 A12: the engine's only mode test is a left key of mode 2 (hold); 0, 1 and 3 are bit-identical.
+        stage, cues = _stage_and_cues([(1., 2.5), (4.5, 1.)])
+        expected = sifac_native_stage.build_motion_curves(stage, cues, 6.)
+        for flags in (1, 3, 0x101, 0x303):
+            stage, cues = _stage_and_cues([(1., 2.5), (4.5, 1.)], flags=flags)
+            self.assertEqual(sifac_native_stage.build_motion_curves(stage, cues, 6.), expected, flags)
+        keys = [(0., (0., 0., 0., 1.), 1), (4., (.8, 0., 0., .6), 2)]
+        self.assertEqual(motion._key_values(keys, (1, 1, 1, 1), 2, (0., 0., 0., 1.)),
+                         motion._key_values([(f, q, 0) for f, q, _ in keys], (1, 1, 1, 1), 2, (0., 0., 0., 1.)))
 
     def test_zero_length_clip_steps_to_and_holds_its_frame_zero_pose(self):
         # The player clamps a zero-length clip's time to 0 with no division
@@ -203,6 +215,29 @@ class SourceZeroLengthSpotlightTests(unittest.TestCase):
             rest, *held = curve["keys"]
             self.assertEqual((rest[0], rest[-1], [key[0] for key in held]), (0., True, [1., 3.]))
             self.assertEqual(held[0][1], held[1][1])
+
+
+@unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class SourceRotationKeyModeTests(unittest.TestCase):
+    def test_st019_mode_one_rotation_channels_are_accepted(self):
+        """r21 A13: mode-1 inner rotation keys exist only on st019 (sakura wood_all_001 5489, wood_all_002 3590,
+        head_001 20, head_002 22); every rotation channel of those clips now samples like mode 0."""
+        members = sifac_stage_source.read_motion_members(Path(_PACS) / "st019.pac")
+        inner, channels = {}, {}
+        for clip in ("019_move_wood_all_001", "019_move_wood_all_002", "019_move_head_001", "019_move_head_002"):
+            take = motion.read_bma_rotations(members[f"motion.pac/{clip}.bmarc"])
+            inner[clip] = sum(flags & 255 == 1 for keys in take["rotations"].values() for *_, flags in keys[:-1])
+            for keys in take["rotations"].values():
+                times, values = motion._key_values(keys, (1, 1, 1, 1), take["fps"], (0., 0., 0., 1.))
+                self.assertEqual(len(times), len(keys))
+                zero = [(frame, quaternion, 0) for frame, quaternion, _ in keys]
+                self.assertEqual((times, values), motion._key_values(zero, (1, 1, 1, 1), take["fps"], (0., 0., 0., 1.)))
+            # The channels the old mode-0-only rule refused.
+            channels[clip] = sum(any(flags & 255 for *_, flags in keys[:-1]) for keys in take["rotations"].values())
+        self.assertEqual(inner, {"019_move_wood_all_001": 5489, "019_move_wood_all_002": 3590,
+                                 "019_move_head_001": 20, "019_move_head_002": 22})
+        self.assertEqual(channels, {"019_move_wood_all_001": 30, "019_move_wood_all_002": 30,
+                                    "019_move_head_001": 10, "019_move_head_002": 11})
 
 
 @unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")

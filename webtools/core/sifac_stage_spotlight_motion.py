@@ -86,11 +86,19 @@ def _continuous(quaternion, prior):
     return tuple(sign * axis / length for axis in quaternion)
 
 
+# Rotation key modes (byte +8 of a key frame) the engine samples like mode 0 (r21 A12/A13, eboot 0x474620: the only
+# mode test is cmp byte [rax+8], 2 at 0x47482c, so modes 0, 1 and 3 are bit-identical; a LEFT key of mode 2 holds:
+# no source rotation key uses mode 2 and these linear keys cannot express the step, so it stays refused).
+# The port samples shortest-path nlerp; the engine blends nlerp and slerp by |dot|, which differs by up to 0.79 deg
+# on st019 019_move_head_001 (one key pair 120 frames and 85.7 deg apart) and by 0 on the st019 sakura clips.
+_LINEAR_KEY_MODES = (0, 1, 3)
+
+
 def _key_values(keys, basis, fps, rest):
     times, rotations = [], []
     prior = rest
     for index, (frame, source, flags) in enumerate(keys):
-        if index < len(keys) - 1 and flags & 255:
+        if index < len(keys) - 1 and flags & 255 not in _LINEAR_KEY_MODES:
             raise ValueError("SIFAC spotlight uses an unsupported rotation interpolation mode.")
         prior = _continuous(tuple(axis * sign for axis, sign in zip(source, basis)), prior)
         times.append(frame / fps)
