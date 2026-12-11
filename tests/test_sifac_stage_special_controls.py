@@ -17,8 +17,8 @@ def _spotlight():
 def _monitor_timeline(events):
     track = pack("<4I", 4, 1, len(events), 0)
     references = b"".join(pack("<2I", 1, index * 20) for index in range(len(events)))
-    commands = b"".join(pack("<IIHHIHh", frame, 4, 114, 4, 0, enabled, selector)
-                        for frame, enabled, selector in events)
+    commands = b"".join(pack("<IIHHIHh", frame, 4, 114, 4, 0, condition, selector)
+                        for frame, condition, selector in events)
     return pack("<4s5I", b"BTL\0", 1, len(events), len(events), 0, 0) + track + references + commands
 
 
