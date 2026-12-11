@@ -71,6 +71,9 @@ _GATED = {
     "st011": (["stndgrass_mt", "syanderia_mt"], []),
     "st013": (["building_mt", "stage_glow_top_mt"], []),
     "st018": (["ocean"], ["river_bottom"]),
+    "st102": (["st_stairs_001", "truss_plane"], []),
+    "st103": (["st_stairs_001", "truss_01", "truss_joint_01", "truss_parts", "window"], []),
+    "st104": (["sky", "st_stairs_001", "window"], []),
     "st106": (["traspole_mt"], ["sea_mt", "waterlight_mt"]),
     "st109": (["grass2_mt"], []),
     "st110": ([], ["water_mt"]),
@@ -92,11 +95,6 @@ class OriginalStageGateTests(unittest.TestCase):
     def test_dropped_and_unknown_cubes_per_stage(self):
         seen = {}
         for path in sorted(Path(_PACS).glob("st*.pac")):
-            if path.stem in {"st102", "st103", "st104"}:
-                # Once the import accepts these stages, their gate results must be added to _GATED.
-                with self.assertRaisesRegex(ValueError, "Duplicate SIFAC stage BML material name"):
-                    _stage_programs(path)
-                continue
             _, notes, _ = _stage_programs(path)
             dropped, unknown = [], []
             for note in notes:
@@ -112,8 +110,7 @@ class OriginalStageGateTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(data).hexdigest(), _SH_CUSTOM_SHA256)
         bound = set()
         for path in sorted(Path(_PACS).glob("st*.pac")):
-            if path.stem not in {"st102", "st103", "st104"}:
-                bound |= _stage_programs(path)[2]
+            bound |= _stage_programs(path)[2]
         self.assertTrue(any(source._LL3MODEL_PROGRAM.fullmatch(program) for program in bound))
         inputs = archive.read_program_inputs(data, bound)
         for program in sorted(bound):
