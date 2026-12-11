@@ -10,6 +10,9 @@ by recursive descent from the entry points (jump tables of the
 ``cmp; ja; lea; movsxd; add; jmp reg`` form included); a block hook stops the
 run if any code outside that set executes, so an unpatched VEX instruction can
 never run silently. Calls to functions that are not listed stop the run too.
+A snippet inside a larger function can be made runnable with ``Machine.cover``
+and run with ``Machine.run`` (its VEX instructions, BMI1 ``bextr`` included,
+go through ``VexUnit`` as well).
 
 VEX.128 results zero bits 255:128 of the YMM register; of the 256-bit forms only
 the moves are supported. Engine and libc functions are Python stubs
@@ -557,6 +560,17 @@ class VexUnit:
         value = self.scalar(ops[1])
         self.put_lanes(ops[0], [value] * 4)
 
+    def _bextr(self, ops):                               # BMI1 (VEX-encoded general-purpose op)
+        dst, src, control = ops
+        width = 8 * dst.size
+        value = int.from_bytes(self.read(src, dst.size)[:dst.size], "little")
+        control = int.from_bytes(self.read(control)[:dst.size], "little")
+        start, length = control & 0xFF, control >> 8 & 0xFF
+        result = 0 if start >= width else (value >> start) & ((1 << min(length, width)) - 1)
+        self.put_gpr(dst, result)
+        flags = self.uc.reg_read(UX.UC_X86_REG_EFLAGS) & ~0x8D5            # CF = OF = 0
+        self.uc.reg_write(UX.UC_X86_REG_EFLAGS, flags | (0x40 if result == 0 else 0))
+
 
 # ---------------------------------------------------------------------- the machine
 def _is_vex(raw):
@@ -781,6 +795,38 @@ class Machine:
             raise EmulationError(f"the call to {address:#x} stopped at {uc.reg_read(UX.UC_X86_REG_RIP):#x}")
         return uc.reg_read(UX.UC_X86_REG_RAX), _fv(uc.reg_read(UX.UC_X86_REG_XMM0) & 0xFFFFFFFF)
 
+    def cover(self, start, stop):
+        """Make the code from ``start`` up to ``stop`` (a snippet inside a larger function) runnable.
+
+        The instructions are decoded linearly; ``stop`` itself is never executed (``run`` stops there).
+        """
+        address = start
+        while address < stop:
+            ins = self._decode(address)
+            if _is_vex(self.image[address:address + ins.size]):
+                self.vex_ops[address] = (ins.mnemonic, VexUnit.decode(ins), ins.size)
+                self.uc.mem_write(address, b"\xCC")
+            self.code.add(address)
+            address += ins.size
+        if address != stop:
+            raise EmulationError(f"{stop:#x} is not an instruction boundary after {start:#x}")
+        self.code.add(stop)
+
+    def run(self, start, stop, registers=(), timeout=10):
+        """Run covered code from ``start`` until RIP reaches ``stop``; ``registers`` = (unicorn id, value)."""
+        uc = self.uc
+        for register, value in registers:
+            uc.reg_write(register, value)
+        self.error = None
+        try:
+            uc.emu_start(start, stop, timeout=int(timeout * 1_000_000))
+        except unicorn.UcError as error:
+            raise (self.error or EmulationError(f"unicorn stopped: {error}")) from error
+        if self.error is not None:
+            raise self.error
+        if uc.reg_read(UX.UC_X86_REG_RIP) != stop:
+            raise EmulationError(f"the run from {start:#x} stopped at {uc.reg_read(UX.UC_X86_REG_RIP):#x}")
+
 
 # ---------------------------------------------------------------------- SIFAC functions
 EASE = 0x23AE0
@@ -821,11 +867,57 @@ def _libc_stubs(sincosf, libc_5ddd90):
             PLT_SINCOSF: sincos, PLT_LIBC_5DDD90: libc}
 
 
-def easing_machine(eboot, *, sincosf, libc_5ddd90=None):
-    machine = Machine(eboot, EASING_FUNCTIONS, stubs=_libc_stubs(sincosf, libc_5ddd90))
+def easing_machine(eboot, *, sincosf, libc_5ddd90=None, functions=EASING_FUNCTIONS):
+    machine = Machine(eboot, functions, stubs=_libc_stubs(sincosf, libc_5ddd90))
     machine.write(STACK_GUARD_GOT, _U64.pack(SCRATCH))
     machine.write(SCRATCH, _U64.pack(0x1122334455667788))
     return machine
+
+
+# ---------------------------------------------------------------------- .efx curves and ranges
+CURVE_EVALUATE = 0x4BCCB0
+RANGE_ROLL = (0x4D9239, 0x4D92E0)        # the lifetime roll inside the particle spawn 0x4d7cf0
+_MAX_KEYS = 64
+
+
+class EfxMachine:
+    """The curve evaluator 0x4bccb0 and the range roll snippet of the particle spawn."""
+
+    def __init__(self, eboot, *, sincosf, libc_5ddd90=None):
+        self.machine = machine = easing_machine(eboot, sincosf=sincosf, libc_5ddd90=libc_5ddd90,
+                                                functions=EASING_FUNCTIONS + (CURVE_EVALUATE,))
+        machine.cover(*RANGE_ROLL)
+        self.curve = machine.alloc(0x60)
+        self.keys = machine.alloc(0x10 * (_MAX_KEYS + 1))
+        self.instance = machine.alloc(0x600)            # instance object: rec 0x448 sits at +0x548
+        self.state = machine.alloc(16)
+
+    def evaluate(self, keys, t):
+        """0x4bccb0 on a curve object whose key vector (+0x48 begin, +0x50 end) holds ``keys``."""
+        if len(keys) > _MAX_KEYS:
+            raise ValueError("too many keys")
+        machine = self.machine
+        raw = b"".join(struct.pack("<I", 0xBEEF4444) + F(k.time).tobytes() + F(k.value).tobytes()
+                       + struct.pack("<I", k.ease) for k in keys)
+        machine.write(self.keys, raw + b"\0" * 0x10)
+        machine.write(self.curve + 0x48, _U64.pack(self.keys) + _U64.pack(self.keys + len(raw)))
+        return machine.call(CURVE_EVALUATE, self.curve, floats=(t,))[1]
+
+    def roll(self, range_bytes, state):
+        """The snippet 0x4d9239..0x4d92e0 on the 0x18-byte range ``range_bytes``; (xmm0, new state).
+
+        The registers the spawn function set up before it: r9 = the instance object, xmm14 = 0
+        (0x4d8e19), ebx = 0xf10 (0x4d8f1f) and [rsp + 0x38] = the address of the generator state.
+        """
+        machine = self.machine
+        machine.write(self.instance + 0x548, range_bytes)
+        machine.write(self.state, struct.pack("<I", state & 0xFFFFFFFF))
+        rsp = STACK + STACK_SIZE - 0x200
+        machine.write(rsp + 0x38, _U64.pack(self.state))
+        machine.run(RANGE_ROLL[0], RANGE_ROLL[1], ((UX.UC_X86_REG_RSP, rsp), (UX.UC_X86_REG_R9, self.instance),
+                                                   (UX.UC_X86_REG_RBX, 0xF10), (UX.UC_X86_REG_YMM14, 0)))
+        xmm0 = _fv(machine.uc.reg_read(UX.UC_X86_REG_XMM0) & 0xFFFFFFFF)
+        return xmm0, struct.unpack("<I", machine.read(self.state, 4))[0]
 
 
 # ---------------------------------------------------------------------- the stage DoF object
