@@ -220,7 +220,7 @@ def _skinned_fixture():
               uvs=[(0, 0), (1, 0), (0, 1), (1, 1)], uvs2=[], bind_transform=NS(m=pre.T))
     source = NS(name="Flag", diffuse_tex="", ambient=(1., 1., 1., 1.))
     model = NS(bones=bones, materials=[source], submeshes=[draw])
-    palettes = {id(draw): (draw, {joint: NS(m=matrix.T) for joint, matrix in files.items()})}
+    palettes = {id(draw): (draw, {joint: NS(m=matrix.T) for joint, matrix in files.items()}, 4, 0)}
     return model, palettes, raw, worlds, files
 
 
@@ -245,8 +245,9 @@ class NativeSifacStageSkinnedDrawTests(unittest.TestCase):
         self.assertEqual(skinned["coverage"], {**default["coverage"], "skinnedDraws": 0})
         self.assertNotIn("skinnedDraws", default)
         model.submeshes[0].skin[1] = [(8, .5), (2, .25)]  # blended, still one draw: the rigid check is unchanged
-        with self.assertRaisesRegex(ValueError, "one to four weighted joints per vertex"):
-            sifac_native_stage.build_hierarchy(model, {"Paint": png}, skinned_draws=True)
+        palettes = {id(model.submeshes[0]): (model.submeshes[0], {}, 4, 0)}
+        with self.assertRaisesRegex(ValueError, "weighted joints per vertex whose weights sum to 1"):
+            sifac_native_stage.build_hierarchy(model, {"Paint": png}, skinned_draws=True, bind_palettes=palettes)
 
     def test_skinned_row_reproduces_the_engine_skin_at_rest_and_in_motion(self):
         model, palettes, raw, worlds, files = _skinned_fixture()
@@ -280,24 +281,37 @@ class NativeSifacStageSkinnedDrawTests(unittest.TestCase):
                 engine = pose[joint] @ files[joint] @ np.append(raw[vertex], 1.)
                 np.testing.assert_allclose(skinned, _AXIS @ engine, atol=1e-12)
 
-    def test_skinned_draws_need_one_to_four_unit_sum_joints_and_an_authored_palette(self):
+    def test_skinned_draws_need_unit_sum_joints_a_blended_weight_count_and_an_authored_palette(self):
         model, palettes, *_ = _skinned_fixture()
         draw = model.submeshes[0]
+        mapping = palettes[id(draw)][1]
         with self.assertRaisesRegex(ValueError, "unambiguous authored MTXP palette"):
             sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True)
-        with self.assertRaisesRegex(ValueError, "unambiguous authored MTXP palette"):
-            sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True,
-                                               bind_palettes={id(draw): (draw, None)})
+        for entry in ((draw, None, 4, 0), (draw, mapping), (NS(), mapping, 4, 0)):
+            with self.assertRaisesRegex(ValueError, "unambiguous authored MTXP palette"):
+                sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes={id(draw): entry})
         with self.assertRaisesRegex(ValueError, "missing a weighted joint"):
             sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes={
-                id(draw): (draw, {8: palettes[id(draw)][1][8]})})
+                id(draw): (draw, {8: mapping[8]}, 4, 0)})
+        # BML weight count 0 and 7+ set no engine skin bit, and 1 is a palette index without a weight.
+        for count in (None, 0, 1, 7, 8):
+            with self.assertRaisesRegex(ValueError, f"BML weight count {count}, which the engine does not blend"):
+                sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True,
+                                                   bind_palettes={id(draw): (draw, mapping, count, 0)})
+        with self.assertRaisesRegex(ValueError, "decoded joint weights the engine does not read"):
+            sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True,
+                                               bind_palettes={id(draw): (draw, mapping, 5, 1)})
         model.bones += [NS(index=index, parent_index=9, name=f"C{index}", local_matrix=NS(m=np.eye(4)))
                         for index in (10, 11, 12)]
-        five = [(2, .2), (8, .2), (9, .2), (10, .2), (11, .2)]  # st003 kamome has five-joint vertices
-        for influences in ([(9, .5)], [], [(8, 1.), (8, 1.)], [(8, .3), (9, .6)], five):
+        five = [(2, .2), (8, .2), (9, .2), (10, .2), (11, .2)]  # more than the four pairs of weight count 2-4
+        for influences in ([(9, .5)], [], [(8, 1.), (8, 1.)], [(8, .3), (9, .6)], [(8, .5), (9, .502)], five):
             draw.skin[1] = influences
-            with self.assertRaisesRegex(ValueError, "one to four weighted joints per vertex whose weights sum to 1"):
+            with self.assertRaisesRegex(ValueError, "1 to 4 weighted joints per vertex whose weights sum to 1"):
                 sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
+        draw.skin[1] = five + [(12, .1), (2, -0.)]  # seven joints exceed the six pairs of weight count 5-6
+        with self.assertRaisesRegex(ValueError, "1 to 6 weighted joints per vertex whose weights sum to 1"):
+            sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True,
+                                               bind_palettes={id(draw): (draw, mapping, 6, 0)})
         draw.skin[1] = [(8, float("nan"))]  # invalid weights keep the rigid path's own error
         model.bones = model.bones[:3]
         with self.assertRaisesRegex(ValueError, "invalid joint weights"):
@@ -313,6 +327,12 @@ class _Arc:
         self.mtx_palettes = [["m8", "m9"], ["m8", "m8"], []]
         self.drawn = [self._build_submesh(NS(buff_flag=1, bone_map_idx=index), 0, 0) for index in range(4)]
         self.drawn.append(self._build_submesh(NS(buff_flag=0, bone_map_idx=0), 0, 0))
+        rows = [bytearray(0x34), bytearray(0x34)]  # stride 0x34: Weights0 +0x0c, Weights1 +0x20, Indices1 +0x30
+        struct.pack_into("<4f", rows[0], 0x20, .5, .5, 0., 0.)
+        struct.pack_into("<4f", rows[1], 0x20, .5, .4, 0., .1)
+        for count, data in ((5, rows[0] + rows[1]), (6, rows[0] * 2), (4, rows[1] * 2)):
+            self.drawn.append(self._build_submesh(NS(buff_flag=1, bone_map_idx=0, weight_count=count, stride=0x34,
+                                                     vert_count=2, vert_buff=data), 0, 0))
 
     def _build_submesh(self, mesh, node_index, material_index):
         return NS(slot=mesh.bone_map_idx)
@@ -336,9 +356,13 @@ class SourceBindPaletteTests(unittest.TestCase):
         result = sifac_stage_source._parse_bmarc(self.data, "m.bmarc", self.bmarc, bind_palettes=palettes)
         self.assertEqual(self.calls, ["m.bmarc"])
         draws = result.model.submeshes
-        self.assertEqual(set(palettes), {id(draw) for draw in draws[:4]})
+        self.assertEqual(set(palettes), {id(draw) for draw in draws[:4] + draws[5:]})
         self.assertEqual([palettes[id(draw)] for draw in draws[:4]],
-                         [(draws[0], {8: "m8", 9: "m9"}), (draws[1], None), (draws[2], None), (draws[3], None)])
+                         [(draws[0], {8: "m8", 9: "m9"}, None, 0), (draws[1], None, None, 0),
+                          (draws[2], None, None, 0), (draws[3], None, None, 0)])
+        # The weight count rides along; for five or six pairs the decoder also reads Weights1.zw (+0x28), which
+        # the engine does not skin with, so each vertex with a nonzero one there is counted.
+        self.assertEqual([palettes[id(draw)][2:] for draw in draws[5:]], [(5, 1), (6, 0), (4, 0)])
 
     def test_blended_vertices_keep_their_authored_weights_and_skin_linearly(self):
         """st014/st015/st105 flags: two joints per seam vertex (0.3/0.7, 0.25/0.75, ...), summing to 1."""
@@ -363,6 +387,64 @@ class SourceBindPaletteTests(unittest.TestCase):
             np.testing.assert_allclose(unity, _AXIS @ engine, atol=1e-12)
 
 
+class SkinWeightReductionTests(unittest.TestCase):
+    """Port reduction for the four-bone Unity 2018.4 skin (maintainer decision 2026-12-11; st003 kamome)."""
+
+    def _five_joint_fixture(self, count=5):
+        model, palettes, *_ = _skinned_fixture()
+        draw = model.submeshes[0]
+        draw.name = "kamome"
+        model.bones += [NS(index=index, parent_index=9, name=f"C{index}", local_matrix=NS(m=np.eye(4)))
+                        for index in (10, 11, 12)]
+        mapping = {**palettes[id(draw)][1], **{joint: NS(m=np.eye(4)) for joint in (2, 10, 11, 12)}}
+        return model, draw, {id(draw): (draw, mapping, count, 0)}
+
+    def test_more_than_four_joints_keep_the_four_largest_renormalized(self):
+        model, draw, palettes = self._five_joint_fixture()
+        authored = [(2, .1), (8, .2), (9, .7)]  # sums to 0.9999999999999999: within 1e-6, kept as authored
+        draw.skin = [[(11, .2), (10, .2), (9, .2), (8, .2), (2, .2)],  # a tie keeps the lower joint indices
+                     [(8, .5), (12, .04), (9, .3), (11, .06), (10, .1)],
+                     authored,
+                     [(8, .6), (9, .40005)]]  # four or fewer joints, sum off by 5e-5: renormalized only
+        result = sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
+        row, = result["skinnedDraws"]
+        nodes = result["hierarchy"]["nodes"]
+        self.assertEqual([nodes[bone]["name"] for bone in row["bones"]], ["Root", "A", "B", "C10", "C11"])
+        self.assertEqual(row["joints"], [[0, 1, 2, 3], [1, 2, 3, 4], [0, 1, 2, 0], [1, 2, 0, 0]])
+        np.testing.assert_allclose(row["weights"], [[.25] * 4, np.asarray([.5, .3, .1, .06]) / .96,
+                                                    [.1, .2, .7, 0.], [.6 / 1.00005, .40005 / 1.00005, 0., 0.]],
+                                   rtol=0, atol=1e-15)
+        self.assertEqual(row["weights"][2], [.1, .2, .7, 0.])  # bit for bit
+        self.assertTrue(all(abs(sum(weights) - 1) <= 1e-15 for weights in row["weights"][:2] + row["weights"][3:]))
+        record, = result["skinWeightReductions"]
+        self.assertEqual(record, {"draw": "kamome", "carrier": "StageSkin0", "material": "Flag", "weightCount": 5,
+                                  "vertices": 4, "maxSourceInfluences": 5, "reducedVertices": 2,
+                                  "renormalizedOnlyVertices": 1, "maxDroppedWeight": .2})
+        note = sifac_native_stage.reduction_note(record)
+        self.assertTrue(note.startswith("Port reduction, not a source rule: skinned draw kamome (Flag, BML weight "
+                                        "count 5, up to 5 joints per vertex) keeps the 4 largest"))
+        self.assertIn("on 2 of 4 vertices (largest dropped weight 0.2); 1 more vertices are only renormalized", note)
+
+    def test_six_pairs_reduce_and_exact_draws_record_nothing(self):
+        model, draw, palettes = self._five_joint_fixture(6)
+        draw.skin[1] = [(2, .3), (8, .25), (9, .2), (10, .15), (11, .06), (12, .04)]
+        result = sifac_native_stage.build_hierarchy(model, {}, skinned_draws=True, bind_palettes=palettes)
+        self.assertEqual(result["skinnedDraws"][0]["joints"][1], [0, 1, 2, 3])
+        np.testing.assert_allclose(result["skinnedDraws"][0]["weights"][1], np.asarray([.3, .25, .2, .15]) / .9,
+                                   rtol=0, atol=1e-15)
+        self.assertEqual(result["skinWeightReductions"][0]["maxDroppedWeight"], .06)
+        exact, palettes, *_ = _skinned_fixture()
+        result = sifac_native_stage.build_hierarchy(exact, {}, skinned_draws=True, bind_palettes=palettes)
+        self.assertNotIn("skinWeightReductions", result)
+
+    def test_the_preview_and_the_native_path_share_one_tie_break(self):
+        merged = {11: .2, 10: .2, 9: .2, 8: .2, 2: .2, 12: .3}
+        self.assertEqual(sifac_stage_geometry.strongest_influences(merged), [(12, .3), (2, .2), (8, .2), (9, .2)])
+        self.assertEqual(sifac_stage_geometry._weights([(11, .2), (10, .2), (9, .2), (8, .2), (2, .2)],
+                                                       {joint: joint for joint in (2, 8, 9, 10, 11)}),
+                         [(2, .25), (8, .25), (9, .25), (10, .25)])
+
+
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
 
 
@@ -385,6 +467,7 @@ class SourceSkinnedFlagTests(unittest.TestCase):
                           "Bone011"])
         self.assertEqual(np.bincount(np.asarray(row["joints"])[:, 0]).tolist(), [5, 310, 5, 5, 5, 5, 5, 5, 5])
         self.assertEqual(stage["coverage"]["skinnedDraws"], 1)
+        self.assertNotIn("skinWeightReductions", stage)
         # The authored MTXP binds equal the inverse rest worlds of the joints (F_k W_k = the BML axis node A)
         # to the source's own float precision; they are used as authored, never replaced.
         worlds = []
@@ -421,10 +504,29 @@ class SourceBlendedFlagTests(unittest.TestCase):
                 for weight in weights:
                     self.assertLessEqual(np.abs(weight.sum(axis=1) - 1).max(), 1e-6)
                     self.assertTrue(((weight > 0).sum(axis=1) <= 2).all())
+                self.assertNotIn("skinWeightReductions", stage)
+                self.assertFalse([note for note in stage["notes"] if note.startswith("Port reduction")])
 
-    def test_st003_five_joint_vertices_are_still_refused(self):
-        with self.assertRaisesRegex(ValueError, "one to four weighted joints per vertex"):
-            sifac_stage_source.load_native(Path(_PACS) / "st003.pac", skinned_draws=True)
+    def test_st003_kamome_keeps_its_four_largest_weights_and_records_the_reduction(self):
+        """BML seagull (kamome_mt), weight count 5: nonzero influences 1:212, 2:648, 3:1644, 4:37, 5:339."""
+        path = Path(_PACS) / "st003.pac"
+        with self.assertRaisesRegex(ValueError, "rigidly bound"):
+            sifac_stage_source.load_native(path)
+        stage = sifac_stage_source.load_native(path, skinned_draws=True)
+        row, = stage["skinnedDraws"]
+        self.assertEqual((stage["hierarchy"]["materials"][row["submesh"]["material"]]["name"],
+                          len(row["submesh"]["positions"]), len(row["bones"])), ("kamome_mt", 2880, 90))
+        weights = np.asarray(row["weights"])
+        self.assertEqual(np.bincount((weights > 0).sum(axis=1)).tolist(), [0, 212, 648, 1644, 37 + 339])
+        self.assertLessEqual(np.abs(weights.sum(axis=1) - 1).max(), 1e-6)
+        record, = stage["skinWeightReductions"]
+        self.assertAlmostEqual(record.pop("maxDroppedWeight"), .0017011, delta=1e-7)
+        self.assertEqual(record, {"draw": "seagull", "carrier": "StageSkin0", "material": "kamome_mt",
+                                  "weightCount": 5, "vertices": 2880, "maxSourceInfluences": 5,
+                                  "reducedVertices": 339, "renormalizedOnlyVertices": 7})
+        note, = [note for note in stage["notes"] if note.startswith("Port reduction")]
+        self.assertIn("seagull (kamome_mt, BML weight count 5, up to 5 joints per vertex)", note)
+        self.assertIn("on 339 of 2880 vertices (largest dropped weight 0.00170112); 7 more vertices", note)
 
 
 @unittest.skipUnless(_PACS, "Set SIFAC_TEST_STAGE_PAC_DIR (and SIFAC_TOOLS_DIR) to the original stage PAC folder.")

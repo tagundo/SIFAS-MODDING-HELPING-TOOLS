@@ -124,6 +124,11 @@ def _normals(values, positions, faces):
     return normals
 
 
+def strongest_influences(merged, limit=4):
+    """The ``limit`` largest ``{joint: weight}`` influences: larger weight first, then the lower joint key."""
+    return sorted(merged.items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+
 def _weights(entries, nodes):
     merged = {}
     for source, amount in entries:
@@ -132,7 +137,7 @@ def _weights(entries, nodes):
         if amount > 0:
             node = nodes[source]
             merged[node] = merged.get(node, 0) + amount
-    influences = sorted(merged.items(), key=lambda item: (-item[1], item[0]))[:4]
+    influences = strongest_influences(merged)
     total = sum(weight for _, weight in influences)
     if not math.isfinite(total) or total <= 0:
         raise ValueError("A skinned stage vertex has no valid owner.")

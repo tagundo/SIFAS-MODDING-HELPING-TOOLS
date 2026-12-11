@@ -115,8 +115,10 @@ def _texture_name(name):
 def _parse_with_palettes(data, name, bmarc, palettes):
     """``bmarc.parse_bmarc`` that also keeps each skinned draw's authored MTXP palette.
 
-    ``palettes[id(draw)] = (draw, {joint: MTXP matrix})``; None in place of the mapping when the draw's
-    bone map and palette are absent or ambiguous.
+    ``palettes[id(draw)] = (draw, {joint: MTXP matrix}, BML weight count, unread)``; None in place of the
+    mapping when the draw's bone map and palette are absent or ambiguous. The decoder reads all four
+    Weights1 pairs of a draw with more than four weights, while the engine skins weight count 5-6 with only
+    Weights1.xy; ``unread`` counts the vertices with a nonzero Weights1.zw there (0 in every original stage).
     """
     class Archive(bmarc._Arc):
         def _build_submesh(self, mesh, node_index, material_index):
@@ -127,7 +129,11 @@ def _parse_with_palettes(data, name, bmarc, palettes):
                     bones, matrices = self.bone_maps[slot], self.mtx_palettes[slot]
                     if bones and len(bones) == len(matrices) and len(set(bones)) == len(bones):
                         mapping = dict(zip(bones, matrices))
-                palettes[id(draw)] = draw, mapping
+                count, unread = getattr(mesh, "weight_count", None), 0
+                if count in (5, 6):
+                    unread = sum(struct.unpack_from("<2f", mesh.vert_buff, vertex * mesh.stride + 0x28) != (0., 0.)
+                                 for vertex in range(mesh.vert_count))
+                palettes[id(draw)] = draw, mapping, count, unread
             return draw
 
     if not bmarc.is_bmarc(data):
@@ -486,8 +492,9 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
     """Read the original PAC into a rigid Unity hierarchy and source take data.
 
     ``skinned_draws`` (default off = the previous behaviour): also read the authored MTXP palettes and return
-    draws bound to several joints with one to four authored weights per vertex (summing to 1) as ``skinnedDraws``
-    (``sifac_native_stage.build_hierarchy``, A1).
+    draws bound to several joints with weights per vertex summing to 1 as ``skinnedDraws``
+    (``sifac_native_stage.build_hierarchy``, A1), fitted to four bones per vertex; each port reduction is
+    listed in ``skinWeightReductions`` and in ``notes``.
 
     ``bc7_reserved`` (default ``"pillow"`` = the previous behaviour; A12b): the reserved-mode BC7 block rule of the
     returned ``cubeTextures`` (``sifac_stage_cube``: ``"zero"`` decodes such blocks to RGBA (0, 0, 0, 0)).
@@ -528,6 +535,7 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
             _motion_files(packs, native), native, bmarc, spotlight_clips=spotlight_clips)
         stage = sifac_native_stage.build_hierarchy(
             model, images, **({"skinned_draws": True, "bind_palettes": palettes} if skinned_draws else {}))
+        notes.extend(map(sifac_native_stage.reduction_note, stage.get("skinWeightReductions", ())))
         node_names = [bone.name for bone in model.bones]
         spotlights = [{"sourceOrdinal": index, "id": cue["id"],
                        "bindings": sifac_stage_special_controls.spotlight_bindings(cue, node_names, material_colors)}

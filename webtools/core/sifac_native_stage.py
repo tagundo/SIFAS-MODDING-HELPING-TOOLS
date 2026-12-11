@@ -14,8 +14,16 @@ _MAX_NODES = 512
 _MAX_TEXTURES = 64
 _MAX_DRAWS = 512
 _MAX_VERTICES = 1_000_000
+# The SIFAS client (Unity 2018.4) skins at most four bone weights per vertex.
 _MAX_INFLUENCES = 4
 _WEIGHT_SUM_TOLERANCE = 1e-6
+# A source sum further than this from 1 is not float rounding (st003 kamome: at most 6.6e-5); it stays an error,
+# because the engine uses the weights as stored and never renormalizes them.
+_SOURCE_SUM_TOLERANCE = 1e-3
+# BML MESH weight_count (+0x5d) -> the weight/index pairs the PS4 engine skins with (variant table at VA
+# 0x92d0d0): 2-4 read Weights0/Indices0.xyzw, 5-6 also Weights1/Indices1.xy. 0 and 7+ set no skin bit, and 1 is
+# one palette index without a weight, so neither is a blended skin.
+ENGINE_SKIN_PAIRS = {2: 4, 3: 4, 4: 4, 5: 6, 6: 6}
 
 
 def _joint_name(value):
@@ -96,9 +104,8 @@ def _skinned_joints(mesh, joint_indices):
     """Each vertex's authored (joint, weight) influences for a draw that binds several joints.
 
     None for static and rigid draws, and for invalid weights, which keep the unchanged rigid path
-    (``_owner``) and its errors. Each vertex needs one to four weighted joints (a repeated joint adds up, as in
-    the SIFAC hand accessory path) whose authored weights already sum to 1; they are kept as authored, never
-    renormalized or pruned. A one-joint vertex is the single full-weight row of the original adapter.
+    (``_owner``) and its errors. Otherwise one ``{joint: weight}`` per vertex (a repeated joint adds up, as in
+    the SIFAC hand accessory path), checked and fitted to the Unity skin by ``_unity_weights``.
     """
     if not len(mesh.skin) or len(mesh.skin) != len(mesh.positions):
         return None
@@ -113,11 +120,51 @@ def _skinned_joints(mesh, joint_indices):
         rows.append(joined)
     if len({joint for row in rows for joint in row}) < 2:
         return None
-    if any(not 1 <= len(row) <= _MAX_INFLUENCES or abs(math.fsum(row.values()) - 1.) > _WEIGHT_SUM_TOLERANCE
-           for row in rows):
-        raise ValueError("The native stage skinned-draw adapter needs one to four weighted joints per vertex "
-                         "whose weights sum to 1.")
-    return [sorted(row.items()) for row in rows]
+    return rows
+
+
+def _unity_weights(rows, weight_count, unread):
+    """Each vertex's sorted (joint, weight) influences for the four-bone Unity skin, and the reduction record.
+
+    ``weight_count`` is the draw's BML MESH weight count; ``unread`` counts vertices whose decoded influences
+    include a slot the engine does not read (Weights1.zw of a five- or six-pair draw). A vertex needs one to
+    ``ENGINE_SKIN_PAIRS[weight_count]`` weighted joints whose source weights sum to 1 within float rounding.
+    A vertex with at most four joints and a sum within 1e-6 is kept exactly as authored (st011, st014, st015,
+    st105). Port reduction (maintainer decision 2026-12-11; not a source rule, the engine skins all its pairs
+    as stored): a vertex with more than four joints keeps the four largest weights (larger weight first, then
+    the lower joint index) renormalized to sum 1 (st003 kamome), and a vertex whose source sum is off by more
+    than 1e-6 is renormalized. The record is None when no vertex changed.
+    """
+    pairs = ENGINE_SKIN_PAIRS.get(weight_count)
+    if pairs is None:
+        raise ValueError(f"A native stage skinned draw has BML weight count {weight_count}, "
+                         "which the engine does not blend-skin.")
+    if unread:
+        raise ValueError("A native stage skinned draw has decoded joint weights the engine does not read.")
+    fitted, reduced, renormalized, dropped = [], 0, 0, 0.
+    for row in rows:
+        total = math.fsum(row.values())
+        if not 1 <= len(row) <= pairs or abs(total - 1.) > _SOURCE_SUM_TOLERANCE:
+            raise ValueError(f"The native stage skinned-draw adapter needs 1 to {pairs} weighted joints per vertex "
+                             "whose weights sum to 1.")
+        if len(row) <= _MAX_INFLUENCES and abs(total - 1.) <= _WEIGHT_SUM_TOLERANCE:
+            fitted.append(sorted(row.items()))
+            continue
+        ordered = geometry.strongest_influences(row, len(row))
+        kept = ordered[:_MAX_INFLUENCES]
+        if len(ordered) > _MAX_INFLUENCES:
+            reduced += 1
+            dropped = max(dropped, ordered[_MAX_INFLUENCES][1])
+        else:
+            renormalized += 1
+        scale = math.fsum(weight for _, weight in kept)
+        fitted.append(sorted((joint, weight / scale) for joint, weight in kept))
+    record = None
+    if reduced or renormalized:
+        record = {"weightCount": weight_count, "vertices": len(rows),
+                  "maxSourceInfluences": max(len(row) for row in rows), "reducedVertices": reduced,
+                  "renormalizedOnlyVertices": renormalized, "maxDroppedWeight": dropped}
+    return fitted, record
 
 
 def _skinned_draw(mesh, joints, joint_indices, palette, material, node):
@@ -232,11 +279,13 @@ def build_hierarchy(model, images, *, skinned_draws=False, bind_palettes=None):
     already decoded by the source reader and stay in memory.
 
     ``skinned_draws`` (default off = the previous behaviour, which rejects a draw bound to several joints):
-    a draw over several joints whose vertices each have one to four weighted joints with authored weights
-    summing to 1 becomes a ``skinnedDraws`` row on its own identity root node (A1): bind-space geometry, its
-    weighted joints, the authored MTXP inverse binds from ``bind_palettes`` ({id(draw): (draw, {joint: MTXP
-    matrix})}) and the authored weights (one full-weight joint per vertex in st011; two blended joints per
-    vertex in the st014, st015 and st105 flags).
+    a draw over several joints whose vertices each have weighted joints with source weights summing to 1
+    becomes a ``skinnedDraws`` row on its own identity root node (A1): bind-space geometry, its weighted joints,
+    the authored MTXP inverse binds from ``bind_palettes`` ({id(draw): (draw, {joint: MTXP matrix}, BML weight
+    count, vertices with unread decoded weights)}) and the authored weights (one full-weight joint per vertex in
+    st011; two blended joints per vertex in the st014, st015 and st105 flags), fitted to four bones per vertex
+    by ``_unity_weights`` (st003 kamome: up to five). Each draw that port reduction changed is listed in
+    ``skinWeightReductions``, which is present only when it is not empty.
     Rigid and static draws keep the unchanged path, including its rigid-binding check.
     """
     meshes = [mesh for mesh in model.submeshes if len(mesh.positions) and len(mesh.triangles)]
@@ -252,9 +301,10 @@ def build_hierarchy(model, images, *, skinned_draws=False, bind_palettes=None):
         joints = _skinned_joints(mesh, joint_indices) if skinned_draws else None
         if joints is not None:
             entry = (bind_palettes or {}).get(id(mesh))
-            if entry is None or entry[0] is not mesh or entry[1] is None:
+            if entry is None or len(entry) != 4 or entry[0] is not mesh or entry[1] is None:
                 raise ValueError("A native stage skinned draw needs one unambiguous authored MTXP palette.")
-            skinned.append((mesh, joints, entry[1]))
+            joints, record = _unity_weights(joints, entry[2], entry[3])
+            skinned.append((mesh, joints, entry[1], record))
             continue
         owner = _owner(mesh, joint_indices)
         draw = _draw(mesh, world[owner] if owner is not None else np.eye(4), material_indices[mesh.material_name])
@@ -269,8 +319,8 @@ def build_hierarchy(model, images, *, skinned_draws=False, bind_palettes=None):
         if name is None or len(nodes) >= _MAX_NODES:
             raise ValueError("The native stage exceeds the joint limit.")
         nodes.append({"name": name, "parent": None, **geometry._trs(np.eye(4)), "submeshes": static})
-    rows = []
-    for index, (mesh, joints, palette) in enumerate(skinned):
+    rows, reductions = [], []
+    for index, (mesh, joints, palette, record) in enumerate(skinned):
         names = {node["name"] for node in nodes}
         name = next((name for name in (f"StageSkin{index}", *(f"StageSkin{index}_{i}" for i in range(1, _MAX_NODES)))
                      if name not in names), None)
@@ -278,6 +328,9 @@ def build_hierarchy(model, images, *, skinned_draws=False, bind_palettes=None):
             raise ValueError("The native stage exceeds the joint limit.")
         rows.append(_skinned_draw(mesh, joints, joint_indices, palette, material_indices[mesh.material_name],
                                   len(nodes)))
+        if record is not None:
+            reductions.append({"draw": getattr(mesh, "name", None), "carrier": name,
+                               "material": mesh.material_name, **record})
         nodes.append({"name": name, "parent": None, **geometry._trs(np.eye(4))})
     hierarchy = {"nodes": nodes, "materials": materials}
     coverage = {"joints": len(model.bones), "draws": len(meshes), "vertices": count,
@@ -286,7 +339,18 @@ def build_hierarchy(model, images, *, skinned_draws=False, bind_palettes=None):
     if not skinned_draws:
         return {"hierarchy": hierarchy, "textures": textures, "coverage": coverage}
     coverage["skinnedDraws"] = len(rows)
-    return {"hierarchy": hierarchy, "textures": textures, "coverage": coverage, "skinnedDraws": rows}
+    return {"hierarchy": hierarchy, "textures": textures, "coverage": coverage, "skinnedDraws": rows,
+            **({"skinWeightReductions": reductions} if reductions else {})}
+
+
+def reduction_note(record):
+    """The port note for one ``skinWeightReductions`` record."""
+    return (f"Port reduction, not a source rule: skinned draw {record['draw']} ({record['material']}, BML weight "
+            f"count {record['weightCount']}, up to {record['maxSourceInfluences']} joints per vertex) keeps the "
+            f"{_MAX_INFLUENCES} largest joint weights for the {_MAX_INFLUENCES}-bone Unity skin, renormalized to "
+            f"sum 1, on {record['reducedVertices']} of {record['vertices']} vertices (largest dropped weight "
+            f"{record['maxDroppedWeight']:.6g}); {record['renormalizedOnlyVertices']} more vertices are only "
+            f"renormalized (source sum off by more than {_WEIGHT_SUM_TOLERANCE:g}).")
 
 
 _NATIVE_PROPERTIES = {
