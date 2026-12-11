@@ -3,14 +3,16 @@
 from collections import Counter
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import re
+from struct import pack, unpack
 import unittest
 import zipfile
 
 from webtools.core import sifac_native_eye_binding as eyes, sifac_native_face as face, sifac_native_lips as lips
-from webtools.core import mv_studio_timeline, sifac_stage_source
+from webtools.core import mv_studio_timeline, sifac_performer_lanes, sifac_stage_source
 
 from tests.test_sifac_performer_lanes import _casts, _file, _song_files
 
@@ -21,6 +23,8 @@ _COMMON = _file("SIFAC_TEST_COMMON_PAC")
 _BLINK = _file("SIFAC_TEST_BLINK_MORPH")
 # Optional: a stock SIFAS live timeline bundle with Member1 eye and gaze lanes (e.g. live_timeline__M_3c_3d.unity3d).
 _STOCK = _file("SIFAC_TEST_STOCK_LIVE_TIMELINE")
+# The CUSA24620 eboot.bin, for the eboot constant checks.
+_EBOOT = _file("SIFAC_TEST_EBOOT")
 _CLOCKS = ((0, 3600.), (2400, 95.5))
 # Digests of the default reader outputs at 35f6db4, before the opt-in carriers. Face rows are compared under the
 # old field names, which are the only change to the default output.
@@ -138,11 +142,25 @@ class OriginalFaceCarrierTests(unittest.TestCase):
         self.assertEqual(codes, {(21, 100): 9005, (21, 101): 3118, (21, 99): 416, (22, 100): 3166, (22, 101): 379,
                                  (22, 99): 121, (17, 1.): 372})
 
+    def test_look_targets_are_cast_track_ids(self):
+        # op 21 lookType 1 targets a chara's facial track ID (0x9c634 -> 0x1eae0), not a formation slot: every
+        # target is a cast member's track ID or 0, which falls back to the performer's own track (0x9c64a).
+        targets = Counter()
+        for song, chara, track in self._performers():
+            tracks = {sifac_performer_lanes.performer_lanes(member)[0] for member in self.casts[int(song)][1]}
+            for row in track["events"]:
+                if row["opcode"] == 21 and row["values"]["lookType"] == 1:
+                    target = row["values"]["lookTarget"]
+                    targets["self" if target == track["id"] else "cast" if target in tracks else target] += 1
+        self.assertEqual(targets, {"cast": 1171, "self": 174, 0: 16})
+
     def test_every_option_runs_on_every_performer_within_the_sifas_limits(self):
-        gaze, timer = Counter(), Counter()
-        members = {target: target for target in range(1, 12)}
+        gaze, timer, merge = Counter(), Counter(), Counter()
         for song, chara, track in self._performers():
             duration = max(row["sourceFrame"] + row["sourceDuration"] for row in track["events"]) / 60 + 1
+            cast = self.casts[int(song)][1]
+            # The caller's map: SIFAS MemberN taken as formation slot N (unverified).
+            members = eyes.cast_look_targets(cast, {slot: slot for slot in range(1, len(cast) + 1)})
             with self.subTest(song=song, chara=chara):
                 cues, coverage = eyes.gaze_cues(track, audio_lead=0, duration=duration, weights=True, speed=True,
                                                 lower_diagonals=True, source_timing=True, member_targets=members)
@@ -152,24 +170,44 @@ class OriginalFaceCarrierTests(unittest.TestCase):
                                          2)
                 self.assertTrue(all(0 <= cue["weightForDirection"] <= 1 and cue["start"] < cue["stop"]
                                     for cue in cues))
+                # A member target is another performer of this song, never the performer itself.
+                self.assertTrue(all(cue["target"] in range(1, len(cast) + 1) and cue["target"] != cast.index(chara) + 1
+                                    for cue in cues if cue["target"] <= 12))
+                # Every rising mix curve ends at full weight.
+                self.assertTrue(all(cue["mixInCurve"][-1] == (1., 1.) for cue in cues if "mixInCurve" in cue))
                 blinks, coverage = eyes.timer_blink_cues(
                     track, self.presets, self.layers, _SHAPE, audio_lead=0, duration=duration, dt_per_frame=1.,
                     enable_frame=0, seed=int(song) * 100 + chara)
                 timer.update(coverage)
                 timer["silentPerformers"] += not blinks
+                # No timer blink plays across an op 20 start that turns the timer off.
+                off = {frame for _, first, last in eyes._source_windows(
+                    [row for row in track["events"] if row["opcode"] == 20], eyes.SOURCE_END_ADVANCE_FRAMES)
+                    for frame in range(math.ceil(first), math.ceil(last))}
+                starts = [frame / 60 for frame in off if frame - 1 not in off]
+                self.assertFalse([cue for cue in blinks for start in starts if cue["start"] < start < cue["stop"]])
                 for cue in eyes.sifas_threshold_blinks(blinks):
                     weights = [weight for _, weight in cue["curve"]]
                     self.assertTrue(all(weight == 0 or eyes.SIFAS_EYE_CLOSE_THRESHOLD <= weight <= 1
                                         for weight in weights))
+                authored, _ = eyes.blink_cues(track, self.presets, _SHAPE, audio_lead=0, duration=duration)
+                merged = eyes.merge_blink_cues(authored, blinks)
+                self.assertTrue(all(a["stop"] <= b["start"] for a, b in zip(merged, merged[1:])))
+                merge["authored"] += len(authored)
+                merge["dropped"] += len(authored) - sum("facialId" not in cue for cue in merged)
         self.assertEqual({key: gaze[key] for key in ("sourceCommands", "boundCommands", "unsupportedCommands",
                                                      "lowerDiagonalCommands", "memberCommands", "weightCommands",
                                                      "crossfades", "hardCuts")},
                          {"sourceCommands": 12539, "boundCommands": 12342, "unsupportedCommands": 190,
                           "lowerDiagonalCommands": 151, "memberCommands": 1171, "weightCommands": 3666,
                           "crossfades": 840, "hardCuts": 12})
-        # op 20 windows cover most of every song, so the timer rarely runs at one unit per 60 Hz frame.
-        self.assertEqual({key: timer[key] for key in ("timerBlinks", "disabledWindows", "silentPerformers")},
-                         {"timerBlinks": 1299, "disabledWindows": 2210, "silentPerformers": 615})
+        # op 20 windows cover most of every song, so the timer rarely runs at one unit per 60 Hz frame, and 27
+        # of its blinks are cut by an op 20 start.
+        self.assertEqual({key: timer[key] for key in ("timerBlinks", "op20CutBlinks", "disabledWindows",
+                                                      "silentPerformers")},
+                         {"timerBlinks": 1299, "op20CutBlinks": 27, "disabledWindows": 2210, "silentPerformers": 615})
+        # One authored blink starts on a held timer layer and is not restarted.
+        self.assertEqual(merge, {"authored": 1716, "dropped": 1})
 
     def test_source_phoneme_lead_moves_every_cue_by_180_ms(self):
         moved = 0
@@ -228,6 +266,76 @@ class OriginalFaceCarrierTests(unittest.TestCase):
         for cue, clip in zip(eyes.sifas_threshold_blinks(blinks), eye_clips):
             self.assertEqual(clip["m_BlendInCurveMode"], 1)
             same(clip["m_MixInCurve"], cue["curve"])
+
+
+def _f32(value):
+    return unpack("<f", pack("<f", value))[0]
+
+
+@unittest.skipUnless(_EBOOT, "Set SIFAC_TEST_EBOOT to the CUSA24620 eboot.bin.")
+class EbootConstantTests(unittest.TestCase):
+    """The option constants against the eboot bytes (VA = file offset - 0x59f0)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.image = _EBOOT.read_bytes()
+
+    def _bytes(self, address, size):
+        return self.image[address + 0x59f0:address + 0x59f0 + size]
+
+    def _float(self, address):
+        return unpack("<f", self._bytes(address, 4))[0]
+
+    def _rip(self, address, size):
+        """Target of the RIP-relative operand of the ``size``-byte instruction at ``address`` (disp32 last)."""
+        return address + size + unpack("<i", self._bytes(address + size - 4, 4))[0]
+
+    def test_blink_timer_interval_draw_and_rate(self):
+        # The member set-up copies {elapsed, interval, max, min} from 0x5e4250 to +0x1e40 (0x2adeb, 0x2ae23).
+        self.assertEqual(self._rip(0x2adeb, 8), 0x5e4250)
+        self.assertEqual(unpack("<4f", self._bytes(0x5e4250, 16)),
+                         (0., eyes.BLINK_TIMER_FIRST_INTERVAL, eyes.BLINK_TIMER_MAX_INTERVAL,
+                          eyes.BLINK_TIMER_MIN_INTERVAL))
+        # 0x2b760: v = min - ((max + min) * K + previous) + (max - min) * r, then max if max < v else
+        # max(min, v), with K at 0x5e4350 and r = (16 high bits of the xorshift word) * 2^-16 (0x5e4354).
+        self.assertEqual((self._rip(0x2b791, 8), self._rip(0x2b7fe, 8)), (0x5e4350, 0x5e4354))
+        scale, factor = self._float(0x5e4354), self._float(0x5e4350)
+        self.assertEqual((factor, scale), (-.5, 2 ** -16))
+        high, low = eyes.BLINK_TIMER_MAX_INTERVAL, eyes.BLINK_TIMER_MIN_INTERVAL
+        for previous in (60., 100., 180., 240., 300.):
+            for word in (0, 0x4000, 0x8000, 0xc000, 0xffff):
+                value = low - ((high + low) * factor + previous) + (high - low) * word * scale
+                self.assertEqual(eyes.next_blink_interval(previous, word * scale),
+                                 high if high < value else max(low, value))
+        # xorshift128 shifts 11, 8 and 19 and the 16-bit draw (0x2b7d7, 0x2b7e2, 0x2b7f0, 0x2b7f7).
+        self.assertEqual([self._bytes(address, 3) for address in (0x2b7d7, 0x2b7e2, 0x2b7f0, 0x2b7f7)],
+                         [b"\xc1\xe2\x0b", b"\xc1\xee\x08", b"\xc1\xe9\x13", b"\xc1\xea\x10"])
+        # The timer blink's rate: mov dword [rax + 0x68], 0x3f4ccccd (0x2bf0d).
+        self.assertEqual(self._bytes(0x2bf0d, 7), b"\xc7\x40\x68" + pack("<f", eyes.BLINK_TIMER_RATE))
+
+    def test_gaze_speed_factors(self):
+        speeds = [_f32(face.gaze_speed(code)) for code in (100, 99, 101)]  # 0.34, 0.08, 1.0
+        # op 21 (0x29cb0): flag 0x200 loads 0x5e4194, 0x100 loads 0x5e4198, otherwise 0x5e4190.
+        self.assertEqual((self._bytes(0x29ce0, 6), self._bytes(0x29ce8, 6)),
+                         (b"\xf7\xc2\x00\x02\x00\x00", b"\xf7\xc2\x00\x01\x00\x00"))
+        self.assertEqual([self._rip(address, 8) for address in (0x29cd2, 0x29cfa, 0x29cf0)],
+                         [0x5e4190, 0x5e4194, 0x5e4198])
+        self.assertEqual([self._float(address) for address in (0x5e4190, 0x5e4194, 0x5e4198)], speeds)
+        # op 22 (0x29d10): {0.34, 0.08} at 0x5e41ac indexed by (code == 1), 1.0 at 0x5e419c for code 2.
+        self.assertEqual((self._rip(0x29d1f, 7), self._rip(0x29d31, 8)), (0x5e41ac, 0x5e419c))
+        self.assertEqual([self._float(address) for address in (0x5e41ac, 0x5e41b0, 0x5e419c)], speeds)
+
+    def test_180_ms_end_advance_and_phoneme_lead(self):
+        # mov dword [rdi + 0x8c], 0xb4 (0x9b164); the lyrics player seeks to t + 0xb4 (0x9b35d, 0x9b3c2).
+        lead = pack("<I", lips.SOURCE_PHONEME_LEAD_MS)
+        self.assertEqual(self._bytes(0x9b164, 10), b"\xc7\x87\x8c\x00\x00\x00" + lead)
+        self.assertEqual(self._bytes(0x9b35d, 7), b"\x41\x8d\xb6" + lead)
+        self.assertEqual(self._bytes(0x9b3c2, 6), b"\x8d\xb3" + lead)
+        # 0xc3a50 turns milliseconds into frames: ms / 1000 * 60.
+        self.assertEqual((self._rip(0xc3a54, 8), self._rip(0xc3a5c, 8)), (0x5e9610, 0x5e9614))
+        divisor, rate = self._float(0x5e9610), self._float(0x5e9614)
+        self.assertEqual((divisor, rate), (1000., 60.))
+        self.assertAlmostEqual(eyes.SOURCE_END_ADVANCE_FRAMES, lips.SOURCE_PHONEME_LEAD_MS / divisor * rate, places=12)
 
 
 if __name__ == "__main__":
