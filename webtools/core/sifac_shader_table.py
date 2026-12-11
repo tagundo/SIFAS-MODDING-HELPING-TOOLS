@@ -10,7 +10,9 @@ This module reads that from the programs themselves:
   when its leaf reaches a colour export, a pixel kill or a vertex output. shader/common_shader_tex.pac
   (b62e011d..., 790,912 B) is listed texture by texture. Nothing is executed and nothing is rendered.
 - gate() takes a stage MAD (read_mad / read_stage_mad), binds each material to its programs by name and name
-  hash, narrows the reachable variant keys with the MAD render state, and lists every feature the material needs,
+  hash, narrows the reachable variant keys with the MAD render state and the engine key bits of each of its BML
+  draws (engine_key_bits: MESH skin class and second UV set, shadow 0, morph 0, pre-pass 1), and lists every
+  feature the material needs,
   when it needs it (always / only for some engine key bits) and the converter status from the coverage map
   (resources/sifac_shader_coverage.json): handled, ledgered (recorded as not realized) or unhandled.
 
@@ -1628,10 +1630,57 @@ def read_mad(d):
             "counts": [mc, tc, sc, pc], "offsets": [mo, to, so, po], "materials": mats, "shaders": shaders}
 
 
+# ====================================================================== stage BML draws (engine key bits per mesh)
+# Skin weight class table 0x92d0d0, indexed by the MESH payload byte +0x5d (0x4720e0 -> slot +0x130 0x482c50,
+# R+0x8fc); 0x4eef60 shifts the class into key bits 5-7.
+SKIN_CLASS = (0, 1, 2, 2, 2, 4, 4, 0)
+_BML_MAGIC = b"BML\0\x10\0\0\0"
+_MESH_SKIN, _MESH_FLAGS = 0x5d, 0x61
+_MAX_BML_RECORDS = 1 << 16
+
+
+def read_bml_draws(bml):
+    """The DRAW records of a stage BML with the MESH bytes that set engine variant key bits.
+
+    A DRAW payload names its MESH with the u16 at +4 and its MATE with the u16 at +8 (0x46053e / 0x46051d, as in
+    sifac_stage_cull); MESH and MATE records count in chunk order and a MATE starts with its u64 name offset. Per draw:
+    {"draw", "mesh", "material" (MATE name), "format" (MESH +0x48), "weights" (MESH +0x5d: skin weights per vertex),
+    "meshFlags" (MESH +0x61; bit 2 = second UV set, 0x472305..0x472311)}."""
+    from .sifac_stage_cull import _chunks
+    from .sifac_stage_emission import _name
+    bml = bytes(bml)
+    if not 28 <= len(bml) <= _MAX_PAC_BYTES or bml[:8] != _BML_MAGIC:
+        raise ValueError("Invalid SIFAC stage BML.")
+    mates, meshes, draws = [], [], []
+    for tag, start, size in _chunks(bml):
+        if tag == b"MATE":
+            if size < 8:
+                raise ValueError("Invalid SIFAC stage BML material record.")
+            mates.append(_name(bml, struct.unpack_from("<Q", bml, start)[0]))
+        elif tag == b"MESH":
+            if size <= _MESH_FLAGS:
+                raise ValueError("Invalid SIFAC stage BML mesh record.")
+            meshes.append((struct.unpack_from("<I", bml, start + 0x48)[0], bml[start + _MESH_SKIN], bml[start + _MESH_FLAGS]))
+        elif tag == b"DRAW":
+            if size < 12:
+                raise ValueError("Invalid SIFAC stage BML draw record.")
+            draws.append((struct.unpack_from("<H", bml, start + 4)[0], struct.unpack_from("<H", bml, start + 8)[0]))
+        if max(len(mates), len(meshes), len(draws)) > _MAX_BML_RECORDS:
+            raise ValueError("The SIFAC stage BML has too many records.")
+    out = []
+    for i, (mesh, mate) in enumerate(draws):
+        if mesh >= len(meshes) or mate >= len(mates):
+            raise ValueError("A SIFAC stage BML draw has an invalid mesh or material index.")
+        fmt, weights, flags = meshes[mesh]
+        out.append({"draw": i, "mesh": mesh, "material": mates[mate], "format": "%#010x" % fmt, "weights": weights,
+                    "meshFlags": flags})
+    return out
+
+
 def read_stage_mad(path, *, expected_sha256=None):
-    """Decoded MAD (read_mad) of the visible stage model of a SIFAC stage PAC, with its source in 'source'.
-    The MAD member is found by sifac_stage_source.read_model_members, which needs the noesis-llsifac decoders
-    (SIFAC_TOOLS_DIR)."""
+    """Decoded MAD (read_mad) of the visible stage model of a SIFAC stage PAC, with its source in 'source' and the
+    model BML's DRAW records in 'draws' (read_bml_draws). The members are found by
+    sifac_stage_source.read_model_members, which needs the noesis-llsifac decoders (SIFAC_TOOLS_DIR)."""
     from . import sifac_stage_source as src
     path = Path(path)
     members = src.read_model_members(path, expected_sha256=expected_sha256)
@@ -1639,6 +1688,7 @@ def read_stage_mad(path, *, expected_sha256=None):
         raise ValueError("The SIFAC stage model has no MAD member.")
     try:
         out = read_mad(members["mad"])
+        out["draws"] = read_bml_draws(members["bml"])
     except (IndexError, struct.error) as error:
         raise ValueError("The SIFAC stage MAD contains invalid or truncated data.") from error
     out["source"] = {"pac": path.name, "pacSha256": members["sha256"], "model": members["model"]}
@@ -1688,24 +1738,76 @@ def render_state(raw, header_flags):
             "lighting": lighting, "alphaTest": alpha, "blendPreset": preset, "blend": preset != 1}
 
 
-def reachable(prog, rs, assume_set=0, assume_clear=0):
-    """Variant rows of the program allowed by the MAD render state (and any assumed bits), plus the constraints used."""
+# Engine variant key bits (eboot 0x4eef60; ANALYSIS2 2026-12-11 section 1). Bits 0, 1, 12 and 13-22 are masked off in
+# every sh_custom program (union of all masks 0x800ffc), so these rules cover every bit a stage variant can depend on.
+SHADOW_RECEIVE_NOTE = ("key bit 3 (shadow receive, R+0x9a0) = 0 for every stage material on a valid shadow record "
+                       "(0x46cb67..0x46cbb0): model flag 0x2000000 comes from MAD header flag 0x04, set on all 30 "
+                       "stages (0x4633dc..0x463409), and mat+0x7c bit 1 is set only for w3 & 0x40 without w4 & 0x40 "
+                       "(0x461dc8..0x461de9), which no stage row has. The port needs no shadow-receive substitute. "
+                       "Open (ledger): the shadow record -1 path, which leaves R+0x9a0 unchanged (0x46cb86), and the "
+                       "writer of pass+0x24 bit 0x20000.")
+GLOBAL_ENGINE_SET, GLOBAL_ENGINE_CLEAR = 0x200, 0x408
+
+
+def engine_key_bits(rs, mesh=None):
+    """Allowed values of the engine variant key bits for one draw: {bit: (allowed key values of that bit, rule)}.
+
+    rs is the material's render_state; mesh is one read_bml_draws row (its MESH bytes), or None when the draw's MESH
+    is not known (global fallback: bits 5-7 and 11 stay open, the rest is the same as --assume-set 0x200
+    --assume-clear 0x408 plus the MAD row bits).
+    - bit 2 fog = render_state fog (MAD row w3/w4 0x01, else the MAD header default; 0x46c220..0x46c269).
+    - bit 3 shadow receive = 0 (SHADOW_RECEIVE_NOTE).
+    - bit 4 lighting: 0 when lighting is off; when on, set only if the directional light count is not 0
+      (0x482880 / 0x4831b0), which is not traced, so 0 and 1 both stay reachable.
+    - bits 5-7 = SKIN_CLASS[MESH +0x5d] << 5 (0x4720e0 -> 0x482c50).
+    - bit 8 alpha test (MAD w3/w4 0x08 -> mat+0x47 -> R+0x918, 0x46ca1b).
+    - bit 9 light pre-pass = 1: INFERRED. R+0xa02 is written only by 0x4890a8 from view+0xe0, which both known
+      paths leave at 1 for view 0 (0x44f870, scSetup OnLeave 0x7ee95); that the stage is drawn in that view pass
+      before Live is not proven (ANALYSIS2 7.1).
+    - bit 10 morph = 0 (mesh+0x110 is only ever written 0: 0x47066f, 0x4717b3; no stage BML has morph chunks).
+    - bit 11 second UV set = MESH +0x61 bit 2 (0x472305..0x472311).
+    - bit 23 blending = MAD blend preset != 1 (0x47b173, R+0x924).
+    """
+    lit = "lighting on: 1 only when the directional light count != 0 (not traced), so 0 or 1"
+    rules = {
+        0x4: ({0x4 if rs["fog"] else 0}, "bit 2 fog = %s (%s)" % (rs["fog"], rs.get("fogFrom", "row"))),
+        0x8: ({0}, "bit 3 shadow receive = 0 (valid shadow record; see engineKeyBits.shadowReceive)"),
+        0x10: ({0, 0x10}, "bit 4 = 0 or 1 (%s)" % lit) if rs["lighting"] else ({0}, "bit 4 = 0 (lighting off)"),
+        0x100: ({0x100 if rs["alphaTest"] else 0}, "bit 8 alpha test = %s" % rs["alphaTest"]),
+        0x200: ({0x200}, "bit 9 light pre-pass = 1 (view 0; INFERRED, ANALYSIS2 7.1)"),
+        0x400: ({0}, "bit 10 morph = 0"),
+        0x800000: ({0x800000 if rs["blend"] else 0}, "bit 23 blend = %s (preset %d)" % (rs["blend"], rs["blendPreset"])),
+    }
+    if mesh is not None:
+        if not 0 <= mesh["weights"] < len(SKIN_CLASS):
+            raise ValueError("MESH %d skin weight count %d is outside the eboot weight class table 0x92d0d0."
+                             % (mesh["mesh"], mesh["weights"]))
+        skin = SKIN_CLASS[mesh["weights"]] << 5
+        for bit in (0x20, 0x40, 0x80):
+            rules[bit] = ({skin & bit}, "bits 5-7 skin class = %d (MESH +0x5d = %d weights)"
+                          % (skin >> 5, mesh["weights"]))
+        uv1 = mesh["meshFlags"] & 4
+        rules[0x800] = ({0x800 if uv1 else 0}, "bit 11 second UV set = %d (MESH +0x61 = %#x)" % (bool(uv1), mesh["meshFlags"]))
+    return rules
+
+
+def reachable(prog, rs, assume_set=0, assume_clear=0, mesh=None):
+    """Variant rows of the program a draw can reach: every key bit in the program mask is fixed by engine_key_bits
+    (rs, mesh) unless the command line assumes it (assume_set / assume_clear win over the engine rule). Returns the
+    rows and the constraints used, as text."""
     mask = int(prog["sarcMask"] or "0x0", 16)
+    engine = engine_key_bits(rs, mesh)
     rules = []
     for b in range(32):
         bit = 1 << b
-        if mask & bit and (assume_set | assume_clear) & bit:
-            rules.append((bit, bit if assume_set & bit else 0, "ASSUMED bit %d = %d (command line)" % (b, bool(assume_set & bit))))
-    if mask & 0x4:
-        rules.append((0x4, 0x4 if rs["fog"] else 0, "bit 2 fog = %s" % rs["fog"]))
-    if mask & 0x10 and not rs["lighting"]:
-        rules.append((0x10, 0, "bit 4 = 0 (lighting off)"))
-    if mask & 0x100:
-        rules.append((0x100, 0x100 if rs["alphaTest"] else 0, "bit 8 alpha test = %s" % rs["alphaTest"]))
-    if mask & 0x800000:
-        rules.append((0x800000, 0x800000 if rs["blend"] else 0, "bit 23 blend = %s (preset %d)" % (rs["blend"], rs["blendPreset"])))
-    keys = [v for v in prog["variants"] if all(int(v["key"], 16) & m == want for m, want, _ in rules)]
-    return keys, [r[2] for r in rules]
+        if not mask & bit:
+            continue
+        if (assume_set | assume_clear) & bit:
+            rules.append((bit, {bit if assume_set & bit else 0}, "ASSUMED bit %d = %d (command line)" % (b, bool(assume_set & bit))))
+        elif bit in engine:
+            rules.append((bit, *engine[bit]))
+    keys = [v for v in prog["variants"] if all(int(v["key"], 16) & m in allowed for m, allowed, _ in rules)]
+    return keys, list(dict.fromkeys(r[2] for r in rules))
 
 
 def describe(present, keys):
@@ -1737,18 +1839,48 @@ def find_program(table, name, kind):
 def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
     """Per material of a decoded MAD: bound programs, reachable variants, needed features with when/status, MAD slots
     that no reachable variant declares, and problems. A material with no shader entry draws with the eboot builtin
-    unlit program (feature builtin_unlit)."""
+    unlit program (feature builtin_unlit).
+
+    The reachable variants are taken per (material, MESH) of the stage BML DRAW records (mad["draws"], see
+    read_stage_mad) with engine_key_bits, and a feature's 'when' is over the union of a material's draws. A MAD without
+    'draws', and a material no DRAW uses, fall back to the global engine bits (bits 5-7 and 11 open)."""
     cov = load_coverage() if cov is None else cov
     feats_cov = cov["features"]
     default = cov["default"]
     mats_out, errors = [], []
     shaders = mad["shaders"]
     header_flags = _header_flags(mad)
+    by_material = None
+    if mad.get("draws") is not None:
+        by_material = {}
+        for d in mad["draws"]:
+            meshes = by_material.setdefault(d["material"], {})
+            meshes.setdefault((d["weights"], d["meshFlags"]), []).append(d)
     for m in mad["materials"]:
         raw = bytes.fromhex(m["raw"])
         rs = render_state(raw, header_flags)
         mo = {"material": m["name"], "madRow": "%#x" % m["row"], "nameHash": "%#010x" % struct.unpack_from("<I", raw, 0)[0],
               "renderState": rs, "programs": [], "features": {}, "madSlotsNotUsedByProgram": [], "problems": []}
+        meshes = [None]
+        if by_material is None:
+            mo["engineBits"] = "global fallback: the decoded MAD has no BML draws, so key bits 5-7 and 11 stay open"
+        elif m["name"] not in by_material:
+            mo["draws"] = 0
+            mo["engineBits"] = "global fallback: no DRAW uses this material, so key bits 5-7 and 11 stay open"
+        else:
+            meshes = []
+            mo["draws"], mo["meshKeys"] = 0, []
+            for (weights, flags), ds in sorted(by_material[m["name"]].items()):
+                mo["draws"] += len(ds)
+                skin = SKIN_CLASS[weights] if weights < len(SKIN_CLASS) else None
+                mo["meshKeys"].append({"weights": weights, "meshFlags": "%#x" % flags, "skinClass": skin,
+                                       "uv1": bool(flags & 4), "draws": len(ds)})
+                if skin is None:
+                    errors.append("%s: MESH %d skin weight count %d is outside the eboot weight class table 0x92d0d0"
+                                  % (m["name"], ds[0]["mesh"], weights))
+                    continue
+                meshes.append(ds[0])
+            mo["engineBits"] = "per mesh"
         need = {}
         if not m["shaders"]:
             need["builtin_unlit"] = {"when": "always", "program": "eboot builtin unlit (0 shader entries; DECISIONS 1.1)"}
@@ -1762,7 +1894,14 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
             h = "%#010x" % struct.unpack_from("<I", sraw, 0)[0]
             if int(h, 16) != int(prog["nameHash"], 16):
                 errors.append("%s: MAD shader entry hash %s != %s name-record hash %s" % (m["name"], h, key, prog["nameHash"]))
-            rv, rules = reachable(prog, rs, assume_set, assume_clear)
+            rv, rules, seen = [], [], set()
+            for mesh in meshes:
+                rows, texts = reachable(prog, rs, assume_set, assume_clear, mesh)
+                rules.extend(t for t in texts if t not in rules)
+                for v in rows:
+                    if v["key"] not in seen:
+                        seen.add(v["key"])
+                        rv.append(v)
             keys = {int(v["key"], 16) for v in rv}
             mo["programs"].append({"program": key, "kind": KIND.get(sh["kind"]), "madShaderEntry": si, "hash": h,
                                    "shgData": prog["shgData"], "sarcMask": prog["sarcMask"],
@@ -1804,8 +1943,16 @@ def gate(mad, table, cov=None, assume_set=0, assume_clear=0):
             s = summary.setdefault(f, {"status": x["status"], "new": x["new"], "materials": [], "always": 0})
             s["materials"].append(mo["material"])
             s["always"] += x["when"] == "always"
+    engine = {"mode": "per mesh (BML DRAW records)" if by_material is not None else
+              "global fallback (no BML draws): key bit 9 = 1, bits 3 and 10 = 0 (= --assume-set %#x --assume-clear %#x), "
+              "bits 5-7 and 11 open" % (GLOBAL_ENGINE_SET, GLOBAL_ENGINE_CLEAR),
+              "inferred": ["key bit 9 (light pre-pass) = 1: the view-0 pass order is not proven (ANALYSIS2 7.1)",
+                           "key bit 4 = 0 or 1 for lit materials: whether the directional light count can be 0 is open"],
+              "shadowReceive": SHADOW_RECEIVE_NOTE,
+              "assumed": {"set": "%#x" % assume_set, "clear": "%#x" % assume_clear}}
     return {"schema": GATE_SCHEMA, "source": mad.get("source"), "table": table["inputs"]["sh_custom.pac"],
-            "coverageMap": cov.get("ledgers"), "materials": mats_out, "features": summary, "errors": errors,
+            "coverageMap": cov.get("ledgers"), "engineKeyBits": engine, "materials": mats_out, "features": summary,
+            "errors": errors,
             "unhandled": sorted(f for f, s in summary.items() if s["status"] == "unhandled"),
             "unhandledAlways": sorted(f for f, s in summary.items() if s["status"] == "unhandled" and s["always"]),
             "problems": [p for mo in mats_out for p in mo["problems"]]}
@@ -1870,6 +2017,7 @@ def _cmd_gate(a):
                                                                    (" -> " + s["converter"]) if s.get("converter") else ""))
             for p in mo["problems"]:
                 print("    PROBLEM", p)
+        print("engine key bits:", rep["engineKeyBits"]["mode"])
         print("features:", ", ".join("%s=%s" % (f, s["status"]) for f, s in sorted(rep["features"].items())))
         print("unhandled (not ledgered):", ", ".join(rep["unhandled"]) or "none")
         print("  of these, needed in every reachable variant of some material:", ", ".join(rep["unhandledAlways"]) or "none")
@@ -1896,8 +2044,9 @@ def main(argv=None):
     g.add_argument("--table", required=True, help="shader table JSON (build)")
     g.add_argument("--coverage", help="coverage map JSON (default: the bundled map)")
     g.add_argument("--json", help="write the full report here")
-    g.add_argument("--assume-set", default="0", help="key bits (hex mask) to assume set, e.g. engine bits traced later")
-    g.add_argument("--assume-clear", default="0", help="key bits (hex mask) to assume clear")
+    g.add_argument("--assume-set", default="0", help="key bits (hex mask) to assume set; overrides the engine rule "
+                   "(engine_key_bits) for those bits")
+    g.add_argument("--assume-clear", default="0", help="key bits (hex mask) to assume clear; overrides the engine rule")
     g.add_argument("-q", "--quiet", action="store_true")
     a = ap.parse_args(argv)
     try:

@@ -6,6 +6,7 @@ st011 MAD, made by tests/fixtures/make_sifac_shader_table_st011.py). With SIFAC_
 SIFAC_TEST_COMMON_SHADER_TEX_PAC and SIFAC_TEST_STAGE_PAC_DIR (plus SIFAC_TOOLS_DIR) the fixture is rebuilt from
 the original files and must match.
 """
+import collections
 import copy
 import contextlib
 import importlib.util
@@ -392,12 +393,46 @@ class St011(unittest.TestCase):
             self.assertEqual(list(self.mats[m]["features"]), ["builtin_unlit"], m)
             self.assertEqual(self.mats[m]["verdict"], "ok", m)
 
-    def test_exit_code_and_engine_bit_assumptions(self):
-        self.assertEqual(T.gate_exit_code(self.rep), 1)
-        self.assertIn("shadow_receive", self.rep["unhandled"])
-        self.assertEqual(self.rep["unhandledAlways"], [])            # every unhandled feature hangs on engine key bits
-        assumed = T.gate(self.mad, self.table, T.load_coverage(), 0, 0xe08)
+    def test_exit_code_and_engine_key_bits(self):
+        """Engine key bits per (material, mesh): shadow receive (bit 3) and morph (bit 10) are 0, so only the light
+        pre-pass (bit 9 = 1, inferred) stays unhandled until its substitute is decided (ANALYSIS2 A3)."""
+        self.assertEqual(self.rep["engineKeyBits"]["mode"], "per mesh (BML DRAW records)")
+        self.assertIn("pass+0x24", self.rep["engineKeyBits"]["shadowReceive"])
+        self.assertEqual((T.gate_exit_code(self.rep), self.rep["unhandled"]), (1, ["light_prepass"]))
+        for f in ("shadow_receive", "shadow_coords", "morph", "texcoord1"):
+            self.assertNotIn(f, self.rep["features"])
+        # Lit opaque ll3model materials: bit 4 stays 0 or 1 (directional light count not traced).
+        prepass = self.mats["kabe_mt"]["features"]["light_prepass"]
+        self.assertEqual(prepass["when"], "only when key bit 4 (0x10) set")
+        self.assertEqual(self.rep["unhandledAlways"], [])
+        self.assertEqual([p["reachableVariants"] for p in self.mats["kabe_mt"]["programs"]], [1, 2])
+        # flag_mt is drawn through its 4-weight MESH: skin class 2 (key bit 6).
+        self.assertEqual(self.mats["flag_mt"]["meshKeys"], [{"weights": 4, "meshFlags": "0x1", "skinClass": 2,
+                                                             "uv1": False, "draws": 1}])
+        self.assertEqual(self.mats["flag_mt"]["features"]["skinning"]["when"], "always")
+        self.assertNotIn("skinning", self.mats["kabe_mt"]["features"])
+        self.assertEqual(self.mats["candleflare_mt"]["draws"], 25)
+        # A command-line assumption overrides the engine rule: with bit 9 clear nothing is left unhandled.
+        assumed = T.gate(self.mad, self.table, T.load_coverage(), 0, 0x200)
         self.assertEqual((T.gate_exit_code(assumed), assumed["unhandled"]), (0, []))
+
+    def test_global_fallback_without_draws(self):
+        """Without BML draws the gate keeps bits 5-7 and 11 open and fixes the rest as --assume-set 0x200
+        --assume-clear 0x408 would."""
+        bare = copy.deepcopy(self.mad)
+        del bare["draws"]
+        rep = T.gate(bare, self.table, T.load_coverage())
+        self.assertTrue(rep["engineKeyBits"]["mode"].startswith("global fallback"))
+        self.assertEqual(rep["unhandled"], ["light_prepass", "texcoord1"])
+        self.assertEqual(self.mats["flag_mt"]["features"].keys() - {"skinning"},
+                         {m["material"]: m for m in rep["materials"]}["flag_mt"]["features"].keys() - {"skinning", "texcoord1"})
+        assumed = T.gate(bare, self.table, T.load_coverage(), 0x200, 0x408)
+        self.assertEqual([{f: x["when"] for f, x in m["features"].items()} for m in rep["materials"]],
+                         [{f: x["when"] for f, x in m["features"].items()} for m in assumed["materials"]])
+        missing = copy.deepcopy(self.mad)
+        del missing["headerFlags"]
+        with self.assertRaisesRegex(ValueError, "header flag block"):
+            T.gate(missing, self.table, T.load_coverage())
 
     def test_ledgered_coverage_passes(self):
         cov = copy.deepcopy(T.load_coverage())
@@ -416,7 +451,7 @@ class St011(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["materials"], self.rep["materials"])
             self.assertEqual(_quiet(T.main, ["gate", "--mad-json", str(mad_json), "--table", str(table),
-                                             "--assume-clear", "0xe08", "-q"]), 0)
+                                             "--assume-clear", "0x200", "-q"]), 0)
             bad = copy.deepcopy(self.mad)
             bad["shaders"][bad["materials"][0]["shaders"][-1]]["name"] = "ll3model-99999999"
             mad_json.write_text(json.dumps(bad), encoding="utf-8")
@@ -455,6 +490,61 @@ class StageFiles(unittest.TestCase):
                 self.assertEqual({s["fogFrom"] for s in states if s["fog"]}, {"MAD header"}, st)
         self.assertEqual((len(self.mads), rows), (30, 1230))
         self.assertEqual(fog, FOG_DEFAULT_ROWS)
+
+    def test_mesh_key_bits(self):
+        """3,293 draws: 11 skinned (bits 5-7 from MESH +0x5d) and 84 with a second UV set (bit 11 from MESH +0x61)."""
+        skin, uv1, draws = collections.Counter(), collections.Counter(), 0
+        for st, mad_ in self.mads.items():
+            states = {m["name"]: T.render_state(bytes.fromhex(m["raw"]), T._header_flags(mad_)) for m in mad_["materials"]}
+            for d in mad_["draws"]:
+                draws += 1
+                bits = T.engine_key_bits(states[d["material"]], d)
+                key = sum(next(iter(bits[b][0])) for b in (0x20, 0x40, 0x80))
+                if key:
+                    skin[(st, d["material"], key)] += 1
+                if bits[0x800][0] == {0x800}:
+                    uv1[st] += 1
+                self.assertEqual(bits[0x800][0] == {0x800}, int(d["format"], 16) & 0x1000 != 0, (st, d["draw"]))
+                self.assertEqual((bits[0x8][0], bits[0x400][0], bits[0x200][0]), ({0}, {0}, {0x200}))
+        self.assertEqual(draws, 3293)
+        self.assertEqual(skin, {("st003", "kamome_mt", 0x80): 1, ("st011", "flag_mt", 0x40): 1,
+                                ("st014", "flags_mt", 0x40): 2, ("st015", "flags_mt", 0x40): 3,
+                                ("st105", "flags_mt", 0x40): 4})
+        self.assertEqual(uv1, {"st001": 7, "st002": 7, "st014": 7, "st016": 2, "st018": 5, "st019": 1, "st102": 14,
+                               "st103": 18, "st104": 11, "st106": 4, "st108": 8})
+
+    @unittest.skipUnless(os.environ.get("SIFAC_TEST_SH_CUSTOM_PAC"), "Set SIFAC_TEST_SH_CUSTOM_PAC to gate all stages.")
+    def test_gate_all_stages(self):
+        """No reachable stage variant has key bit 3 or 10; light_prepass is unhandled on every stage (exit 1 until
+        ANALYSIS2 A3 is decided); texcoord1 is needed exactly on the stages with second-UV draws (plus the open
+        bit 11 of materials no DRAW uses)."""
+        programs = set().union(*(T.stage_inputs(m)["programs"] for m in self.mads.values()))
+        table = T.build_table(Path(os.environ["SIFAC_TEST_SH_CUSTOM_PAC"]).read_bytes(), programs=programs)
+        cov = T.load_coverage()
+        always_uv1, undrawn = set(), {}
+        for st, mad_ in self.mads.items():
+            rep = T.gate(mad_, table, cov)
+            self.assertEqual((rep["errors"], T.gate_exit_code(rep)), ([], 1), st)
+            self.assertIn("light_prepass", rep["unhandled"], st)
+            for f in ("shadow_receive", "shadow_coords", "morph"):
+                self.assertNotIn(f, rep["features"], st)
+            for m in rep["materials"]:
+                if m.get("draws") == 0:
+                    undrawn.setdefault(st, []).append(m["material"])
+                if m["features"].get("texcoord1", {}).get("when") == "always":
+                    always_uv1.add(st)
+            states = {m["name"]: T.render_state(bytes.fromhex(m["raw"]), T._header_flags(mad_)) for m in mad_["materials"]}
+            for d in mad_["draws"]:
+                row = next(m for m in mad_["materials"] if m["name"] == d["material"])
+                for si in row["shaders"]:
+                    sh = mad_["shaders"][si]
+                    _, prog = T.find_program(table, sh["name"], sh["kind"])
+                    rows, _ = T.reachable(prog, states[d["material"]], mesh=d)
+                    self.assertTrue(rows, (st, d["material"], sh["name"]))
+                    self.assertFalse([v["key"] for v in rows if int(v["key"], 16) & 0x408], (st, d["material"]))
+        self.assertEqual(always_uv1, {"st001", "st002", "st014", "st016", "st018", "st019", "st102", "st103", "st104",
+                                      "st106", "st108"})
+        self.assertEqual(sum(map(len, undrawn.values())), 12)
 
 
 _ORIGINALS = [os.environ.get(n) for n in ("SIFAC_TEST_SH_CUSTOM_PAC", "SIFAC_TEST_COMMON_SHADER_TEX_PAC",

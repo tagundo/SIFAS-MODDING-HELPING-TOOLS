@@ -197,18 +197,23 @@
   "shadow_receive": {
    "status": "unhandled",
    "new": true,
-   "refs": []
+   "refs": [],
+   "engineKeyBit": 3,
+   "note": "never reached on a stage: key bit 3 = 0 for every stage material on a valid shadow record (eboot 0x46cb67..0x46cbb0; model flag 0x2000000 from MAD header flag 0x04 on all 30 stages, mat+0x7c bit 1 needs w3 & 0x40 without w4 & 0x40, which no stage row has; ANALYSIS2 2026-12-11 1.1, A12). No substitute in the port. Ledger (open): the shadow record -1 path that leaves R+0x9a0 unchanged (0x46cb86) and the writer of pass+0x24 bit 0x20000."
   },
   "shadow_coords": {
    "status": "unhandled",
    "new": true,
-   "refs": []
+   "refs": [],
+   "engineKeyBit": 3,
+   "note": "vertex side of shadow_receive (key bit 3 = 0 on stages); see shadow_receive"
   },
   "light_prepass": {
    "status": "unhandled",
    "new": true,
    "refs": [],
-   "note": "engine light pre-pass buffers; named in no document"
+   "note": "engine light pre-pass buffers; named in no document. Key bit 9 = 1 for view 0 (inferred, ANALYSIS2 7.1): every opaque lit ll3model draw takes the pre-pass variant, so the gate fails until the maintainer decides the substitute (ANALYSIS2 A3: forward point lights or none)",
+   "engineKeyBit": 9
   },
   "sss": {
    "status": "unhandled",
@@ -247,12 +252,16 @@
   "morph": {
    "status": "unhandled",
    "new": true,
-   "refs": []
+   "refs": [],
+   "engineKeyBit": 10,
+   "note": "never reached on a stage: key bit 10 = 0 (mesh+0x110 is only written 0, 0x47066f / 0x4717b3; no stage BML has morph chunks; ANALYSIS2 1.1)"
   },
   "texcoord1": {
    "status": "unhandled",
    "new": true,
-   "refs": []
+   "refs": [],
+   "engineKeyBit": 11,
+   "note": "key bit 11 = MESH +0x61 bit 2 (0x472305..0x472311): 84 stage draws on 11 stages (ANALYSIS2 1.1, A9)"
   },
   "extra_render_targets": {
    "status": "unhandled",
