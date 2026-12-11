@@ -357,6 +357,15 @@ class AppearanceTests(unittest.TestCase):
         self.assertTrue(system["main"]["startSize3D"])
         self.assertEqual(system["main"]["startSizeX"], {"mode": "Constant", "constant": 1.5})
 
+    def test_negative_size_names_its_unproven_assumption(self):
+        system = _system((_rng(0x1514, -700.0),))
+        self.assertEqual(system["main"]["startSizeX"], {"mode": "Constant", "constant": -700.0})
+        item = [i for i in _items(system, "size") if "negative width" in i["reason"]][0]
+        self.assertEqual(item["assumes"], ["U12"])
+        curved = _system(curves=((0x101, 0, 0.0, ((0.0, -1.0, 0), (1.0, 2.0, 0))),))
+        self.assertIn("negative values on the width curve", _reasons(curved, "size"))
+        self.assertNotIn("negative", _reasons(_system()))
+
     def test_scale_curve_is_size_over_lifetime(self):
         system = _system(curves=((0x100, 0, 0.0, ((0.0, 0.0, 4), (1.0, 2.0, 0))),))
         sol = system["sizeOverLifetime"]
@@ -370,12 +379,58 @@ class AppearanceTests(unittest.TestCase):
         self.assertAlmostEqual(system["rotationOverLifetime"]["z"]["constant"], math.pi)
         self.assertIn("start roll and constant spin speed", _reasons(system, "rotation", sh.EXACT))
         self.assertNotIn("rotation", [i["module"] for i in _items(system, cls=sh.APPROXIMATE)])
+        self.assertEqual(_items(system, "rotation", sh.EXACT)[0]["assumes"], ["U11", "U6"])
         percent = _system((_rng(0x146C, 90.0, 10.0, 1), (0x1438, "<I", 0x20003)))    # rec 0x1478 = range flags
         self.assertEqual(percent["main"]["startRotation"]["mode"], "TwoConstants")
         self.assertAlmostEqual(percent["main"]["startRotation"]["max"], math.radians(99.0))
-        self.assertIn("random spin direction", _reasons(percent, "rotation", sh.APPROXIMATE))
+        self.assertNotIn("spin sign", _reasons(percent))          # a zero spin has no sign to flip
+        signed = _system((_rng(0x14B4, 180.0), (0x1438, "<I", 0x20003)))
+        self.assertIn("random Z spin sign (rec 0x1438 bit 0x20000", _reasons(signed, "rotation", sh.APPROXIMATE))
         unread = _system((_rng(0x146C, 90.0), (0x1438, "<I", 0x7)))
         self.assertIn("bits 0x4", _reasons(unread, "rotation", sh.APPROXIMATE))
+
+    def test_x_and_y_rotation_are_mapped_as_3d_rotation(self):
+        # rec 0x143c -> +0x8c (0x4d9e2f), rec 0x1454 -> +0x90 (0x4d9fda); spin rec 0x1484 / 0x149c
+        system = _system((_rng(0x143C, 90.0), _rng(0x1484, 900.0)))
+        main, rol = system["main"], system["rotationOverLifetime"]
+        self.assertTrue(main["startRotation3D"])
+        self.assertAlmostEqual(main["startRotationX"]["constant"], math.pi / 2)
+        self.assertEqual((main["startRotationY"]["constant"], main["startRotationZ"]["constant"]), (0.0, 0.0))
+        self.assertNotIn("startRotation", main)
+        self.assertTrue(rol["separateAxes"])
+        self.assertAlmostEqual(rol["x"]["constant"], math.radians(900.0))
+        self.assertEqual((rol["y"]["constant"], rol["z"]["constant"]), (0.0, 0.0))
+        self.assertEqual(system["ledger"]["class"], sh.APPROXIMATE)
+        reasons = _reasons(system, "rotation", sh.APPROXIMATE)
+        self.assertIn("rec 0x143c at 0x4d9e2f", reasons)
+        self.assertIn("rec 0x1484 at 0x4da2f8", reasons)
+        self.assertNotIn("start roll and constant spin speed", _reasons(system))
+        random_y = _system((_rng(0x1454, 0.0, 360.0), _rng(0x149C, 0.0, 900.0), (0x1438, "<I", 0x10003)))
+        self.assertEqual(random_y["main"]["startRotationY"]["mode"], "TwoConstants")
+        self.assertAlmostEqual(random_y["main"]["startRotationY"]["max"], 2 * math.pi)
+        self.assertEqual(random_y["rotationOverLifetime"]["y"]["mode"], "TwoConstants")
+        self.assertIn("random Y spin sign (rec 0x1438 bit 0x10000", _reasons(random_y, "rotation", sh.APPROXIMATE))
+        x_sign = _system((_rng(0x1484, 90.0), (0x1438, "<I", 0x8003)))
+        self.assertIn("random X spin sign (rec 0x1438 bit 0x8000", _reasons(x_sign, "rotation", sh.APPROXIMATE))
+
+    def test_rotationvelocity_z_is_the_z_spin_curve(self):
+        # 0x10a writes p+0x238, the Z spin base the spawn fills from rec 0x14b4 (jump table 0x638e50)
+        ramp = ((0.0, 0.0, 0), (1.0, 360.0, 0))
+        system = _system(curves=((0x10A, 0, 0.0, ramp),))
+        z = system["rotationOverLifetime"]["z"]
+        self.assertEqual((z["mode"], z["multiplier"]), ("Curve", 1.0))
+        self.assertAlmostEqual(sh.evaluate_keys(z["curve"], 0.5), math.pi)
+        self.assertNotIn("not mapped", _reasons(system))
+        self.assertIn("rotationvelocity_z curve as Hermite keys", _reasons(system, "rotation", sh.EXACT))
+        self.assertFalse(system["rotationOverLifetime"]["separateAxes"])
+        both = _system(curves=((0x10A, 0, 0.0, ramp), (0x10B, 0, 0.0, ((0.0, 2.0, 0), (1.0, 2.0, 0)))))
+        self.assertAlmostEqual(sh.evaluate_keys(both["rotationOverLifetime"]["z"]["curve"], 0.5), 2 * math.pi, places=5)
+        self.assertIn("product of two curves", _reasons(both, "rotation", sh.EXACT))
+        rolled = _system((_rng(0x14B4, 0.0, 30.0),), curves=((0x10A, 0, 0.0, ramp),))
+        self.assertIn("rolls on top of its rotationvelocity_z curve", _reasons(rolled, "rotation", sh.APPROXIMATE))
+        x_curve = _system(curves=((0x108, 0, 0.0, ramp),))
+        self.assertEqual(x_curve["rotationOverLifetime"]["x"]["mode"], "Curve")
+        self.assertIn("with the rotationvelocity_x curve", _reasons(x_curve, "rotation", sh.APPROXIMATE))
 
     def test_colour_mode_2_and_random_alpha(self):
         system = _system(((0x528, "<I", 2), (0x4E0, "<3f", 0.0, 0.5, 1.0), _rng(0x4EC, 0.5, 0.25)))
@@ -489,7 +544,7 @@ class EffectTests(unittest.TestCase):
         self.assertIn("child of node 0", _reasons(result["systems"][1], "hierarchy"))
         self.assertEqual(result["cueRules"]["window_end"]["fade_frames"], 30)
         self.assertIn("respawn_guard", result["cueRules"])
-        self.assertEqual(sorted(result["unityAssumptions"]), sorted("U%d" % i for i in range(1, 11)))
+        self.assertEqual(sorted(result["unityAssumptions"]), sorted("U%d" % i for i in range(1, 13)))
         self.assertEqual(sum(result["classCounts"].values()), 2)
         text = json.dumps(result, allow_nan=False, sort_keys=True)
         self.assertEqual(text, json.dumps(sh.compile_effect(effect, name="ef_test"), allow_nan=False,

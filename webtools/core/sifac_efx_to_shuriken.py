@@ -72,6 +72,11 @@ UNITY_ASSUMPTIONS = {
     "U8": "VelocityOverLifetime speedModifier scales the movement only, not the stored velocity.",
     "U9": "A stretched billboard is size.x wide and lengthScale * size.y + velocityScale * |v| long.",
     "U10": "Local render alignment draws the quad in the system's local XY plane.",
+    "U11": "Rotation sign and units: a positive source angle or spin (deg, deg/s, as ModTools' 0540 cracker "
+           "reader reads them) turns the same way as a positive Shuriken rotation once the carrier's axis "
+           "conversion is applied. Neither the eboot draw path nor libunity was read for this.",
+    "U12": "A negative start size mirrors the particle in Shuriken as a negative source width / height / depth "
+           "mirrors it in the source draw path. Neither side was read.",
 }
 
 CUE_RULES = {
@@ -1076,6 +1081,11 @@ class _Node:
         if scale_span.random and scale_curve is not None and not scale_span.range.flags & 1:
             self.add("size", APPROXIMATE, "an absolute random scale range adds to the scale curve (curve + var*r); "
                      "Shuriken multiplies a random start size by the curve")
+        negative = [names[a] for a in "xyz" if spans[a].min < 0 or spans[a].max < 0] + (
+            ["scale"] if scale_span.min < 0 or scale_span.max < 0 else [])
+        if negative:
+            self.add("size", EXACT, "negative %s kept as is: a mirrored particle" % ", ".join(negative),
+                     assumes=("U12",))
         if all(curves[a] is None for a in "xyz") and scale_curve is None:
             main["startSize3D"] = True
             for axis in "xyz":
@@ -1115,6 +1125,11 @@ class _Node:
                              % names[axis])
         if scale_fit is not None and not fits:
             self._curve_item("size", "scale", scale_fit, ("U4",))
+        negative_curves = [label for label, fit in [(names[a], fits.get(a)) for a in "xyz"] + [("scale", scale_fit)]
+                           if fit is not None and min(fit.values) < 0]
+        if negative_curves:
+            self.add("size", EXACT, "negative values on the %s curve(s) kept as is: a mirrored particle" %
+                     ", ".join(negative_curves), assumes=("U12",))
         out["sizeOverLifetime"] = sol
         main["startSize3D"] = False
         main["startSize"] = self._multiplier_span(scale_span)
@@ -1130,44 +1145,108 @@ class _Node:
         return {"mode": "TwoConstants", "min": span.min / base, "max": span.max / base}
 
     def _rotation(self, main, out):
-        """Roll: start range rec 0x146c (deg), speed range rec 0x14b4 (deg/s) times the rotationvelocity
-        curve, read as ModTools' 0540 cracker reader reads them (spawn reads them at 0x4da15c / 0x4da421).
-        Rec 0x1478 and rec 0x14c0, which that reader also checks, are the flags words of these two ranges
-        and are applied by ``_Span``; rec 0x1438 bit 0x20000 is that reader's random spin direction."""
-        roll, speed = self.span(0x146C), self.span(0x14B4)
+        """Rotation per axis (spawn 0x4d9e2f..0x4da555; r15 = particle + 0x170):
+
+        - start angle ranges rec 0x143c / 0x1454 / 0x146c (X / Y / Z, deg) -> p+0x1fc / 0x200 / 0x204
+          (0x4d9e2f, 0x4d9fda, 0x4da15c), all three times the deg-to-rad constant 0x636a20 (0x4da23f);
+        - spin ranges rec 0x1484 / 0x149c / 0x14b4 -> p+0x208 / 0x220 / 0x238 (0x4da2f8, 0x4da38e,
+          0x4da421), rolled lazily like every range (base, stored roll, flags);
+        - rec 0x1438 bits 0x8000 / 0x10000 / 0x20000 negate the X / Y / Z spin with probability 1/2
+          (u > 0.5 at 0x636a14; 0x4da484..0x4da555);
+        - channels 0x108 / 0x109 / 0x10a (rotationvelocity_x/y/z) replace the spin bases p+0x208 / 0x220 /
+          0x238 every frame (jump table 0x638e50 from 0x4dd664; 0x4dd72e, 0x4dd74f, 0x4dd770); 0x10b
+          writes the separate scalar p+0x28c (0x4dd791), taken as a multiplier of the spin as ModTools'
+          0540 cracker reader takes it.
+
+        Spin units (deg/s) and the sign convention come from that reader, not the eboot (U11). The
+        order in which the source composes the X / Y / Z angles is unread, so any X or Y rotation is
+        mapped to Shuriken's 3D start rotation and separate-axes rotation over lifetime as approximate.
+        """
+        deg = math.pi / 180.0
+        starts = {axis: self.span(rec) for axis, rec in zip("xyz", (0x143C, 0x1454, 0x146C))}
+        spins = {axis: self.span(rec) for axis, rec in zip("xyz", (0x1484, 0x149C, 0x14B4))}
+        base_curves = {axis: self.curves.get(ch) for axis, ch in zip("xyz", (0x108, 0x109, 0x10A))}
+        multiplier = self.curves.get(0x10B)
+        angle_curves = [ch for ch in (0x115, 0x116, 0x117) if ch in self.curves]
         flags = self.u(0x1438)
-        curve = self.curves.get(0x10B)
-        used = roll.min or roll.max or speed.min or speed.max or curve is not None or any(
-            ch in self.curves for ch in (0x108, 0x109, 0x10A, 0x115, 0x116, 0x117))
-        main["startRotation"] = roll.curve(math.pi / 180.0)
+        moving = {a: bool(spins[a].min or spins[a].max) or base_curves[a] is not None for a in "xyz"}
+        tilted = {a: bool(starts[a].min or starts[a].max) for a in "xyz"}
+        three_d = any(moving[a] or tilted[a] for a in "xy")
+        used = any(moving.values()) or any(tilted.values()) or multiplier is not None or bool(angle_curves)
+        if three_d:
+            main["startRotation3D"] = True
+            for axis in "xyz":
+                main["startRotation" + axis.upper()] = starts[axis].curve(deg)
+        else:
+            main["startRotation"] = starts["z"].curve(deg)
         if not used:
             return
-        unread = flags & ~(0x38003 | 0x20000)
-        verified = not unread
+        unread = flags & ~0x38003
         if unread:
-            self.add("rotation", APPROXIMATE, "rotation flag bits 0x%x (rec 0x1438 = 0x%x) are outside the flag "
-                     "sets the 0540 cracker reader accepts (0x3, 0x38003, plus 0x20000) and are unread" % (
-                         unread, flags))
-        if flags & 0x20000:
-            self.add("rotation", APPROXIMATE, "random spin direction (rec 0x1438 bit 0x20000) has no stock "
-                     "Shuriken equivalent")
-        rol = {"enabled": True, "separateAxes": False}
-        if curve is not None:
-            fit = self._fit(curve, "rotationvelocity", length_scale=math.pi / 180.0)
-            if fit is not None:
-                rol["z"] = {"mode": "Curve", "multiplier": float(speed.mean), "curve": fit.keys}
-                self._curve_item("rotation", "rotationvelocity", fit, ("U4",))
-                if speed.random:
-                    self.add("rotation", APPROXIMATE, "random spin speed times a curve: Shuriken has no random "
-                             "multiplier on a single curve; the mean is used")
-        else:
-            rol["z"] = speed.curve(math.pi / 180.0)
-            if verified:
-                self.add("rotation", EXACT, "start roll and constant spin speed", assumes=("U6",))
-        for channel in (0x108, 0x109, 0x10A, 0x115, 0x116, 0x117):
-            if channel in self.curves:
-                self.add("rotation", APPROXIMATE, "%s curve (3D rotation) is not mapped" % efx.CHANNELS[channel])
+            self.add("rotation", APPROXIMATE, "rotation flag bits 0x%x (rec 0x1438 = 0x%x) are unread (0x3 is the "
+                     "flag set the 0540 cracker reader accepts; 0x38000 are the random spin signs)" % (unread, flags))
+        for axis, bit, where in (("x", 0x8000, "0x4da494..0x4da4cb"), ("y", 0x10000, "0x4da4d6..0x4da510"),
+                                 ("z", 0x20000, "0x4da51b..0x4da555")):
+            if flags & bit and (moving[axis] or multiplier is not None and axis == "z"):
+                self.add("rotation", APPROXIMATE, "random %s spin sign (rec 0x1438 bit 0x%x, %s): the spin is negated "
+                         "for half the particles; Shuriken has no random sign" % (axis.upper(), bit, where))
+        multiplier_fit = self._fit(multiplier, "rotationvelocity") if multiplier is not None else None
+        if multiplier_fit is not None:
+            self._curve_item("rotation", "rotationvelocity", multiplier_fit, ("U4", "U11"))
+            if three_d:
+                self.add("rotation", APPROXIMATE, "rotationvelocity (0x10b, the scalar p+0x28c) is taken to scale "
+                         "every spin axis; which axes it scales is unread")
+        rol = {"enabled": True, "separateAxes": three_d}
+        for axis in ("xyz" if three_d else "z"):
+            rol[axis] = self._spin_axis(axis, spins[axis], base_curves[axis], multiplier_fit)
+        if three_d:
+            self.add("rotation", APPROXIMATE, "3D rotation: start X %s / Y %s / Z %s deg (rec 0x143c at 0x4d9e2f, "
+                     "rec 0x1454 at 0x4d9fda, rec 0x146c at 0x4da15c) and spin X %s / Y %s / Z %s (rec 0x1484 at "
+                     "0x4da2f8, rec 0x149c at 0x4da38e, rec 0x14b4 at 0x4da421)%s as startRotation3D and a "
+                     "separate-axes rotationOverLifetime; the order in which the source composes the three angles "
+                     "and how draw mode %d applies X / Y are unread" % (
+                         self._span_text(starts["x"]), self._span_text(starts["y"]), self._span_text(starts["z"]),
+                         self._span_text(spins["x"]), self._span_text(spins["y"]), self._span_text(spins["z"]),
+                         "".join(" with the %s curve" % efx.CHANNELS[ch] for ch in (0x108, 0x109)
+                                 if ch in self.curves), self.draw), assumes=("U6", "U11"))
+        elif not unread and base_curves["z"] is None and multiplier is None:
+            self.add("rotation", EXACT, "start roll and constant spin speed", assumes=("U6", "U11"))
+        for channel in angle_curves:
+            self.add("rotation", APPROXIMATE, "%s curve (an absolute angle; 0x%x derives a spin from its per-frame "
+                     "change) is not mapped" % (efx.CHANNELS[channel],
+                                                {0x115: 0x4dd866, 0x116: 0x4dd8ab, 0x117: 0x4dd8f0}[channel]))
         out["rotationOverLifetime"] = rol
+
+    def _spin_axis(self, axis, spin, base_curve, multiplier_fit):
+        """The Shuriken spin of one axis: the range, or the 0x108..0x10a curve that replaces its base,
+        times the rotationvelocity multiplier curve when there is one."""
+        deg = math.pi / 180.0
+        label = efx.CHANNELS[0x108 + "xyz".index(axis)]
+        fit = self._fit(base_curve, label, length_scale=deg) if base_curve is not None else None
+        if fit is None:
+            if multiplier_fit is None:
+                return spin.curve(deg)
+            if spin.random:
+                self.add("rotation", APPROXIMATE, "random %s spin speed times the rotationvelocity curve: Shuriken "
+                         "has no random multiplier on a single curve; the mean is used" % axis.upper())
+            return {"mode": "Curve", "multiplier": float(spin.mean) * deg, "curve": multiplier_fit.keys}
+        if multiplier_fit is not None:
+            values = [a * b for a, b in zip(fit.values, multiplier_fit.values)]
+            times, error = fit_gradient([values], max_keys=64)
+            exact = error <= CURVE_TOLERANCE * max(1.0, max(map(abs, values)))
+            self.add("rotation", EXACT if exact else APPROXIMATE, "%s x rotationvelocity is a product of two "
+                     "curves: %d linear keys, max error %.3g" % (label, len(times), error),
+                     error=None if exact else error, assumes=("U4", "U11"))
+            value = {"mode": "Curve", "multiplier": 1.0, "curve": _linear_keys(times, values)}
+        else:
+            self._curve_item("rotation", label, fit, ("U4", "U11"))
+            value = {"mode": "Curve", "multiplier": 1.0, "curve": fit.keys}
+        if spin.random:
+            self.add("rotation", APPROXIMATE, "the %s spin range (rec 0x%x) rolls on top of its %s curve (%s); "
+                     "Shuriken has no per-particle roll on one curve, so the roll is dropped" % (
+                         axis.upper(), {"x": 0x1484, "y": 0x149C, "z": 0x14B4}[axis], label,
+                         "a percentage multiplier" if spin.range.flags & 1 else "an absolute addend"))
+        return value
 
     def _colour(self, main, out):
         """Base RGB rec 0x4d4/0x4d8/0x4dc and alpha range rec 0x4ec (spawn 0x4d9551..0x4d966c). The alpha
