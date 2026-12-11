@@ -165,21 +165,30 @@ class HeldConstantTakeTests(unittest.TestCase):
         self.assertEqual([[key[0] for key in curve["keys"]] for curve in curves], [[0., 2.]] * 4)
 
     def test_other_non_restoring_constant_takes_are_still_refused(self):
+        """Refused by the previous rule (bindings='previous'); SAME_JOINT_RULE (the default) compiles them."""
         moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
         other = {"translation": [(0, (1, 2, 7))], "rotation": [], "scale": []}
         cases = {
+            # loop 1 and 3 without ANMT freeze attached: the pose stays (one binding, re-attached at 3).
             "a loop-mode 3 activation without an ANMT block": (
-                {"Glow": moved}, ((1., 1., "Glow", 1), (3., 1., "Glow", 3))),
-            "a loop-mode 0 activation without an ANMT block": ({"Glow": moved}, ((1., 1., "Glow", 0),)),
+                {"Glow": moved}, ((1., 1., "Glow", 1), (3., 1., "Glow", 3)), [[0., -3.], [1., -5.]]),
+            # loop 0 detaches with the reset flag: rest at the lane end.
+            "a loop-mode 0 activation without an ANMT block": (
+                {"Glow": moved}, ((1., 1., "Glow", 0),), [[0., -3.], [1., -5.], [2., -3.]]),
+            # both freeze attached: translation is their mean from 3 s on.
             "a channel shared with another activated take": (
-                {"Glow": moved, "Other": other}, ((1., 1., "Glow", 1), (3., 1., "Other", 1))),
+                {"Glow": moved, "Other": other}, ((1., 1., "Glow", 1), (3., 1., "Other", 1)),
+                [[0., -3.], [1., -5.], [3., -6.]]),
         }
-        for label, (takes, rows) in cases.items():
+        for label, (takes, rows, keys) in cases.items():
             with self.subTest(label):
                 stage = self._stage(takes)
                 self.assertEqual(sifac_native_stage.held_constant_takes(stage, self._cues(*rows), 6), set())
                 with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
-                    sifac_native_stage.build_motion_curves(stage, self._cues(*rows), 6)
+                    sifac_native_stage.build_motion_curves(stage, self._cues(*rows), 6, bindings="previous")
+                self.assertEqual(sifac_native_stage.build_motion_curves(stage, self._cues(*rows), 6),
+                                 [{"path": "Root/MovingPanel", "property": "localPosition.z",
+                                   "keys": [[stamp, value, 0., 0., True] for stamp, value in keys]}])
 
     def test_a_channel_shared_with_a_take_the_caller_took_out_is_still_refused(self):
         """Elichika compile_takes hands build_motion_curves {**stage, "motionTakes": ordinary} without its
@@ -195,8 +204,10 @@ class HeldConstantTakeTests(unittest.TestCase):
         for label, candidate in (("full", stage), ("split", split)):
             with self.subTest(label):
                 self.assertEqual(sifac_native_stage.held_constant_takes(candidate, cues, 6), set())
-        with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
-            sifac_native_stage.build_motion_curves(split, cues, 6)
+        for bindings in sifac_native_stage.BINDING_RULES:
+            with self.subTest(bindings=bindings), self.assertRaisesRegex(ValueError,
+                                                                         "needs the source clip's removal behavior"):
+                sifac_native_stage.build_motion_curves(split, cues, 6, bindings=bindings)
         # Wave not activated: Glow owns its channel again, split or not.
         alone = self._cues((1., 1., "Glow", 1))
         self.assertEqual(sifac_native_stage.held_constant_takes(split, alone, 6), {"Glow"})
@@ -209,6 +220,95 @@ class HeldConstantTakeTests(unittest.TestCase):
         cues = self._cues((1., 1., "Rest", 1), (6., 1., "Glow", 1), (2., 0., "Glow", 1))
         self.assertEqual(sifac_native_stage.held_constant_takes(stage, cues, 6), set())
         self.assertEqual(sifac_native_stage.build_motion_curves(stage, cues, 6), [])
+
+
+class SameJointBindingTests(unittest.TestCase):
+    """SAME_JOINT_RULE (research r18 CB11-CB15, approved; r20 could not re-verify it): translation and scale are the
+    mean of the attached bindings, rotation the last attached one; the lane end freezes (loop 1/3 without ANMT),
+    detaches to rest (loop 0, loop 3 with ANMT) or detaches keeping the pose (loop 1 with ANMT, loop 2)."""
+
+    QUARTER = (0, .7071067811865476, 0, .7071067811865476)
+    HALF = (.6, 0, 0, .8)
+
+    def _stage(self, takes, material=()):
+        return HeldConstantTakeTests._stage(self, takes, material)
+
+    @staticmethod
+    def _cues(*rows):
+        """rows: (start, length, take, loop mode[, source order])."""
+        return [{"events": [{"start": start, "duration": length,
+                             "values": {"animationTake": take, **({"sourceCueOrder": order[0]} if order else {})},
+                             "stageSourceCue": {"loopMode": mode}} for start, length, take, mode, *order in rows]}]
+
+    def _z(self, stage, cues, **options):
+        curve, = sifac_native_stage.build_motion_curves(stage, cues, 9, **options)
+        self.assertEqual(curve["property"], "localPosition.z")
+        return [key[:2] for key in curve["keys"]]
+
+    def test_the_lane_end_rules(self):
+        rule = sifac_native_stage._lane_end_rule
+        self.assertEqual([rule(mode, False) for mode in range(4)], ["rest", "freeze", "keep", "freeze"])
+        self.assertEqual([rule(mode, True) for mode in range(4)], ["rest", "keep", "keep", "rest"])
+        self.assertIsNone(rule(None, False))
+        self.assertIsNone(rule(4, True))
+        self.assertEqual(sifac_native_stage.BINDING_RULES, ("engine", "previous"))
+        for fragment in ("COULD NOT RE-VERIFY", "same frame is unverified", "r18 CB11-CB15", "CB15 corrected"):
+            self.assertIn(fragment, sifac_native_stage.SAME_JOINT_RULE)
+
+    def test_translation_is_the_mean_of_the_attached_bindings(self):
+        stage = self._stage({name: {"translation": [(0, (1, 2, z))], "rotation": [], "scale": []}
+                             for name, z in (("A", 5), ("B", 8), ("C", 11))})
+        # A freezes attached; B detaches with the reset flag at 4 (A and C rewrite the channel: still 8); C (loop
+        # 2) detaches at 6 without it, and the still-attached A rewrites the channel.
+        cues = self._cues((1., 1., "A", 1), (2., 2., "B", 0), (3., 3., "C", 2))
+        self.assertEqual(self._z(stage, cues), [[0., -3.], [1., -5.], [2., -6.5], [3., -8.], [6., -5.]])
+        # The keep detach leaves the mean of the bindings still attached, which then rewrite the channel.
+        self.assertEqual(self._z(stage, self._cues((1., 1., "C", 2), (3., 1., "B", 0))),
+                         [[0., -3.], [1., -11.], [3., -8.], [4., -3.]])
+
+    def test_rotation_follows_the_last_attached_binding(self):
+        stage = self._stage({"A": {"translation": [], "rotation": [(0, self.QUARTER)], "scale": []},
+                             "B": {"translation": [], "rotation": [(0, self.HALF)], "scale": []}})
+
+        def w(cues, **options):
+            curves = sifac_native_stage.build_motion_curves(stage, cues, 9, **options)
+            return [key[:2] for key in curves[-1]["keys"]]
+
+        alone = {name: w(self._cues((1., 1., name, 1)))[1][1] for name in "AB"}
+        self.assertNotEqual(alone["A"], alone["B"])
+        rest = w(self._cues((1., 1., "A", 1)))[0][1]
+        overlap = self._cues((1., 1., "A", 1), (2., 1., "B", 1), (3., 1., "A", 1))
+        # A re-activation detaches the frozen A and attaches it again at the end of the list (CB15 b).
+        self.assertEqual(w(overlap), [[0., rest], [1., alone["A"]], [2., alone["B"]], [3., alone["A"]]])
+        with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
+            sifac_native_stage.build_motion_curves(stage, overlap, 9, bindings="previous")
+        # Two ANMT takes (loop 3: detach to rest) overlapping on one joint: the previous rule refuses the blend.
+        material = self._stage({"A": {"translation": [], "rotation": [(0, self.QUARTER)], "scale": []},
+                                "B": {"translation": [], "rotation": [(0, self.HALF)], "scale": []}}, ("A", "B"))
+        overlap = self._cues((1., 1.5, "A", 3), (2., 1., "B", 3))
+        with self.assertRaisesRegex(ValueError, "concurrent quaternion blending"):
+            sifac_native_stage.build_motion_curves(material, overlap, 9, bindings="previous")
+        curves = sifac_native_stage.build_motion_curves(material, overlap, 9)
+        self.assertEqual([key[:2] for key in curves[-1]["keys"]],
+                         [[0., rest], [1., alone["A"]], [2., alone["B"]], [3., rest]])
+        # Cues starting at one time attach in source order (BTL event index, then record ordinal).
+        same = self._cues((1., 1., "B", 1, [5, 1]), (1., 1., "A", 1, [5, 0]))
+        self.assertEqual(w(same), [[0., rest], [1., alone["B"]]])
+        swapped = self._cues((1., 1., "B", 1, [5, 0]), (1., 1., "A", 1, [5, 1]))
+        self.assertEqual(w(swapped), [[0., rest], [1., alone["A"]]])
+
+    def test_material_takes_rest_or_keep_at_their_lane_end(self):
+        moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
+        stage = self._stage({"Glow": moved}, ("Glow",))
+        self.assertEqual(self._z(stage, self._cues((1., 1., "Glow", 3))), [[0., -3.], [1., -5.], [2., -3.]])
+        self.assertEqual(self._z(stage, self._cues((1., 1., "Glow", 1))), [[0., -3.], [1., -5.]])
+
+    def test_unknown_removal_and_bad_options_are_refused(self):
+        stage = self._stage({"Glow": {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}})
+        with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
+            sifac_native_stage.build_motion_curves(stage, self._cues((1., 1., "Glow", None)), 9)
+        with self.assertRaisesRegex(ValueError, "same-joint binding rule"):
+            sifac_native_stage.build_motion_curves(stage, self._cues((1., 1., "Glow", 1)), 9, bindings="mean")
 
 
 def _repeated_name_bones():
@@ -686,6 +786,7 @@ class SourceHeldConstantTakeTests(unittest.TestCase):
         constant_stage = {**stage, "sourceSpotlightRotations": {}, "motionTakes": constant}
         self.assertEqual(stage["motionTakeChannels"], sifac_native_stage.motion_take_channels(stage["motionTakes"]))
         names = {take.name for take in stage["motionTakes"]} | {take["name"] for take in stage["materialTakes"]}
+        entries = sifac_stage_source.read_motion_entries(Path(_PACS) / "st014.pac")
         expected = {"0510": (7.5, 24.36666666666), "0540": (48., 2.43333333333)}
         with zipfile.ZipFile(_SONGS) as archive:
             for song, samples in (("0510", 4_680_000), ("0540", 5_313_601)):
@@ -698,7 +799,7 @@ class SourceHeldConstantTakeTests(unittest.TestCase):
                 lead, tempos = score
                 tracks = sifac_stage_program.compile_cues(timeline, stage["sourceCues"], audio_lead=lead, tempos=tempos,
                                                           source_id="st014", duration=samples / 48000,
-                                                          take_names=names)
+                                                          take_names=names, motion_entries=entries)
                 with self.subTest(song=song):
                     self.assertEqual(sifac_native_stage.held_constant_takes(constant_stage, tracks, samples / 48000),
                                      {"stair_glow_001", "lumpglow"})

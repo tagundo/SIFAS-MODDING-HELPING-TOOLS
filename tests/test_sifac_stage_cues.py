@@ -129,7 +129,8 @@ class OriginalLoopModeTests(unittest.TestCase):
             cues = [cue for cue in stage["sourceCues"] if cue["name"] == name]
             lanes[name] = sifac_stage_program.compile_cues(
                 _timeline([[(60, 120, cues[0]["unknownIds"][1])]]), cues, audio_lead=0, tempos=[(0, 600000)],
-                source_id="fixture", duration=10, take_names=takes)
+                source_id="fixture", duration=10, take_names=takes,
+                motion_entries=sifac_stage_source.read_motion_entries(Path(_PACS) / "st019.pac"))
         self.assertEqual({name: [row["values"].get("animationTake") for lane in rows for row in lane["events"]]
                           for name, rows in lanes.items()},
                          {"Street_lamp": ["019_move_lamppost_001"], "sakura_default": ["019_move_wood_all_002"]})

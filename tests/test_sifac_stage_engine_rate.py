@@ -36,8 +36,11 @@ _CUES = [_cue("Scroll", 1, "scroll", 2, 1), _cue("Ray", 1, "ray", 2, 0), _cue("F
 _ROWS = [[(60, 120, 2), (180, 600, 3), (200, 30, 2), (600, 0, 2), (900, 300, 4), (1300, 90, 3), (1500, 2588, 2)]]
 _TAKES = ["scroll", "ray", "flag", "dolphin", "spot", "board"]
 _LENGTHS = {"scroll": 2., "ray": 5., "flag": 1.25, "dolphin": 3., "spot": 16., "board": 2.}
-_COMMON = {"audio_lead": 2400, "tempos": [(0, 300000)], "source_id": "fixture", "duration": 60,
-           "take_names": _TAKES}
+# The motion archive entries of the fixture stage, in archive order: every clip names its entry exactly, so the
+# engine clip lookup (compile_cues' default, CLIP_LOOKUP_DEFAULT_RULE) resolves like the exact one.
+_ENTRIES = [name + ".bmarc" for name in _TAKES]
+_PLAIN = {"audio_lead": 2400, "tempos": [(0, 300000)], "source_id": "fixture", "duration": 60, "take_names": _TAKES}
+_COMMON = {**_PLAIN, "motion_entries": _ENTRIES}
 
 
 def _fixtures():
@@ -74,17 +77,29 @@ class DefaultOutputTests(unittest.TestCase):
                                         kind3="none")
                 self.assertEqual(json.dumps(explicit), json.dumps(default))
                 keys = {key for lane in default for row in lane["events"] for key in row["values"]}
-                self.assertFalse(keys & {"speed", "kind3Clip", "fadeClipIn"})
+                self.assertFalse(keys & {"speed", "kind3Clip", "fadeClipIn", "takeAdvance", "sourceTrack",
+                                         "fadeValueKeys"})
+                # The previous call without motion entries now has to name the exact lookup.
+                with self.assertRaisesRegex(ValueError, "motion archive entry names in archive order"):
+                    compile_cues(source, _CUES, **_PLAIN, **options)
+                self.assertEqual(_digest(compile_cues(source, _CUES, **_PLAIN, **options, clip_lookup="exact")),
+                                 _BASELINE[name])
 
     def test_the_option_names_are_closed_sets(self):
         source = _fixtures()[0][1]
         for option, value, message in (("rate", "double", "take rate rule"), ("clip_lookup", "strstr", "clip lookup"),
-                                       ("kind3", "fade", "kind-3 clip rule")):
+                                       ("kind3", "fade", "kind-3 clip rule"), ("clock", "audio", "BTL clock rule"),
+                                       ("frame0", "rearm", "frame-0 window rule"),
+                                       ("take_advance", "two", "take advance rule"), ("ending", "win", "ending rule")):
             with self.subTest(option=option), self.assertRaisesRegex(ValueError, message):
                 compile_cues(source, _CUES, **_COMMON, **{option: value})
         self.assertEqual(sifac_stage_program.RATE_RULES, ("unit", "engine_double"))
         self.assertEqual(sifac_stage_program.CLIP_LOOKUP_RULES, ("exact", "engine"))
         self.assertEqual(sifac_stage_program.KIND3_RULES, ("none", "fade_driven"))
+        self.assertEqual(sifac_stage_program.CLOCK_RULES, ("nominal", "btl_fire"))
+        self.assertEqual(sifac_stage_program.FRAME0_RULES, ("audio_start", "btl_window"))
+        self.assertEqual(sifac_stage_program.TAKE_ADVANCE_RULES, ("none", "engine"))
+        self.assertEqual(sifac_stage_program.ENDING_RULES, (None, "success", "fail"))
 
 
 def _engine(source, cues=_CUES, **options):
@@ -134,7 +149,8 @@ class EngineRateTests(unittest.TestCase):
         2 x window of take time, finish = onset + ((cycles + 1) x length - phase) / 2."""
         source = _timeline([[(225, 1012, 3), (3318, 900, 3), (4218, 2588, 3), (4218, 2588, 4)]])
         cues = [_cue("Min", 1, "min", 3, 2), _cue("Max", 1, "max", 4, 2)]
-        common = {**_COMMON, "audio_lead": 3750, "tempos": [(0, 468750)], "duration": 97.5, "take_names": ["min", "max"]}
+        common = {**_COMMON, "audio_lead": 3750, "tempos": [(0, 468750)], "duration": 97.5,
+                  "take_names": ["min", "max"], "motion_entries": ["min.bmarc", "max.bmarc"]}
         lanes = compile_cues(source, cues, **common, loop2="finish_cycle_hold", take_lengths={"min": 12.5, "max": 10.},
                              rate="engine_double")
         table = [[(round(row["start"], 9), round(row["start"] + row["duration"], 9), row["values"]["clipIn"],
@@ -182,8 +198,8 @@ class Kind3ClipTests(unittest.TestCase):
 
     SPOT = [_cue("Spot", 3, "spot", 3, 1)]
     ONCE = [_cue("Spot", 3, "spot", 3, 0)]
-    # onset 3.4, window 2034 ms (expiry lane frame 123, fade to frame 131); 5.7333 after the fade; 6.2333 inside the
-    # 534 ms window of the second activation.
+    # onset 3.4, window 2034 ms (expiry lane frame ceil(122.04) - 1 = 122, r18 F4; fade to frame 130); 5.7333 after
+    # the fade; 6.2333 inside the 534 ms window of the second activation.
     ROWS = [[(60, 120, 3), (200, 30, 3), (230, 60, 3)]]
 
     def fade(self, cues, anmt, rows=None, end=960.):
@@ -223,8 +239,8 @@ class Kind3ClipTests(unittest.TestCase):
                          {"animationTake": "spot", "kind3Clip": "fade", "speed": 0., "clipIn": 1 / 60, "repeat": True,
                           "windowMilliseconds": 2034, "fadeOutFrames": 8})
         self.assertEqual(values["fadeClipIn"], [(1 - j / 8) / 60 for j in range(1, 9)])
-        self.assertAlmostEqual(values["fadeStart"], 3.4 + 123 / 60, places=12)
-        self.assertAlmostEqual(values["fadeStop"], 3.4 + 131 / 60, places=12)
+        self.assertAlmostEqual(values["fadeStart"], 3.4 + 122 / 60, places=12)  # ceil(W x 60) - 1 (r18 F4)
+        self.assertAlmostEqual(values["fadeStop"], 3.4 + 130 / 60, places=12)
         self.assertAlmostEqual(first["duration"], 2.034, places=12)  # the lane stays the window
         self.assertEqual([row["values"]["clipIn"] for row in (second, third)], [1 / 60] * 2)
         self.assertNotIn("fadeClipIn", second["values"])  # cut inside its window by the third activation
@@ -262,7 +278,7 @@ class Kind3ClipTests(unittest.TestCase):
         self.assertEqual(self.fade(self.SPOT, anmt=True, end=.5), self.fade(self.SPOT, anmt=True))
 
     def test_an_ansk_only_retrigger_inside_the_fade_is_refused(self):
-        rows = [[(60, 120, 3), (183, 30, 3)]]  # 5.45: after the 5.434 expiry, before the 5.5833 fade stop
+        rows = [[(60, 120, 3), (183, 30, 3)]]  # 5.45: after the 5.4333 expiry update, before the 5.5667 fade stop
         with self.assertRaisesRegex(ValueError, "inside its fade-out"):
             self.fade(self.SPOT, anmt=False, rows=rows)
         self.assertEqual(self.fade(self.SPOT, anmt=True, rows=rows)[1]["values"]["clipIn"], 1 / 60)
@@ -290,10 +306,15 @@ class EngineClipLookupTests(unittest.TestCase):
     def test_compile_cues_option(self):
         source = _timeline([[(60, 120, 2)]])
         cues = [_cue("Head", 1, "019_move_head_", 2, 1)]
-        takes = {**_COMMON, "take_names": ["019_move_head_001", "019_move_head_002"]}
-        self.assertNotIn("animationTake", compile_cues(source, cues, **takes)[0]["events"][0]["values"])
+        takes = {**_PLAIN, "take_names": ["019_move_head_001", "019_move_head_002"]}
+        self.assertNotIn("animationTake",
+                         compile_cues(source, cues, **takes, clip_lookup="exact")[0]["events"][0]["values"])
         lane, = compile_cues(source, cues, **takes, clip_lookup="engine", motion_entries=self.ENTRIES)
         self.assertEqual(lane["events"][0]["values"]["animationTake"], "019_move_head_001")
+        # r18 CB1/CB3: the engine lookup is the default.
+        self.assertEqual(compile_cues(source, cues, **takes, motion_entries=self.ENTRIES), [lane])
+        # Without take names nothing can resolve, so no entries are needed (sifac_native_laser's call).
+        self.assertTrue(compile_cues(source, cues, **{**takes, "take_names": ()}))
         # take_names keeps its meaning: a resolved entry the caller cannot play gives no take.
         lane, = compile_cues(source, cues, **{**takes, "take_names": ["019_move_head_002"]}, clip_lookup="engine",
                              motion_entries=self.ENTRIES)
@@ -311,7 +332,7 @@ class EngineClipLookupTests(unittest.TestCase):
         for clip, kind in (("019_move_head_", 1), ("spot", 3), ("spot", 1), ("Spot", 1)):
             with self.subTest(clip=clip, kind=kind):
                 self.assertEqual(resolve(clip, rows, kind=kind), resolve(clip, self.ENTRIES, kind=kind))
-        source, options = _fixtures()[0][1], {**_COMMON, "clip_lookup": "engine", "rate": "engine_double"}
+        source, options = _fixtures()[0][1], {**_PLAIN, "clip_lookup": "engine", "rate": "engine_double"}
         names = [name + ".bmarc" for name in _TAKES]
         by_rows = compile_cues(source, _CUES, **options,
                                motion_entries=[{"name": name, "chunks": ["ANSK"]} for name in names])
@@ -320,10 +341,10 @@ class EngineClipLookupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "motion archive rows"):
             sifac_stage_program.engine_clip_rate(_CUES[0], names)
         # Exact names resolve to themselves, so the engine lookup keeps an exact-match program unchanged.
-        default = compile_cues(_fixtures()[0][1], _CUES, **_COMMON)
+        exact = compile_cues(_fixtures()[0][1], _CUES, **_PLAIN, clip_lookup="exact")
         entries = [name + ".bmarc" for name in _TAKES]
-        self.assertEqual(compile_cues(_fixtures()[0][1], _CUES, **_COMMON, clip_lookup="engine",
-                                      motion_entries=entries), default)
+        self.assertEqual(compile_cues(_fixtures()[0][1], _CUES, **_PLAIN, clip_lookup="engine",
+                                      motion_entries=entries), exact)
 
 
 _MATERIALS = {"lamp": {"vEmissionRgba": [.1, .2, .3, 1.], "vModifierRgba": [1., 1., 1., 1.],
@@ -394,6 +415,49 @@ class MaterialActivationSpeedTests(unittest.TestCase):
         self.assertEqual(repeat, _material_curves([_material_take("ramp", [_RAMP], 120., 12.)],
                                                   [_material_event("ramp", 1., .4, 0, clip_in=.025)], 3.,
                                                   byte_quantized_ramps=True))
+
+    def test_a_clip_end_event_starts_at_its_take_advance(self):
+        """TAKE_ADVANCE_LANE_RULE: clipIn = takeAdvance (2 clip frames, compile_cues(take_advance='engine')); at speed
+        2 the take position of lane frame k is (2 + 2k) / 60, the plain event's position of frame k + 1."""
+        lane = {"laneEnd": "clip_end", "windowStop": 1.134, "windowMilliseconds": 134, "fadeOutFrames": 8}
+        options = {"byte_quantized_ramps": True, "source_lane_ends": True, "activation_speed": True}
+        takes = [_material_take("ramp", [_RAMP], 60., 12.)]
+        advanced = _material_curves(takes, [_material_event("ramp", 1., .4, 0, clip_in=1 / 30, repeat=False, speed=2.,
+                                                            takeAdvance=1 / 30, **lane)], 3., **options)
+        plain = _material_curves(takes, [_material_event("ramp", 1., .4, 0, repeat=False, speed=2., **lane)], 3.,
+                                 **options)
+        (left,), (right,) = advanced, plain
+        # the ramp before the take end 1 + (0.2 - 1/30) / 2, keyed by lane frame (key times are f32)
+        ramp = {round((key[0] - 1) * 60): key[1] for key in left["keys"] if 1. <= key[0] < 1.08}
+        plain_frames = {round((key[0] - 1) * 60): key[1] for key in right["keys"] if key[0] >= 1.}
+        self.assertEqual(sorted(ramp), [0, 1, 2, 3, 4])
+        self.assertEqual(ramp, {frame: plain_frames[frame + 1] for frame in ramp})
+        with self.assertRaisesRegex(ValueError, "only loop-mode 0"):
+            _material_curves(takes, [_material_event("ramp", 1., .4, 0, clip_in=1 / 30, repeat=False, speed=2.,
+                                                     **lane)], 3., **options)
+
+    def test_the_cue_fade_expiry_option(self):
+        """CUE_FADE_EXPIRY_RULE (r18 F4): 'dispatch_frame' starts the Mod.a cue fade at lane frame ceil(W x 60) - 1."""
+        from webtools.core import sifac_stage_material_motion as material
+        from webtools.core.sifac_stage_emission import compile_program
+        lane = {"laneEnd": "clip_end", "windowStop": 1.134, "windowMilliseconds": 134, "fadeOutFrames": 8}
+        takes = [_material_take("ramp", [_RAMP], 60., 12.)]
+        events = [_material_event("ramp", 1., .4, 0, repeat=False, **lane)]
+        program = compile_program(_MATERIALS, takes, [{"events": events}], palette=[[1., 1., 1., 1.]],
+                                  controller_palette=[0, 0])
+        starts = [material.source_lane_fades(program, duration=3., **options)[0]["fadeStart"]
+                  for options in ({}, {"cue_fade_expiry": "dispatch_frame"})]
+        self.assertEqual([round(start, 9) for start in starts], [round(1 + 9 / 60, 9), round(1 + 8 / 60, 9)])
+        options = {"byte_quantized_ramps": True, "source_lane_ends": True}
+        late = _material_curves(takes, events, 3., **options)
+        early = _material_curves(takes, events, 3., **options, cue_fade_expiry="dispatch_frame")
+        self.assertEqual(late, _material_curves(takes, events, 3., **options, cue_fade_expiry="next_frame"))
+        self.assertNotEqual(late, early)
+        fade = [key[1] for key in late[0]["keys"] if key[0] >= 1 + 9 / 60 - 1e-9]
+        self.assertEqual(fade[:3], [key[1] for key in early[0]["keys"] if key[0] >= 1 + 8 / 60 - 1e-9][:3])
+        with self.assertRaisesRegex(ValueError, "cue fade expiry"):
+            _material_curves(takes, events, 3., **options, cue_fade_expiry="ceil")
+        self.assertIn("r18 F4", material.CUE_FADE_EXPIRY_RULE)
 
     def test_a_speed_needs_the_option_and_events_without_one_are_unchanged(self):
         takes = [_material_take("glow", [_GLOW], 4., 4.)]

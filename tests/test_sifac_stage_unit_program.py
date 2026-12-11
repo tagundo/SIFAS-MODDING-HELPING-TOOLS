@@ -847,6 +847,31 @@ class SubAnimationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sub-animation rule"):
             compile_unit_cues(raw, [cases["noclip"][0]], **COMMON, sub_animation="on")
 
+    def test_engine_no_ops_are_marked_and_never_substituted(self):
+        """ENGINE_NO_OP_RULE (research r18 CB4, CB5): a null sub slot is a silent no-op in the engine."""
+        raw = _branch([(600, 120, 210, p210(0, 0, 2, 1, 1, -1, 1, [11] * 11))])
+        floor = _cue("floor", 17, kind=2, attachment="a", clip="108_laser_floor_", preset=1)
+        entries = ["108_laser_floor_A_01.bmarc", "108_laser_floor_A_02.bmarc"]
+        takes = ["108_laser_floor_A_01", "108_laser_floor_A_02"]
+
+        def outcomes(cue, **options):
+            event, = _acts(compile_unit_cues(raw, [cue], **COMMON, sub_animation="engine", **options))
+            self.assertNotIn("subAnimationTake", event["values"])
+            return [outcome for outcome in event["values"]["outcomes"] if outcome["type"].startswith("sub_")]
+
+        self.assertEqual(outcomes(floor, take_names=takes, clip_lookup="engine", motion_entries=entries),
+                         [{"type": "sub_animation_take_not_available", "slot": 2, "clip": "108_laser_floor_02",
+                           "engineNoOp": True}])
+        # With the exact lookup a missing take is not an engine fact (a substring entry may still play).
+        self.assertEqual(outcomes(floor, take_names=takes),
+                         [{"type": "sub_animation_take_not_available", "slot": 2, "clip": "108_laser_floor_02"}])
+        self.assertEqual(outcomes(_cue("model", 17, kind=1, clip="111_spot_jimen_glow")),
+                         [{"type": "sub_animation_no_slot", "slot": 2, "kind": 1, "engineNoOp": True}])
+        self.assertEqual(outcomes(_cue("noclip", 17, kind=2, attachment="a", preset=1)),
+                         [{"type": "sub_animation_without_clip", "slot": 2, "engineNoOp": True}])
+        for fragment in ("r18 CB4, CB5", "no substitute clip", "st108 record 12", "st111/st112 record 17"):
+            self.assertIn(fragment, unit.ENGINE_NO_OP_RULE)
+
 
 def _file(variable):
     path = os.environ.get(variable)
@@ -1018,6 +1043,39 @@ class OriginalRegressionTests(unittest.TestCase):
         counts, clips = self.outcomes("st101", clip_lookup="engine", motion_entries=engine["motion_entries"])
         self.assertEqual(clips, Counter())
         self.assertEqual(counts["loop_mode_2_take_lane_only"], exact["101_starglow"])  # its loop mode is 2
+
+    def test_engine_no_op_sub_animations(self):
+        """ENGINE_NO_OP_RULE on the original data with the r13 rules, both latch tracks: st108 record 12 (cue
+        ordinal 7) gives 115 + 53 take_not_available outcomes, st111/st112 record 17 15 no_slot outcomes each (r18
+        CB4, CB5); every sub-animation outcome (also sub_animation_without_clip: kind-2/3 records without a clip,
+        e.g. st111 ordinals 7-10 and 41, st112 ordinal 1) is an engine no-op and none of them plays a sub take."""
+        expected = {"st108": ({("sub_animation_take_not_available", "108_laser_floor_01"): 115,
+                               ("sub_animation_take_not_available", "108_laser_floor_02"): 53}, {7}),
+                    "st111": ({("sub_animation_no_slot", None): 15}, {11}),
+                    "st112": ({("sub_animation_no_slot", None): 15}, {2})}
+        without_clip = {"st108": 0, "st111": 448 + 160 + 169 + 168 + 15, "st112": 15}
+        for stage, (counts, ordinals) in expected.items():
+            with self.subTest(stage=stage):
+                _, _, engine = _stage(stage)
+                found, cue_ordinals, marked = Counter(), set(), True
+                for song in _songs():
+                    for track in unit.TRACKS:
+                        try:
+                            lanes = _compile(song, stage, track, **real.r13_options(engine))
+                        except ValueError:
+                            continue
+                        for event in _acts(lanes):
+                            for outcome in event["values"]["outcomes"]:
+                                if outcome["type"].startswith("sub_animation_"):
+                                    found[outcome["type"], outcome.get("clip")] += 1
+                                    if outcome["type"] != "sub_animation_without_clip":
+                                        cue_ordinals.add(event["id"].split(":")[1])
+                                    marked = marked and outcome.get("engineNoOp") is True
+                                    self.assertNotIn("subAnimationTake", event["values"])
+                self.assertEqual(found.pop(("sub_animation_without_clip", None), 0), without_clip[stage])
+                self.assertEqual(found, counts)
+                self.assertEqual({int(ordinal) for ordinal in cue_ordinals}, ordinals)
+                self.assertTrue(marked)
 
     def test_wide_colour_regression_over_every_stage(self):
         """r13 colorflag C9/C10: unit commands that deliver colour code 20/21 on some stage of group 1."""
