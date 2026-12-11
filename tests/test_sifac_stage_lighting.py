@@ -6,7 +6,7 @@ from pathlib import Path
 from struct import pack, pack_into
 import unittest
 
-from webtools.core import sifac_stage_source
+from webtools.core import sifac_stage_emission, sifac_stage_lighting, sifac_stage_source
 from webtools.core.sifac_stage_lighting import effective_color, parse_stage_laser_data, parse_stage_light_data
 
 
@@ -134,7 +134,72 @@ class SifacStageLightingTests(unittest.TestCase):
             self.assertIn(effective_color([value], [value])[0], (value, value - 1))
 
 
+def _state(flags=0, bits=0, values=0, preset=1):
+    return sifac_stage_emission.decode_mad_render_state({
+        "flags": flags, "renderBits": bits, "renderValues": values, "descriptor": [128, preset, 127, 6],
+        "programs": 2, "group": 0, "headerFlagMask": 0, "headerFlagValue": 0})
+
+
+class PointLightRouteTests(unittest.TestCase):
+    """r21 E6-E10: no point-light cap; prepass draws take every active group light, forward draws none."""
+
+    def test_route_by_program_and_render_state(self):
+        route = sifac_stage_lighting.point_light_route
+        opaque_lit, blended_lit, unlit = _state(), _state(flags=2, preset=0), _state(bits=0x10, values=0)
+        self.assertEqual((opaque_lit["lit"], opaque_lit["blend"]["enabled"]), (True, False))
+        self.assertEqual((blended_lit["lit"], blended_lit["blend"]["enabled"]), (True, True))
+        self.assertFalse(unlit["lit"])
+        self.assertEqual(route("ll3model-00000000", opaque_lit), "prepass")
+        self.assertEqual(route("ll3model-00003000", blended_lit), "forward")
+        self.assertEqual(route("ll3model-00000000", unlit), "unlit")
+        self.assertEqual(route("sea-1011", opaque_lit), "prepass")
+        for program in ("water-00", "water-01", "water-11"):
+            self.assertEqual(route(program, opaque_lit), "forward")
+            self.assertEqual(route(program, blended_lit), "forward")
+        for program in (None, "sea-1000", "ll3monitor", "fur_simple-10000", "ll3model_nofog-000"):
+            self.assertIsNone(route(program, opaque_lit), program)
+        self.assertIsNone(route("ll3model-00000000", _state(flags=2, preset=14)))
+
+    def test_prepass_draws_take_every_active_group_light_without_a_cap(self):
+        point = pack("<III8fII", 1, 2, 0xffffffff, 0, 0, 2, 3, 4, 5, 6, 1., 0, 0)
+        rows = [point] * 5 + [pack("<III8fII", 0, 2, 0xffffffff, 0, 0, 2, 3, 4, 5, 6, 1., 0, 0),  # group 0
+                              pack("<III8fII", 1, 2, 0xffffffff, 0, 0, 2, 3, 4, 5, 0, 1., 0, 0),  # rangeMax 0
+                              pack("<III8fII", 1, 2, 0xffffffff, 0, 0, 2, 3, 4, 5, 6, 0., 0, 0),  # a = 0
+                              pack("<III8fII", 2, 1, 0xffffffff, *([0] * 8), 0, 0)]                # ambient
+        source, _ = _blbn({"s_light_datas": b"".join(rows)})
+        records = parse_stage_light_data(bytes(source))["records"]
+        lights = sifac_stage_lighting.draw_point_lights(records, "prepass")
+        self.assertEqual(len(lights), 5)
+        self.assertEqual(lights, [records[index]["light"] for index in range(5)])
+        self.assertEqual(sifac_stage_lighting.draw_point_lights(records, "forward"), [])
+        self.assertEqual(sifac_stage_lighting.draw_point_lights(records, "unlit"), [])
+        with self.assertRaisesRegex(ValueError, "not decoded"):
+            sifac_stage_lighting.draw_point_lights(records, None)
+
+
 _PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+
+
+@unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class OriginalStagePointLightTests(unittest.TestCase):
+    def test_prepass_point_lights_per_stage(self):
+        """r21 E9: every stage point light is in group 1; only st009 has more than 2 (5, all a = 1.0)."""
+        native = sifac_stage_source.decoder_modules()[0]
+        counts, groups = {}, set()
+        for path in sorted(Path(_PACS).glob("st*.pac")):
+            packs = sifac_stage_source._arc(sifac_stage_source._read_pac(path, None)[0], native)
+            records = parse_stage_light_data(sifac_stage_source._arc(packs["data.pac"], native)["light_data.lgt"])[
+                "records"]
+            groups |= {record["light"]["groupMask"] for record in records
+                       if record.get("light", {}).get("kind") == "point"}
+            lights = sifac_stage_lighting.draw_point_lights(records, "prepass")
+            if lights:
+                counts[path.stem] = len(lights)
+            if path.stem == "st009":
+                self.assertEqual({light["attenuation"] for light in lights}, {1.0})
+        self.assertEqual(groups, {1})
+        self.assertEqual({stage: count for stage, count in counts.items() if count > 2}, {"st009": 5})
+        self.assertEqual((counts["st011"], counts["st001"], "st004" in counts, "st019" in counts), (2, 1, False, False))
 
 
 @unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")

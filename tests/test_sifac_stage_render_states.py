@@ -69,7 +69,23 @@ class MadRenderStateTests(unittest.TestCase):
         self.assertEqual((states["floor_mt"]["priority"], states["floor_mt"]["blendPreset"]), (136, 1))
 
     def test_material_colors_reader_is_unchanged_by_render_rows(self):
-        self.assertEqual(emission._read_mad_materials(_mad(ROWS)), {"lamp_mt": {}, "ray_mt": {}, "floor_mt": {}})
+        bound = {"madPrograms": [{"shader": "pixel", "kind": "vertex"}]}
+        self.assertEqual(emission._read_mad_materials(_mad(ROWS)), {"lamp_mt": bound, "ray_mt": {}, "floor_mt": bound})
+
+    def test_modifier_override_rows_report_their_floats_and_set_no_render_state(self):
+        rows = [("lamp_mt", 0x221, 0xe1, (128, 1, 127, 6), 0, 1), ("plain_mt", 0x21, 0xe1, (128, 1, 127, 6), 0, 1)]
+        data = bytearray(_mad(rows))
+        for index in range(2):
+            pack_into("<4f", data, 60 + 0x60 * index + 0x3c, .5, 1.5, -2., .25)
+        states = emission.read_mad_render_states(bytes(data))
+        self.assertEqual(states["lamp_mt"]["modifierOverride"], [.5, 1.5, -2., .25])
+        self.assertNotIn("modifierOverride", states["plain_mt"])  # Without 0x200 the floats are not read.
+        lamp, plain = (emission.decode_mad_render_state(states[name]) for name in ("lamp_mt", "plain_mt"))
+        self.assertEqual(lamp["undecodedFlags"], 0)
+        self.assertEqual(lamp, plain)
+        pack_into("<f", data, 60 + 0x3c + 4, float("nan"))
+        with self.assertRaisesRegex(ValueError, "modifier override is NaN"):
+            emission.read_mad_render_states(bytes(data))
 
     def test_rejects_malformed_tables(self):
         good = _mad(ROWS)
@@ -150,7 +166,11 @@ class DecodeRenderStateTests(unittest.TestCase):
         self.assertEqual(emission.decode_mad_render_state(row(1, 0, 0, group=1))["list"], 1)
         self.assertIsNone(emission.decode_mad_render_state(row(0, 0xa1, 0xb6))["shadowReceive"])
         self.assertTrue(emission.decode_mad_render_state(row(0, 0x40, 0))["shadowReceive"])
-        self.assertEqual(emission.decode_mad_render_state(row(0x621, 0, 0))["undecodedFlags"], 0x600)
+        self.assertEqual(emission.decode_mad_render_state(row(0x621, 0, 0))["undecodedFlags"], 0x400)
+        # w2 0x200 (the modifier override) sets no render state.
+        for flags, bits, values in ((0, 0, 0), (0x2f, 0xff, 0xaa), (0x23, 0x5f, 0x00)):
+            self.assertEqual(emission.decode_mad_render_state(row(flags | 0x200, bits, values)),
+                             emission.decode_mad_render_state(row(flags, bits, values)))
         # No w3 bit: the model default 0x1a (lit, depth test and write, no fog).
         state = emission.decode_mad_render_state(row(0, 0, 0xff))
         self.assertEqual((state["renderFlags"], state["fog"], state["lit"], state["depthTest"], state["depthWrite"]),

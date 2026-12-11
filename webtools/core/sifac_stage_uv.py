@@ -27,7 +27,7 @@ from math import isfinite
 from struct import Struct, unpack_from
 
 from .sifac_stage_cull import _chunks
-from .sifac_stage_emission import _MAX_MODEL_BYTES, _float32, _name
+from .sifac_stage_emission import _MAX_MODEL_BYTES, _float32, _name, program_family, read_mad_programs
 
 
 RULE = ("SIFAC MATE texcoord transform (R18 D1c c19, sh_custom.pac d96d2034 ll3model-000/-030 and the builtin "
@@ -38,6 +38,26 @@ RULE = ("SIFAC MATE texcoord transform (R18 D1c c19, sh_custom.pac d96d2034 ll3m
 WRAP_RULE = ("SIFAC MATE wrap (R18 D1c uv / c19): MATE +0x40 (U) / +0x41 (V) index eboot table 0x92d160 = "
              "(0, 2, 2, 0, 1, 3, 6, 0) -> GCN sampler CLAMP_X / CLAMP_Y (0x484504..0x484524); index 0 -> SQ_TEX_WRAP "
              "= Repeat, 1 and 2 -> SQ_TEX_CLAMP_LAST_TEXEL = Clamp, 4 -> SQ_TEX_MIRROR = Mirror; other indices refused")
+UV_PROGRAM_RULE = (
+    "SIFAC texcoord transform by vertex program (r21 M10, M11; sh_custom.pac d96d2034 GCN and program constants): "
+    "ll3model-000/001/010/020/030/031/100/130 and ll3model_nofog-00 apply offset and scale (RULE); ll3monitor, water "
+    "and sea declare only vTexCoordOfs and compute tc = uv + ofs (ll3monitor key 0 0x600a988: v_add_f32 of cb "
+    "0x90/0x94, no scale term), the RULE with scale (1, 1); fur_simple-0 declares neither and passes TexCoord0 "
+    "through; any other vertex program is refused (not checked). A material without a "
+    "program (or a later record of a repeated MATE name) uses the program-less builtin vertex program, whose "
+    "metadata (BlShaderArchive 0x63e050) declares both; its code is not decoded, so that entry says decoded False. "
+    "A component the program does not read is the identity: st008 s08_BGyuka_mt (fur_simple-0) keeps its UVs and "
+    "ignores its MATE scale (8, 8)")
+# The vertex programs the 30 stages bind, checked in r21 M10 -> (reads the offset, reads the scale).
+_PROGRAM_UV = {**{f"ll3model-{key}": (True, True) for key in ("000", "001", "010", "020", "030", "031", "100", "130")},
+               "ll3model_nofog-00": (True, True), "ll3monitor": (True, False), "water": (True, False),
+               "sea": (True, False), "fur_simple-0": (False, False)}
+VERTEX_UV_RULE = (
+    "SIFAC stage vertex UVs (r21 E10-E14): the decoder layout equals the engine's for all 3293 stage meshes; UVs are "
+    "float32 in the source and stay float32 end to end, unclamped and unedited. st005 Trus_mesh holds 26 uv0 rows up "
+    "to about 5.8e12 (float16 would make them inf) and st002 wall meshes hold uv1 up to about 6.7e4; both are "
+    "original data, so a magnitude refusal or a float16 store is wrong. uv1 is never read by the st002 pixel "
+    "programs (ll3model-00000000 interpolates TexCoord0.xy only), so it may be kept or dropped")
 WRAP_TABLE = (0, 2, 2, 0, 1, 3, 6, 0)
 GNM_CLAMP = {0: "SQ_TEX_WRAP", 1: "SQ_TEX_MIRROR", 2: "SQ_TEX_CLAMP_LAST_TEXEL", 3: "SQ_TEX_MIRROR_ONCE_LAST_TEXEL",
              6: "SQ_TEX_CLAMP_BORDER"}
@@ -47,6 +67,8 @@ _MATE_WRAP = {0: "Repeat", 1: "Clamp", 2: "Clamp", 4: "Mirror"}
 _OFFSET, _SCALE, _WRAP = 0x28, 0x30, 0x40
 _PAIR = Struct("<2f")
 _MAX_RECORDS = 1 << 16
+# Per-record values that never stand for a repeated name as a whole.
+_RECORD_ONLY = ("payload", "programUv")
 
 
 def unity_wrap(index):
@@ -77,7 +99,40 @@ def is_identity(texenv):
     return texenv["scale"] == [1.0, 1.0] and texenv["offset"] == [0.0, 0.0]
 
 
-def read_mate_uv(data: bytes) -> dict:
+def program_uv_components(vertex_program):
+    """Which MATE texcoord components a vertex program applies (``UV_PROGRAM_RULE``): {"vertexProgram", "family",
+    "offset", "scale", "decoded"}. ``vertex_program`` None is the program-less builtin (both, decoded False); a program
+    the stages do not bind (not checked) is refused."""
+    if vertex_program is None:
+        return {"vertexProgram": None, "family": "builtin", "offset": True, "scale": True, "decoded": False}
+    if vertex_program not in _PROGRAM_UV:
+        raise ValueError(f"The texcoord transform of the SIFAC vertex program {vertex_program!r} is not decoded.")
+    offset, scale = _PROGRAM_UV[vertex_program]
+    return {"vertexProgram": vertex_program, "family": program_family(vertex_program), "offset": offset,
+            "scale": scale, "decoded": True}
+
+
+def program_uv(uv_offset, uv_scale, vertex_program):
+    """The MATE offset / scale as the vertex program applies them, for ``main_tex_st``: a component the program does
+    not read becomes the identity (offset (0, 0), scale (1, 1)). Returns ``program_uv_components`` plus "uvOffset",
+    "uvScale" and "ignored" (the names of the non-identity components the program does not read)."""
+    found = program_uv_components(vertex_program)
+    offset = [float(value) for value in uv_offset] if found["offset"] else [0.0, 0.0]
+    scale = [float(value) for value in uv_scale] if found["scale"] else [1.0, 1.0]
+    ignored = [name for name, used, value, identity in (("offset", found["offset"], list(uv_offset), [0, 0]),
+                                                        ("scale", found["scale"], list(uv_scale), [1, 1]))
+               if not used and value != identity]
+    return {**found, "uvOffset": offset, "uvScale": scale, "ignored": ignored}
+
+
+def _vertex_program(programs):
+    vertex = [row["shader"] for row in programs if row["kind"] == "vertex"]
+    if len(vertex) > 1:
+        raise ValueError("A SIFAC stage MAD material binds several vertex programs.")
+    return vertex[0] if vertex else None
+
+
+def read_mate_uv(data: bytes, mad: bytes | None = None) -> dict:
     """Return the texcoord transform and wrap of every MATE record of a stage BML, by material name.
 
     ``materials``: name -> {"payload" (BML offset), "uvOffset", "uvScale", "wrap" ([U, V] MATE indices)}. Refuses a
@@ -87,6 +142,11 @@ def read_mate_uv(data: bytes) -> dict:
     source order as {"mate" (MATE index), "payload", "draws" (indices of the DRAW records that use it)}: records whose
     transform and wrap bytes are identical keep those values and ``bmlRecords`` (no top-level ``payload``); records that differ
     keep only the values they share and ``bmlVariants`` (each with its own values), so no record is dropped.
+
+    With the model's ``mad`` (default None = the previous output), every record also gets ``programUv``
+    (``program_uv`` of its MATE values, ``UV_PROGRAM_RULE``): a single record at the top level, each entry of
+    ``bmlRecords`` / ``bmlVariants`` otherwise. The first record of a name binds the MAD row's vertex program; a name
+    with no MAD row and the later records of a repeated name have none (the builtin).
     """
     if not 28 <= len(data) <= _MAX_MODEL_BYTES or data[:8] != b"BML\0\x10\0\0\0":
         raise ValueError("Invalid SIFAC stage BML material UV source.")
@@ -111,21 +171,28 @@ def read_mate_uv(data: bytes) -> dict:
             "payload": start, "uvOffset": offset, "uvScale": scale,
             "wrap": [data[start + _WRAP], data[start + _WRAP + 1]]}))
         count += 1
+    programs = None if mad is None else read_mad_programs(mad)
     materials = {}
     for name, rows in records.items():
+        if programs is not None:
+            vertex = _vertex_program(programs.get(name, ()))
+            for at, (_, _, row) in enumerate(rows):
+                row["programUv"] = program_uv(row["uvOffset"], row["uvScale"], vertex if at == 0 else None)
         if len(rows) == 1:
             materials[name] = rows[0][2]
             continue
         uses = [{"mate": index, "payload": row["payload"],
-                 "draws": [draw for draw, mate in enumerate(draws) if mate == index]} for index, _, row in rows]
+                 "draws": [draw for draw, mate in enumerate(draws) if mate == index],
+                 **({"programUv": row["programUv"]} if "programUv" in row else {})} for index, _, row in rows]
         if len({identity for _, identity, _ in rows}) == 1:
             # Each record keeps its own BML offset (light_bulb differs at +0x10), so no one payload stands for the name.
-            materials[name] = {**{key: value for key, value in rows[0][2].items() if key != "payload"},
+            materials[name] = {**{key: value for key, value in rows[0][2].items() if key not in _RECORD_ONLY},
                                "bmlRecords": uses}
             continue
-        values = [{key: value for key, value in row.items() if key != "payload"} for *_, row in rows]
+        values = [{key: value for key, value in row.items() if key not in _RECORD_ONLY} for *_, row in rows]
         identities = [(identity[:8], identity[8:16], identity[16:]) for _, identity, _ in rows]
         shared = {key: values[0][key] for at, key in enumerate(("uvOffset", "uvScale", "wrap"))
                   if all(other[at] == identities[0][at] for other in identities)}
         materials[name] = {**shared, "bmlVariants": [{**use, **value} for use, value in zip(uses, values)]}
-    return {"rule": RULE, "wrapRule": WRAP_RULE, "materials": materials}
+    return {"rule": RULE, "wrapRule": WRAP_RULE, **({"programRule": UV_PROGRAM_RULE} if mad is not None else {}),
+            "materials": materials}
