@@ -104,6 +104,17 @@ class EaseTests(unittest.TestCase):
         other = easing.TrigTable(sincosf=lambda x: (F(math.sin(float(x))), F(math.cos(float(x)))))
         self.assertEqual(other.raw_bytes(), table.raw_bytes())
 
+    def test_two_nan_operands_return_the_first(self):
+        a, b = easing.f32_from_bits(0x7FC12345), easing.f32_from_bits(0xFFC00000)
+        signaling = easing.f32_from_bits(0x7F800001)
+        for helper in (easing.addss, easing.mulss):
+            self.assertEqual(easing.f32_bits(helper(a, b)), 0x7FC12345)
+            self.assertEqual(easing.f32_bits(helper(b, a)), 0xFFC00000)
+            self.assertEqual(easing.f32_bits(helper(signaling, a)), 0x7FC00001)       # quieted
+            self.assertEqual(easing.f32_bits(helper(F(2.0), a)), 0x7FC12345)
+        self.assertEqual(easing.f32_bits(easing.addss(F(0.1), F(0.2))), easing.f32_bits(F(F(0.1) + F(0.2))))
+        self.assertEqual(easing.f32_bits(easing.mulss(F(0.1), F(3.0))), easing.f32_bits(F(F(0.1) * F(3.0))))
+
     def test_truncation_matches_cvttss2si(self):
         self.assertEqual(easing.cvttss2si32(F(-2.75)), -2)
         self.assertEqual(easing.cvttss2si32(NAN), -2**31)

@@ -296,7 +296,7 @@ class Block:
         else:
             f = _ONE
         g = F(_ONE - f)
-        self.cur = [F(F(f * self.tgt[i]) + F(g * self.start[i])) for i in range(4)]
+        self.cur = [easing.addss(F(f * self.tgt[i]), F(g * self.start[i])) for i in range(4)]
         self.changed = 1
         self.force = 0
 
@@ -308,7 +308,7 @@ class Block:
 def distance(a, b):
     """vsubps, vmulps, two vhaddps, vsqrtss: sqrt(((x^2 + y^2) + (z^2 + 0)))."""
     dx, dy, dz = (F(F(a[i]) - F(b[i])) for i in range(3))
-    return F(np.sqrt(F(F(F(dx * dx) + F(dy * dy)) + F(F(dz * dz) + _ZERO))))
+    return F(np.sqrt(easing.addss(easing.addss(F(dx * dx), F(dy * dy)), F(F(dz * dz) + _ZERO))))
 
 
 @dataclass
@@ -373,8 +373,8 @@ class DofSimulator:
         if self.member:
             d = self._member_distance(self.member)
             if d is not None:
-                target[0] = F(d + self.offset_far[0])
-                target[1] = F(d + self.offset_far[1])
+                target[0] = easing.addss(d, self.offset_far[0])
+                target[1] = easing.addss(d, self.offset_far[1])
         self._set_block(self.far_cmd, self.far_base, target, time, curve, mode, "far_mode", 5)
 
     def _set_near(self, target, time, curve, mode):
@@ -462,9 +462,9 @@ class DofSimulator:
                 if d is None:
                     continue
                 if near:
-                    target = [_ZERO, F(d + offsets[0]), block.tgt[2], block.tgt[3]]
+                    target = [_ZERO, easing.addss(d, offsets[0]), block.tgt[2], block.tgt[3]]
                 else:
-                    target = [F(d + offsets[0]), F(d + offsets[1]), block.tgt[2], block.tgt[3]]
+                    target = [easing.addss(d, offsets[0]), easing.addss(d, offsets[1]), block.tgt[2], block.tgt[3]]
                 block.tgt = target
                 if block.elapsed >= block.time:
                     block.snap(target)
@@ -472,8 +472,8 @@ class DofSimulator:
             block.step(dt, self.table, self.libc)
         near = self.near_cmd.cur if self.near_mode else self.near_base.cur
         far = self.far_cmd.cur if self.far_mode else self.far_base.cur
-        self.out = [near[0], near[1], F(self.near_cmd.cur[2] + self.near_base.cur[2]),
-                    far[0], far[1], F(self.far_cmd.cur[2] + self.far_base.cur[2])]
+        self.out = [near[0], near[1], easing.addss(self.near_cmd.cur[2], self.near_base.cur[2]),
+                    far[0], far[1], easing.addss(self.far_cmd.cur[2], self.far_base.cur[2])]
         self._submit(self.out)
 
     def _autofocus(self):
@@ -493,8 +493,9 @@ class DofSimulator:
             self._submit(d)
             return
         dist = distance(interest, self._need("camera_position"))
-        k = F(_minss(_ONE, F(F(p[0] - fov) / F(p[0] - p[1]))) * self.autofocus_k)
-        self.out = [_ZERO, F(dist + p[6]), F(k * p[3]), F(dist + p[4]), F(dist + p[5]), F(k * p[2])]
+        k = easing.mulss(_minss(_ONE, F(F(p[0] - fov) / F(p[0] - p[1]))), self.autofocus_k)
+        add, mul = easing.addss, easing.mulss
+        self.out = [_ZERO, add(dist, p[6]), mul(k, p[3]), add(dist, p[4]), add(dist, p[5]), mul(k, p[2])]
         self._submit(self.out)
 
     def _submit(self, values):
@@ -604,14 +605,12 @@ def read_camera_env_p(data):
 
 
 # ---------------------------------------------------------------------- exact key reduction
-def _lerp(a, b, offset, span):
-    """The reconstruction of a linear segment: t = f32(offset)/f32(span), b*t + a*(1 - t)."""
-    t = F(F(offset) / F(span))
-    return F(F(t * b) + F(F(_ONE - t) * a))
-
-
 def _lerp_interior(a, b, span):
-    """``_lerp`` for offsets 1..span-1 at once (the same f32 operations, element by element)."""
+    """The reconstruction of a linear segment at offsets 1..span-1: t = f32(offset)/f32(span), t*b + (1 - t)*a.
+
+    One f32 operation per step, element by element. ``reduce_keys`` and ``expand_keys`` both use it, so
+    they agree bit for bit (NaN payloads included).
+    """
     t = np.arange(1, span, dtype=np.float32) / np.float32(span)
     with np.errstate(all="ignore"):
         return t * np.float32(b) + (np.float32(1.0) - t) * np.float32(a)
@@ -621,7 +620,7 @@ def expand_keys(keys, count):
     """Rebuild ``count`` frames from (frame, value, mode) keys; mode 'hold' or 'linear' to the next key.
 
     A key's own frame always gets the key value; a linear key fills the frames up
-    to the next key with ``_lerp``.
+    to the next key with ``_lerp_interior``.
     """
     if not keys or keys[0][0] != 0:
         raise ValueError("Keys must start at frame 0.")
@@ -636,7 +635,7 @@ def expand_keys(keys, count):
                     raise ValueError("A linear key needs a following key.")
                 target = keys[index + 1][1]
                 values.append(F(value))
-                values.extend(_lerp(F(value), F(target), n - frame, end - frame) for n in range(frame + 1, end))
+                values.extend(_lerp_interior(F(value), F(target), end - frame))
             elif mode == "hold":
                 values.extend(F(value) for _ in range(frame, end))
             else:

@@ -568,6 +568,25 @@ class EbootEmulationTests(unittest.TestCase):
                            rng.uniform(-500, 500), rng.uniform(-500, 500), rng.getrandbits(32))
             self._compare_roll(value, rng.getrandbits(32))
 
+    def test_distinct_nan_payloads(self):
+        """Two different NaNs in one add or multiply: SSE returns the first operand's NaN."""
+        rng = random.Random(12)
+        nans = [easing.f32_from_bits(b) for b in (0x7FC00000, 0xFFC00000, 0x7FC12345, 0x7F800001, 0xFFA00002)]
+
+        def value(lo, hi):
+            return rng.choice(nans) if rng.random() < 0.5 else F(rng.uniform(lo, hi))
+
+        curves = 0
+        for _ in range(200):
+            times = sorted(F(rng.random()) for _ in range(rng.randint(2, 5)))
+            times[0], times[-1] = F(0), F(1)
+            keys = tuple(efx.Key(t, value(-5, 5), rng.choice([0, 1, 4, 25])) for t in times)
+            curves += sum(self._compare_curve(keys, t) for t in (rng.random(), rng.choice(nans), 0.5))
+        self.assertGreater(curves, 500)
+        for _ in range(1000):
+            self._compare_roll(_range(value(-50, 50), value(-5, 5), rng.randrange(8), rng.uniform(-50, 0),
+                                      rng.uniform(0, 50)), rng.getrandbits(32))
+
     @unittest.skipUnless(_HAVE_EFFECTS, "Set SIFAC_TEST_EFFECT_PAC_DIR for the original ranges.")
     def test_range_roll_on_original_ranges(self):
         compared = 0

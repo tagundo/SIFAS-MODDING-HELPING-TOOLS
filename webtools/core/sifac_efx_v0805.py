@@ -409,7 +409,7 @@ def evaluate_curve(keys, t, *, table=None, libc_5ddd90=None):
                 weight = easing.ease(x, end.ease, table=table, libc_5ddd90=libc_5ddd90)
         else:                                           # equal or NaN times
             weight = _ONE
-        return F(v0 + F(F(v1 - v0) * weight))           # 0x4bcdf7
+        return easing.addss(v0, easing.mulss(F(v1 - v0), weight))     # 0x4bcdf7
 
 
 def curve_time(mode, age, life, length):
@@ -417,7 +417,8 @@ def curve_time(mode, age, life, length):
 
     Mode 0 is age / life and mode 1 is age / length. Mode 2 is fmod(age, length) / length; the PLT
     import 0x5dfc80 is used as fmodf (R8 1.6), and fmodf is exact, so ``numpy.fmod`` gives the same
-    bits. Each mode gives 0 when its divisor is not > 0, and any other mode gives 0. The evaluator
+    bits for a finite age (a NaN or infinite age gives a NaN whose bits the PS4 libc decides; they are
+    not proven). Each mode gives 0 when its divisor is not > 0, and any other mode gives 0. The evaluator
     clamps t itself. Proven at the quake modifier 0x4c1d20, where age is the modifier's accumulated
     time (state +0x20) and life is rec 0x1360. R8 1.6 gives the same three formulas for the particle
     curves (age = particle +0x60).
@@ -461,8 +462,8 @@ def roll_range(value, lcg):
         r = F(F(r + r) + _MINUS_ONE)
         spread = F(var * r)
         if value.flags & 1:
-            spread = F(F(base * spread) * _PERCENT)
-        result = F(base + spread)
+            spread = F(easing.mulss(base, spread) * _PERCENT)        # 0x4d929d: base * spread
+        result = easing.addss(base, spread)                         # 0x4d92a9
     if value.flags & 2 and F(value.minimum) > result:
         result = F(value.minimum)
     if value.flags & 4 and result > F(value.maximum):

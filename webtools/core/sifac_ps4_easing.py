@@ -2,7 +2,11 @@
 
 Every arithmetic step below is one IEEE binary32 operation in the same order as
 the eboot's SSE code; ``numpy.float32`` scalars round after each step exactly
-like ``addss``/``mulss``/``divss``/``sqrtss``. Addresses are eboot virtual
+like ``addss``/``mulss``/``divss``/``sqrtss``. The one difference is which NaN an
+add or a multiply of two NaNs returns (numpy: the second operand, SSE: the
+first); ``addss``/``mulss`` below give the SSE result where two different NaNs
+can meet (the easing curves never combine two, so they use plain numpy). NaN
+bits assume an x86-64 host (default NaN 0xffc00000). Addresses are eboot virtual
 addresses (file offset - 0x59f0). The DoF transitions (``sifac_stage_dof_schedule``)
 and the ``.efx`` curves (``sifac_efx_v0805``) share these functions.
 
@@ -87,6 +91,29 @@ def f32_bits(value):
 
 def f32_from_bits(bits):
     return np.frombuffer(struct.pack("<I", bits & 0xFFFFFFFF), "<f4")[0]
+
+
+def quiet_nan(value):
+    """A NaN as SSE returns it from an operand: the quiet bit (22) set, the rest kept."""
+    return f32_from_bits(f32_bits(value) | 0x400000)
+
+
+def addss(a, b):
+    """``addss a, b``: when both operands are NaN, SSE returns the first one (quieted).
+
+    numpy's scalar ``+`` (like its ``*``) returns the second there, so the eboot's
+    adds of two values that may both be NaN go through this helper.
+    """
+    if a != a and b != b:
+        return quiet_nan(a)
+    return F(F(a) + F(b))
+
+
+def mulss(a, b):
+    """``mulss a, b``: the first NaN operand wins, as in ``addss``."""
+    if a != a and b != b:
+        return quiet_nan(a)
+    return F(F(a) * F(b))
 
 
 def int32(value):

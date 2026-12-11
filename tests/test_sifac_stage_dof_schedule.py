@@ -193,6 +193,12 @@ class KeyTests(unittest.TestCase):
         noise = [F(v) for v in rng.random(50)]
         self.assertEqual([bits(v) for v in dof.expand_keys(dof.reduce_keys(noise), 50)], [bits(v) for v in noise])
 
+    def test_nan_payloads_round_trip(self):
+        p, q = easing.f32_from_bits(0x7FC12345), easing.f32_from_bits(0xFFC00000)
+        for values in ([p, q, q], [q, p, F(1.0), F(2.0)], [F(1.0), p, p, q]):
+            keys = dof.reduce_keys(values)
+            self.assertEqual([bits(v) for v in dof.expand_keys(keys, len(values))], [bits(v) for v in values])
+
     def test_schedule_keys_cover_every_channel(self):
         records = run([(10, 1, 105, far(2.0, 4.0, 0.8, 8.0, 1))])
         keys = dof.schedule_keys(records)
@@ -337,6 +343,64 @@ class EbootTests(unittest.TestCase):
                     sim.command(op, payload)
                 self.assertEqual(m.state(), sim.snapshot(), (trial, steps))
                 steps += 1
+
+    def test_special_values(self):
+        """NaN (two payloads), infinities, -0 and a denormal as T, dt and payload values.
+
+        They take the unordered branches of the T and elapsed tests and decide the operand
+        order of minss/maxss and which NaN an add returns.
+        """
+        rng = np.random.default_rng(11)
+        specials = [easing.f32_from_bits(b) for b in (0x7FC00000, 0x7FC12345, 0x7F800000, 0xFF800000, 0x80000000, 1)]
+        times = specials + [F(0.5), F(1.0), F(-0.5), F(3e38)]
+
+        def rf(lo, hi):
+            return F(rng.uniform(lo, hi))
+
+        def rval(lo, hi):
+            return specials[int(rng.integers(len(specials)))] if rng.random() < 0.15 else rf(lo, hi)
+
+        def rtime():
+            return times[int(rng.integers(len(times)))] if rng.random() < 0.6 else F(int(rng.integers(1, 8)))
+
+        m, special_times = self.machine, 0
+        for trial in range(8):
+            sim = dof.DofSimulator([rf(0, 10), rf(0, 20), rf(0, 1), rf(0, 30), rf(0, 60), rf(0, 1)], env_p=P,
+                                   libc_5ddd90=_exp2)
+            m.put_state(sim)
+            for step in range(150):
+                inputs = dof.FrameInputs(
+                    camera_position=tuple(rf(-20, 20) for _ in range(3)), camera_fov=rval(0.05, 0.5),
+                    interest_position=tuple(rval(-5, 5) for _ in range(3)) if rng.random() < 0.8 else None,
+                    member_bones={i: tuple(rval(-5, 5) for _ in range(3)) for i in range(1, 10)}
+                    if rng.random() < 0.5 else {})
+                sim.inputs = inputs
+                m.set_inputs(inputs, P)
+                if rng.random() < 0.45:
+                    choice = rng.random()
+                    dt = F(1.0) if choice < 0.6 else (rtime() if choice < 0.8 else rf(0.5, 2.5))
+                    m.update(dt)
+                    with np.errstate(all="ignore"):
+                        sim.update(dt)
+                else:
+                    op = int(rng.choice([105, 106, 107, 109, 110, 111, 112]))
+                    curve = int(rng.choice([0, 1, 2, 3, 4, 9, 14, 25, 26]))
+                    time = rtime()
+                    special_times += op != 112 and (not np.isfinite(time) or time == 0)
+                    if op in (105, 107):
+                        payload = pack("<ffffi", rval(0, 30), rval(0, 60), rval(-0.2, 1.2), time, curve)
+                    elif op == 106:
+                        payload = pack("<iffffffi", int(rng.integers(1, 10)), rval(-2, 2), rval(0, 8), rval(0, 1),
+                                       rval(-3, 0), rval(0, 1), time, curve)
+                    elif op in (109, 110, 111):
+                        payload = pack("<f", time)
+                    else:
+                        payload = pack("<B3xf", int(rng.random() < 0.5), rval(0, 1.5))
+                    m.command(op, payload)
+                    with np.errstate(all="ignore"):
+                        sim.command(op, payload)
+                self.assertEqual(m.state(), sim.snapshot(), (trial, step))
+        self.assertGreater(special_times, 100)
 
     def test_synthetic_timelines(self):
         compare = EbootComparison(self.machine)
