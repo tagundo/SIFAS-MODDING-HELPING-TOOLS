@@ -7,6 +7,7 @@ import json
 import lzma
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import zlib
@@ -28,6 +29,13 @@ _CONTROL_NOTES = {
     ".lgt": "SIFAC show lighting and post-processing (LGT) are not applied.",
 }
 _MATERIAL_CHANNELS = {4, 5, 6, 9}
+# A MAD material binds a vertex and a pixel program; its gEmissionColor/gEnvironmentColor rows belong to the pixel
+# program. An ll3model pixel program declares the environment cube sampler tEnvMap exactly when digit 4 (0-based) of
+# its eight-digit name is not 0 (checked on all 768 ll3model fragment programs of shader/ps4/sh_custom.pac
+# d96d2034...): st011 syanderia_mt binds ll3model-10000000, which never reads tEnvMap; dairiseki_mt binds
+# ll3model-00003000, which does.
+_LL3MODEL_PROGRAM = re.compile(r"ll3model-([0-9]{8})")
+_PROGRAM_ROWS = ("gEmissionByShader", "gEnvironmentByShader")
 
 
 @lru_cache(maxsize=1)
@@ -321,7 +329,22 @@ def read_common_song_movie(path, music_id, stage_id=None):
     return movie
 
 
-def _stage_model(packs, native, bmarc, *, material_colors=None, bind_palettes=None):
+def environment_program_samples(slots):
+    """Whether the ll3model pixel program(s) of a MAD material's color rows sample tEnvMap.
+
+    Returns True or False, or None when no program is recorded, a program is not an ll3model-DDDDDDDD name, or the
+    bound programs disagree (the caller then keeps the MAD cube binding as before).
+    """
+    answers = set()
+    for program in {row["shader"] for key in _PROGRAM_ROWS for row in slots.get(key, [])}:
+        match = _LL3MODEL_PROGRAM.fullmatch(program)
+        if match is None:
+            return None
+        answers.add(match.group(1)[4] != "0")
+    return answers.pop() if len(answers) == 1 else None
+
+
+def _stage_model(packs, native, bmarc, *, material_colors=None, bind_palettes=None, notes=None):
     if "model.pac" not in packs:
         raise ValueError("Choose a SIFAC stage PAC containing model.pac.")
     models = []
@@ -339,14 +362,27 @@ def _stage_model(packs, native, bmarc, *, material_colors=None, bind_palettes=No
     if bind_palettes is not None:
         bind_palettes.update(palettes)
     if material_colors is not None:
+        dropped, unknown = set(), set()
         for material in model.materials:
             if material.name not in colors:
                 continue
             if material.env_tex:
-                colors[material.name]["environmentTexture"] = material.env_tex
+                samples = environment_program_samples(colors[material.name])
+                if samples is False:
+                    dropped.add(material.name)
+                else:
+                    if samples is None:
+                        unknown.add(material.name)
+                    colors[material.name]["environmentTexture"] = material.env_tex
             if material.specular_tex:
                 colors[material.name]["specularTexture"] = _texture_name(material.specular_tex)
         material_colors.update(colors)
+        if notes is not None and dropped:
+            notes.append("Environment cubes dropped because the bound ll3model pixel program does not sample "
+                         "tEnvMap: " + ", ".join(sorted(dropped)))
+        if notes is not None and unknown:
+            notes.append("Environment cubes kept as bound because the bound pixel program could not be "
+                         "checked: " + ", ".join(sorted(unknown)))
     return model
 
 
@@ -458,7 +494,7 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
         _, cues, lighting = _stage_controls(packs, native, notes)
         material_colors = {}
         palettes = {} if skinned_draws else None
-        model = _stage_model(packs, native, bmarc, material_colors=material_colors,
+        model = _stage_model(packs, native, bmarc, material_colors=material_colors, notes=notes,
                              **({"bind_palettes": palettes} if skinned_draws else {}))
         files = _texture_files(packs, native)
         spotlight_slots = ("spotlight",) if "spotlight" in files and any(cue["kind"] == 3 for cue in cues) else ()
@@ -470,7 +506,8 @@ def load_native(path, *, expected_sha256=None, skinned_draws=False, bc7_reserved
         notes[:0] = texture_notes
         specular = {_texture_name(name): images[name] for name in sorted(specular_slots) if name in images}
         cubes = {}
-        for name in sorted({_texture_name(material.env_tex) for material in model.materials if material.env_tex}):
+        for name in sorted({_texture_name(material.env_tex) for material in model.materials if material.env_tex and (
+                material.name not in material_colors or "environmentTexture" in material_colors[material.name])}):
             if name in files:
                 try:
                     cubes[name] = sifac_stage_cube.decode_btx_cube(
