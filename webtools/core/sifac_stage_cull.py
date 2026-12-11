@@ -56,8 +56,13 @@ def read_draw_cull(data: bytes) -> dict:
     """Return the source cull of every DRAW and of every drawn material of a BML.
 
     ``draws``: one row per DRAW chunk (draw ordinal, mesh ordinal, material name, MESH +0x5e byte, cull).
-    ``materials``: name -> {"cull", "mesh5e" (the one byte value), "draws"}; refuses a material whose draws
+    ``materials``: name -> {"cull", "mesh5e" (the one byte value), "draws"}; refuses a MATE record whose draws
     carry different MESH +0x5e values.
+
+    A name held by several MATE records (st102-st104; DRAW +0x08 is the MATE index) lists them in source order as
+    {"mate", "draws" (DRAW indices)}: when every drawn record has the same MESH +0x5e value the name keeps that value
+    and ``bmlRecords``; otherwise it keeps only the draw count and ``bmlVariants`` (each drawn record with its own
+    "cull" and "mesh5e"), so no record is dropped.
     """
     if not 28 <= len(data) <= _MAX_MODEL_BYTES or data[:8] != b"BML\0\x10\0\0\0":
         raise ValueError("Invalid SIFAC stage BML cull source.")
@@ -77,18 +82,32 @@ def read_draw_cull(data: bytes) -> dict:
             draws.append((unpack_from("<H", data, start + 4)[0], unpack_from("<H", data, start + 8)[0]))
         if max(len(materials), len(meshes), len(draws)) > _MAX_RECORDS:
             raise ValueError("The SIFAC stage BML has too many records.")
-    if len(set(materials)) != len(materials):
-        raise ValueError("Duplicate SIFAC stage BML material name.")
     if any(mesh >= len(meshes) or material >= len(materials) for mesh, material in draws):
         raise ValueError("A SIFAC stage BML draw has an invalid mesh or material index.")
-    rows, values = [], defaultdict(list)
+    rows, values, mates = [], defaultdict(lambda: defaultdict(list)), defaultdict(list)
+    for index, name in enumerate(materials):
+        mates[name].append(index)
     for index, (mesh, material) in enumerate(draws):
         name, value = materials[material], meshes[mesh]
         rows.append({"draw": index, "mesh": mesh, "material": name, "mesh5e": value, "cull": cull_of(value)})
-        values[name].append(value)
-    mixed = sorted(name for name, seen in values.items() if len(set(seen)) != 1)
+        values[name][material].append((index, value))
+    mixed = sorted(name for name, by_mate in values.items()
+                   if any(len({value for _, value in seen}) != 1 for seen in by_mate.values()))
     if mixed:
         raise ValueError("SIFAC stage materials draw with different MESH +0x5e cull values: " + ", ".join(mixed) + ".")
-    return {"rule": RULE, "meshes": len(meshes), "draws": rows,
-            "materials": {name: {"cull": cull_of(seen[0]), "mesh5e": seen[0], "draws": len(seen)}
-                          for name, seen in sorted(values.items())}}
+    out = {}
+    for name, by_mate in sorted(values.items()):
+        first = {mate: seen[0][1] for mate, seen in by_mate.items()}
+        entry = {"draws": sum(map(len, by_mate.values()))}
+        if len(set(first.values())) == 1:
+            value = next(iter(first.values()))
+            entry = {"cull": cull_of(value), "mesh5e": value, **entry}
+        if len(mates[name]) > 1:
+            uses = [{"mate": mate, "draws": [draw for draw, _ in by_mate.get(mate, ())]} for mate in mates[name]]
+            if "mesh5e" in entry:
+                entry["bmlRecords"] = uses
+            else:
+                entry["bmlVariants"] = [{**use, **({"cull": cull_of(first[use["mate"]]), "mesh5e": first[use["mate"]]}
+                                                    if use["mate"] in first else {})} for use in uses]
+        out[name] = entry
+    return {"rule": RULE, "meshes": len(meshes), "draws": rows, "materials": out}

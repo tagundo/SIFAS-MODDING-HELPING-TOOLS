@@ -143,7 +143,6 @@ class ReadMateUvTests(unittest.TestCase):
 
     def test_refusals(self):
         for data in (_bml([("a", (0, 0), (1, 1), (0, 0))], size=0x40), _bml([("a", (0, 0), (1, 1), (0, 0))], size=0x38),
-                     _bml([("a", (0, 0), (1, 1), (0, 0)), ("a", (0, 0), (1, 1), (0, 0))]),
                      _bml([("a", (float("nan"), 0), (1, 1), (0, 0))]), b"BML\0\x11\0\0\0" + bytes(20)):
             with self.assertRaises(ValueError):
                 uv.read_mate_uv(data)
@@ -185,3 +184,42 @@ class St011UvTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _with_draws(data, mates):
+    """Append one DRAW chunk per MATE index (DRAW +0x08 names the MATE record)."""
+    for mate in mates:
+        data += pack("<4sII", b"DRAW", 12, 4 << 16) + pack("<3I", 0, 0, mate)
+    return data
+
+
+class RepeatedMateNameTests(unittest.TestCase):
+    """st102-st104 repeat MATE names; every record stays reachable by MATE index with the draws that use it."""
+
+    def test_records_with_identical_uv_bytes_are_one_material(self):
+        data = bytearray(_bml([("a", (0, 0), (1, 1), (0, 0)), ("b", (0, 0), (2, 2), (0, 0)),
+                               ("a", (0, 0), (1, 1), (0, 0))]))
+        second = uv.read_mate_uv(bytes(data))["materials"]["a"]["bmlRecords"][1]["payload"]
+        data[second + 0x10] = 9  # a colour byte this reader does not return (the light_bulb case)
+        out = uv.read_mate_uv(_with_draws(bytes(data), [2, 0, 1, 2]))["materials"]
+        a = out["a"]
+        self.assertEqual((a["uvOffset"], a["uvScale"], a["wrap"]), ([0.0, 0.0], [1.0, 1.0], [0, 0]))
+        self.assertEqual([(row["mate"], row["draws"]) for row in a["bmlRecords"]], [(0, [1]), (2, [0, 3])])
+        self.assertEqual(a["payload"], a["bmlRecords"][0]["payload"])
+        self.assertEqual(second, a["bmlRecords"][1]["payload"])
+        self.assertNotIn("bmlRecords", out["b"])
+
+    def test_differing_records_are_kept_apart(self):
+        a = uv.read_mate_uv(_with_draws(_bml([("a", (0, 0), (1, 1), (0, 0)), ("a", (0.5, 0), (1, 1), (0, 2))]),
+                                        [1, 0]))["materials"]["a"]
+        self.assertEqual(a["uvScale"], [1.0, 1.0])
+        for key in ("uvOffset", "wrap", "payload", "bmlRecords"):
+            self.assertNotIn(key, a)
+        self.assertEqual([(row["mate"], row["draws"], row["uvOffset"], row["wrap"]) for row in a["bmlVariants"]],
+                         [(0, [1], [0.0, 0.0], [0, 0]), (1, [0], [0.5, 0.0], [0, 2])])
+
+    def test_signed_zero_is_a_difference(self):
+        a = uv.read_mate_uv(_bml([("a", (0.0, 0), (1, 1), (0, 0)), ("a", (-0.0, 0), (1, 1), (0, 0))]))["materials"]["a"]
+        self.assertNotIn("uvOffset", a)
+        self.assertEqual([str(row["uvOffset"][0]) for row in a["bmlVariants"]], ["0.0", "-0.0"])
+        self.assertEqual([row["draws"] for row in a["bmlVariants"]], [[], []])

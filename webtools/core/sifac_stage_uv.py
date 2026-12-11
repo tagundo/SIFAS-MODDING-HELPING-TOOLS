@@ -81,22 +81,49 @@ def read_mate_uv(data: bytes) -> dict:
     """Return the texcoord transform and wrap of every MATE record of a stage BML, by material name.
 
     ``materials``: name -> {"payload" (BML offset), "uvOffset", "uvScale", "wrap" ([U, V] MATE indices)}. Refuses a
-    record too short to hold the wrap bytes, a non-finite value and a duplicate name.
+    record too short to hold the wrap bytes and a non-finite value.
+
+    DRAW records name their MATE by index (+0x08). A name held by several MATE records (st102-st104) lists them in
+    source order as {"mate" (MATE index), "payload", "draws" (indices of the DRAW records that use it)}: records whose
+    transform and wrap bytes are identical keep the first record's values and ``bmlRecords``; records that differ
+    keep only the values they share and ``bmlVariants`` (each with its own values), so no record is dropped.
     """
     if not 28 <= len(data) <= _MAX_MODEL_BYTES or data[:8] != b"BML\0\x10\0\0\0":
         raise ValueError("Invalid SIFAC stage BML material UV source.")
-    materials = {}
+    records, draws, count = {}, [], 0
     for tag, start, size in _chunks(data):
+        if tag == b"DRAW":
+            if len(draws) >= _MAX_RECORDS:
+                raise ValueError("The SIFAC stage BML has too many records.")
+            # A short record keeps its place so later DRAW indices stay exact.
+            draws.append(unpack_from("<I", data, start + 8)[0] if size >= 12 else None)
+            continue
         if tag != b"MATE":
             continue
-        if size < _WRAP + 2 or len(materials) >= _MAX_RECORDS:
+        if size < _WRAP + 2 or count >= _MAX_RECORDS:
             raise ValueError("A SIFAC stage BML material record has no texcoord transform and wrap.")
         name = _name(data, unpack_from("<Q", data, start)[0])
-        if name in materials:
-            raise ValueError("Duplicate SIFAC stage BML material name.")
         offset, scale = (list(_PAIR.unpack_from(data, start + at)) for at in (_OFFSET, _SCALE))
         if not all(map(isfinite, offset + scale)):
             raise ValueError("Invalid SIFAC stage material UV transform.")
-        materials[name] = {"payload": start, "uvOffset": offset, "uvScale": scale,
-                           "wrap": [data[start + _WRAP], data[start + _WRAP + 1]]}
+        identity = data[start + _OFFSET:start + _SCALE + _PAIR.size] + data[start + _WRAP:start + _WRAP + 2]
+        records.setdefault(name, []).append((count, identity, {
+            "payload": start, "uvOffset": offset, "uvScale": scale,
+            "wrap": [data[start + _WRAP], data[start + _WRAP + 1]]}))
+        count += 1
+    materials = {}
+    for name, rows in records.items():
+        if len(rows) == 1:
+            materials[name] = rows[0][2]
+            continue
+        uses = [{"mate": index, "payload": row["payload"],
+                 "draws": [draw for draw, mate in enumerate(draws) if mate == index]} for index, _, row in rows]
+        if len({identity for _, identity, _ in rows}) == 1:
+            materials[name] = {**rows[0][2], "bmlRecords": uses}
+            continue
+        values = [{key: value for key, value in row.items() if key != "payload"} for *_, row in rows]
+        identities = [(identity[:8], identity[8:16], identity[16:]) for _, identity, _ in rows]
+        shared = {key: values[0][key] for at, key in enumerate(("uvOffset", "uvScale", "wrap"))
+                  if all(other[at] == identities[0][at] for other in identities)}
+        materials[name] = {**shared, "bmlVariants": [{**use, **value} for use, value in zip(uses, values)]}
     return {"rule": RULE, "wrapRule": WRAP_RULE, "materials": materials}

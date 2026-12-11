@@ -72,7 +72,7 @@ class ReadDrawCullTests(unittest.TestCase):
 
     def test_invalid_records_are_refused(self):
         for bml in (_bml(["m"], [0], [(0, 1, 0)]), _bml(["m"], [0], [(0, 0, 1)]),
-                    _bml(["m"], [0], [(0, 0, 0)], mesh_size=0x5e), _bml(["m", "m"], [0], [(0, 0, 0)]),
+                    _bml(["m"], [0], [(0, 0, 0)], mesh_size=0x5e),
                     b"BML\0\x11\0\0\0" + bytes(20)):
             with self.assertRaises(ValueError):
                 cull.read_draw_cull(bml)
@@ -116,3 +116,24 @@ class St011CullTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RepeatedMateNameTests(unittest.TestCase):
+    """st102-st104 repeat MATE names; DRAW +0x08 is the MATE index, so each record keeps its own draws."""
+
+    def test_agreeing_records_are_one_material(self):
+        out = cull.read_draw_cull(_bml(["m", "n", "m"], [1, 1, 0], [(0, 0, 2), (0, 2, 1), (0, 1, 0)]))
+        self.assertEqual(out["materials"]["m"], {"cull": cull.cull_of(1), "mesh5e": 1, "draws": 2,
+                                                 "bmlRecords": [{"mate": 0, "draws": [2]}, {"mate": 2, "draws": [0]}]})
+        self.assertEqual(out["materials"]["n"], {"cull": cull.cull_of(0), "mesh5e": 0, "draws": 1})
+
+    def test_differing_records_are_kept_apart(self):
+        out = cull.read_draw_cull(_bml(["m", "m", "m"], [0, 1], [(0, 0, 0), (0, 1, 1), (0, 1, 1)]))
+        self.assertEqual(out["materials"]["m"], {"draws": 3, "bmlVariants": [
+            {"mate": 0, "draws": [0], "cull": cull.cull_of(0), "mesh5e": 0},
+            {"mate": 1, "draws": [1, 2], "cull": cull.cull_of(1), "mesh5e": 1},
+            {"mate": 2, "draws": []}]})
+
+    def test_mixed_values_within_one_record_are_still_refused(self):
+        with self.assertRaisesRegex(ValueError, "different MESH"):
+            cull.read_draw_cull(_bml(["m", "m"], [0, 1], [(0, 0, 0), (0, 1, 0)]))
