@@ -40,6 +40,25 @@ def _zero_length_take(frame=0., end=0.):
     return source
 
 
+def _many_key_take(counts, joints=None):
+    """One ANSK rotation channel per joint, ``counts[i]`` keys each (frames 0, 1, 2, ...), all on one quaternion."""
+    joints = joints or [f"Pivot{index}" for index in range(len(counts))]
+    source = bytearray()
+    _chunk(source, b"ANHD", pack("<4sff", b"019\0", 60, max(counts)))
+    header = _chunk(source, b"ANSK", bytes(16))
+    values = _chunk(source, b"DATA", pack("<4f", .8, 0, 0, .6))
+    rows = []
+    for joint, count in zip(joints, counts):
+        name = _chunk(source, b"DATA", joint.encode() + b"\0")
+        frames = _chunk(source, b"DATA", b"".join(pack("<fII", frame, 0, 0) for frame in range(count)))
+        channels = _chunk(source, b"DATA", pack("<QQII", frames, values, count, 3))
+        rows.append(pack("<QQIHH", name, channels, 0x1234, 1, 0))
+    tracks = _chunk(source, b"DATA", b"".join(rows))
+    pack_into("<QHH", source, header, tracks, len(rows), len(rows))
+    _chunk(source, b"\0" * 4, b"")
+    return bytes(source)
+
+
 def _stage_and_cues(windows, flags=0, source=None):
     take = motion.read_bma_rotations(_rotation_take(flags)[0] if source is None else source)
     take["rotations"]["UnrelatedPivot"] = take["rotations"]["FixturePivot"]
@@ -110,6 +129,19 @@ class StageSpotlightMotionTests(unittest.TestCase):
         for key in w[1:]:
             self.assertAlmostEqual(key[1], .6)
 
+    def test_key_limit_is_per_channel_like_the_original_16_bit_cursor(self):
+        """MAX_CHANNEL_KEYS_RULE: a take with 80000 keys over two channels reads (it used to hit the 64000-key
+        material preview budget); a channel with 65537 keys is refused; a joint bound twice has its own message."""
+        self.assertEqual(motion.MAX_CHANNEL_KEYS, 65536)
+        take = motion.read_bma_rotations(_many_key_take([40_000, 40_000]))
+        self.assertEqual({joint: len(keys) for joint, keys in take["rotations"].items()},
+                         {"Pivot0": 40_000, "Pivot1": 40_000})
+        self.assertEqual(len(motion.read_bma_rotations(_many_key_take([65_536]))["rotations"]["Pivot0"]), 65_536)
+        with self.assertRaisesRegex(ValueError, "65537 keys, more than the 65536"):
+            motion.read_bma_rotations(_many_key_take([65_537]))
+        with self.assertRaisesRegex(ValueError, "binds the rotation of joint 'Pivot' twice"):
+            motion.read_bma_rotations(_many_key_take([2, 2], joints=["Pivot", "Pivot"]))
+
     def test_zero_length_clip_keeps_its_key_and_timing_limits(self):
         with self.assertRaisesRegex(ValueError, "key reference"):
             motion.read_bma_rotations(_zero_length_take(frame=1.))
@@ -140,3 +172,38 @@ class SourceZeroLengthSpotlightTests(unittest.TestCase):
             rest, *held = curve["keys"]
             self.assertEqual((rest[0], rest[-1], [key[0] for key in held]), (0., True, [1., 3.]))
             self.assertEqual(held[0][1], held[1][1])
+
+
+@unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class SourceRotationKeyLimitTests(unittest.TestCase):
+    def test_every_stage_rotation_take_reads_under_the_per_channel_bound(self):
+        """All 703 ANHD members of the 30 stage motion archives: the per-channel bound changes no result (at most
+        6973 rotation keys in one channel, st102 102_bg_ship_003; at most 57316 in one take, st002 balloon). The one
+        refusal, st101 101_kaidan_01, binds a joint twice and keeps its own message."""
+        native = sifac_stage_source.decoder_modules()[0]
+        members, refused, most = 0, {}, (0, 0)
+        stages = sorted(Path(_PACS).glob("st*.pac"))
+        self.assertEqual(len(stages), 30)
+        for pac in stages:
+            raw, _ = sifac_stage_source._read_pac(pac, None)
+            data = sifac_stage_source._arc(raw, native).get("motion.pac", b"")
+            if data.startswith(b"cmp\0"):
+                data = sifac_stage_source._decompress(data, native)
+            for name, offset, size in native.parse_arc(data):
+                if not name.casefold().endswith(".bmarc"):
+                    continue
+                for member in sifac_stage_source._bmarc_members(data[offset:offset + size], native):
+                    if not member.startswith(b"ANHD"):
+                        continue
+                    members += 1
+                    try:
+                        take = motion.read_bma_rotations(member)
+                    except ValueError as error:
+                        refused[f"{pac.stem}/{name}"] = str(error)
+                        continue
+                    counts = [len(keys) for keys in (take or {"rotations": {}})["rotations"].values()]
+                    most = max(most[0], max(counts, default=0)), max(most[1], sum(counts))
+        self.assertEqual(members, 703)
+        self.assertEqual(most, (6973, 57316))
+        self.assertEqual(list(refused), ["st101/101_kaidan_01.bmarc"])
+        self.assertIn("binds the rotation of joint 'LiveStage_root' twice", refused["st101/101_kaidan_01.bmarc"])

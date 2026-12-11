@@ -12,10 +12,21 @@ _QUATERNION = Struct("<4f")
 _FLOAT = Struct("<f")
 _WORD = Struct("<I")
 _KEY_LIMIT = 100_000
+MAX_CHANNEL_KEYS = 1 << 16
+MAX_CHANNEL_KEYS_RULE = (
+    "the original's key locator (eboot 0x4f0090) keeps its left/right key cursors as 16-bit indices (0x4f0128 movzx "
+    "eax, word [rdi+0x22]; 0x4f0136 movzx esi, cx; 0x4f015b/0x4f0176/0x4f01a4 word stores), so one channel holds at "
+    "most 65536 keys; the skeletal evaluator 0x474620 reaches the keys only through it (0x4746ea), and no locator, "
+    "evaluator or player (0x466190) code counts the keys of a take (traced for Elichika 2eb5d8df), so a take has no "
+    "key budget beyond the 8 MiB BMA member cap; Elichika stage_scene_takes.read_take_channels uses the same bound")
 
 
 def read_bma_rotations(data):
-    """Read ANSK quaternion keys, including the source interpolation flags."""
+    """Read ANSK quaternion keys, including the source interpolation flags.
+
+    Key limit (``MAX_CHANNEL_KEYS_RULE``): only a rotation channel with more than 65536 keys is refused; a take has
+    no key budget of its own. A joint whose rotation is bound twice in one take is refused on its own.
+    """
     if not 24 <= len(data) <= bma._MAX_BYTES or data[:8] != b"ANHD\x0c\0\0\0":
         raise ValueError("Invalid SIFAC BMA spotlight animation source.")
     fps, end = unpack_from("<2f", data, 16)
@@ -32,7 +43,7 @@ def read_bma_rotations(data):
 
     source = memoryview(data)
     tracks = bma._payload(source, chunks, table, track_count * bma._TRACK.size) if track_count else b""
-    rotations, remaining_keys = {}, bma._MAX_KEYS
+    rotations = {}
     for name, channel_offset, _, count, _ in bma._TRACK.iter_unpack(tracks):
         channel_count -= count
         if channel_count < 0:
@@ -42,9 +53,12 @@ def read_bma_rotations(data):
         for frame_offset, value_offset, count, code in bma._CHANNEL.iter_unpack(channels):
             if code != 3 or not count:
                 continue
-            remaining_keys -= count
-            if remaining_keys < 0 or joint in rotations:
-                raise ValueError("Duplicate or excessive SIFAC spotlight rotation keys.")
+            if joint in rotations:
+                raise ValueError(f"The SIFAC spotlight take binds the rotation of joint '{joint}' twice; how the "
+                                 "original resolves two bindings is not settled.")
+            if count > MAX_CHANNEL_KEYS:
+                raise ValueError(f"A SIFAC spotlight rotation channel has {count} keys, more than the "
+                                 f"{MAX_CHANNEL_KEYS} that the original's 16-bit key cursor addresses.")
             frames = bma._payload(source, chunks, frame_offset, count * bma._FRAME.size)
             values = bma._payload(source, chunks, value_offset)
             keys, previous = [], -1.
