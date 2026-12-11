@@ -8,9 +8,10 @@ from .sifac_stage_timeline import read_timeline
 
 _SPOTLIGHT = Struct("<3f4BI")
 _MONITOR_COMMAND = Struct("<Hh")
-# Opcode 114 is monitor event type 7 (eboot 0xbdc20): the first word is a game-state condition,
-# the selector indexes the jump table at 0x5e9220.
-_MONITOR_CONDITIONS = ("normal", "state4", "brightness")
+# Opcode 114 is monitor event type 7 (eboot 0xbdc20): the listener sets the event's game-state
+# condition to (first word != 0) ("0x999fe cmp word ptr [rax + 0x10], 0 ; 0x99a15 setne sil"), so
+# 0 applies in normal play and any other value only in game state 4; the selector indexes the jump
+# table at 0x5e9220.
 _MONITOR_MODES = ("original", "rendererTexture", "movie")
 # Opcode 115 is the same type-7 event with condition 2 (eboot 0x99b45 "movabs rsi, 0x200000007"); its
 # value is the signed word at payload +0 and its start and length are the command's own frame and
@@ -96,8 +97,9 @@ def _brightness_command(track, event, fps):
 def read_monitor_commands(raw, fps=60):
     """Preserve authored monitor events, including unknown conditions and selectors.
 
-    Condition 0 applies in normal play (game state other than 4), 1 only in game state 4, 2 is the
-    brightness fade path (its selector is kept raw) and larger values are ignored by the game.
+    An opcode 114 first word of 0 applies in normal play (game state other than 4); any other value
+    becomes condition 1 (eboot 0x99a15 setne) and applies only in game state 4. conditionValue keeps
+    the authored word.
     Selector 0 is the material's own texture, 1 a renderer texture, 2 the song's monitor movie and
     3..9 the logo texture monitor_logo_NN with NN = selector - 3; other selectors are ignored.
 
@@ -127,10 +129,10 @@ def read_monitor_commands(raw, fps=60):
             condition, selector = _MONITOR_COMMAND.unpack(payload)
             row = {"sourceTrack": track["id"], "sourceFrame": event["sourceFrame"],
                    "sourceDuration": event["sourceDuration"], "sourceIndex": event["index"],
-                   "condition": _MONITOR_CONDITIONS[condition] if condition < 3 else None,
+                   "condition": "normal" if condition == 0 else "state4",
                    "conditionValue": condition, "appliesInNormalPlay": condition == 0,
                    "selector": selector, "mode": None}
-            if condition < 2 and 0 <= selector <= 9:
+            if 0 <= selector <= 9:
                 if selector < 3:
                     row["mode"] = _MONITOR_MODES[selector]
                 else:

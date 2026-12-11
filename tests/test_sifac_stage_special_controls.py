@@ -58,13 +58,13 @@ class StageSpecialControlTests(unittest.TestCase):
                                  (360, 2, 2), (420, 4, 2)])
         rows = controls.read_monitor_commands(raw)
         self.assertEqual([row["mode"] for row in rows],
-                         ["logo", "original", "rendererTexture", "movie", "logo", None, None, None])
+                         ["logo", "original", "rendererTexture", "movie", "logo", None, "movie", "movie"])
         self.assertEqual([row["selector"] for row in rows], [3, 0, 1, 2, 9, -1, 2, 2])
         self.assertEqual([rows[0]["logoIndex"], rows[4]["logoIndex"]], [0, 6])
         self.assertEqual([row["condition"] for row in rows],
-                         ["normal", "normal", "state4", "normal", "normal", "normal", "brightness", None])
+                         ["normal", "normal", "state4", "normal", "normal", "normal", "state4", "state4"])
         self.assertEqual([row["appliesInNormalPlay"] for row in rows], [True, True, False, True, True, True, False, False])
-        self.assertEqual(rows[7]["conditionValue"], 4)
+        self.assertEqual([rows[6]["conditionValue"], rows[7]["conditionValue"]], [2, 4])
         self.assertNotIn("enabled", rows[0])
 
     def test_brightness_command_clamps_only_the_fade(self):
