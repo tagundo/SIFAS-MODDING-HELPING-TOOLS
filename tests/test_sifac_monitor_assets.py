@@ -118,26 +118,33 @@ class SyntheticMovieTests(unittest.TestCase):
 
     def test_refuses_anything_but_a_clear_sofdecprime_video_only_usm(self):
         packets = _packets(3)
+        layout = "clear MPEG-1 picture layout"
+        other_stream = "stream other than one video stream"
+        sequence = "sequence header differs from VIDEO_HDRINFO"
+        # Each case must be refused for its own reason, not by an earlier, unrelated check.
         cases = {
-            "codec": usm(codec=2),
-            "alpha type": usm(alpha=1),
-            "alpha stream": usm(extra=_chunk(b"@ALP", 0, packets[0])),
-            "audio stream": usm(extra=_chunk(b"@SFA", 0, b"\x80\0" + bytes(64))),
-            "second video channel": usm(extra=_chunk(b"@SFV", 0, packets[0], channel=1)),
-            "masked packets": usm(packets=_masked(packets)),
-            "frame count": usm(header_frames=4),
-            "header size": usm(width=48),
-            "header rate": usm(rate=(25, 1)),
-            "file size": usm(file_size_delta=1),
-            "trailing byte": usm() + b"\0",
-            "truncated": usm()[:-1],
-            "not usm": b"RIFF" + usm()[4:],
-            "missing slice": usm(packets=[packets[0], packets[1].replace(b"\0\0\1\2", b"\x55" * 4), packets[2]]),
-            "two pictures": usm(packets=[packets[0] + b"\0\0\1\0\0\x0f\xff\xf8", packets[1], packets[2]]),
-            "early end code": usm(packets=[packets[0] + b"\0\0\1\xb7", packets[1], packets[2]]),
+            "codec": (usm(codec=2), r"not SofdecPrime \(mpeg_codec 2\)"),
+            "alpha type": (usm(alpha=1), r"alpha channel \(alpha_type 1\)"),
+            "alpha stream": (usm(extra=_chunk(b"@ALP", 0, packets[0])), other_stream + r" \(@ALP channel 0\)"),
+            "audio stream": (usm(extra=_chunk(b"@SFA", 0, b"\x80\0" + bytes(64))),
+                             other_stream + r" \(@SFA channel 0\)"),
+            "second video channel": (usm(extra=_chunk(b"@SFV", 0, packets[0], channel=1)),
+                                     other_stream + r" \(@SFV channel 1\)"),
+            "masked packets": (usm(packets=_masked(packets)), layout),
+            "frame count": (usm(header_frames=4), "3 video packets for 4 frames"),
+            "header size": (usm(width=48), sequence),
+            "header rate": (usm(rate=(25, 1)), sequence),
+            "file size": (usm(file_size_delta=1), "CRID directory does not describe"),
+            "trailing byte": (usm() + b"\0", "ends inside a chunk header"),
+            "truncated": (usm()[:-1], "invalid chunk"),
+            "not usm": (b"RIFF" + usm()[4:], "not a CRI USM"),
+            "missing slice": (usm(packets=[packets[0], packets[1].replace(b"\0\0\1\2", b"\x55" * 4), packets[2]]),
+                              layout),
+            "two pictures": (usm(packets=[packets[0] + b"\0\0\1\0\0\x0f\xff\xf8", packets[1], packets[2]]), layout),
+            "early end code": (usm(packets=[packets[0] + b"\0\0\1\xb7", packets[1], packets[2]]), layout),
         }
-        for label, raw in cases.items():
-            with self.subTest(label), self.assertRaises(ValueError):
+        for label, (raw, reason) in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(ValueError, reason):
                 assets.read_monitor_movie(raw, "monitor_001.usm")
         for name in ("monitor_1.usm", "monitor_001_B.usm", "monitor_001_bb.usm", "movie_001.usm",
                      "monitor_001.usm.part"):
@@ -163,7 +170,25 @@ class SyntheticMovieTests(unittest.TestCase):
             os.symlink(source / "monitor_002.usm", source / "monitor_004.usm")
             with self.assertRaises(ValueError):
                 assets.copy_monitor_movie(source / "monitor_004.usm", target)
+            (source / "monitor_005.usm").mkdir()  # a folder with a movie's name: refused as a ValueError
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                assets.copy_monitor_movie(source / "monitor_005.usm", target)
             self.assertEqual(sorted(path.name for path in target.iterdir()), ["monitor_002.usm"])
+            # Copying onto the original (same folder, or a hard link of it) is refused and leaves the source alone.
+            before = os.stat(source / "monitor_002.usm")
+            with self.assertRaisesRegex(ValueError, "apart from the original"):
+                assets.copy_monitor_movie(source / "monitor_002.usm", source)
+            linked = Path(directory, "linked")
+            linked.mkdir()
+            os.link(source / "monitor_002.usm", linked / "monitor_002.usm")
+            with self.assertRaisesRegex(ValueError, "apart from the original"):
+                assets.copy_monitor_movie(source / "monitor_002.usm", linked)
+            self.assertEqual(sorted(path.name for path in linked.iterdir()), ["monitor_002.usm"])
+            after = os.stat(source / "monitor_002.usm")
+            self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+            self.assertEqual((source / "monitor_002.usm").read_bytes(), raw)
+            self.assertEqual(sorted(path.name for path in source.iterdir()),
+                             ["monitor_002.usm", "monitor_003.usm", "monitor_004.usm", "monitor_005.usm"])
 
 
 class SyntheticLogoTests(unittest.TestCase):
@@ -196,16 +221,17 @@ class SyntheticLogoTests(unittest.TestCase):
         mipped = bytearray(good[names[0]])
         mipped[18] = 1
         renamed = btx("monitor_logo_09", 8, 4, (1, 1, 1))
+        exact = "must hold exactly monitor_logo_00..03"
         cases = {
-            "missing logo": {name: good[name] for name in names[1:]},
-            "extra entry": {**good, "monitor_logo_04": btx("monitor_logo_04", 8, 4, (1, 1, 1))},
-            "reserved block": {**good, names[0]: bytes(reserved)},
-            "mip chain": {**good, names[0]: bytes(mipped)},
-            "name": {**good, names[0]: renamed},
-            "payload length": {**good, names[0]: good[names[0]] + bytes(16)},
+            "missing logo": ({name: good[name] for name in names[1:]}, exact),
+            "extra entry": ({**good, "monitor_logo_04": btx("monitor_logo_04", 8, 4, (1, 1, 1))}, exact),
+            "reserved block": ({**good, names[0]: bytes(reserved)}, "1 reserved-mode BC7 blocks"),
+            "mip chain": ({**good, names[0]: bytes(mipped)}, "not a single-level 2D BC7"),
+            "name": ({**good, names[0]: renamed}, "invalid offsets, payload length or name"),
+            "payload length": ({**good, names[0]: good[names[0]] + bytes(16)}, "invalid offsets, payload length"),
         }
-        for label, logos in cases.items():
-            with self.subTest(label), self.assertRaises(ValueError):
+        for label, (logos, reason) in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(ValueError, reason):
                 assets.read_monitor_logos(ui_monitor_pac(logos))
         for raw in (b"", b"cmp\0" + bytes(64), arc("ui_monitor.pac", [("bin", "other.pac", 0, b"x")])):
             with self.assertRaises(ValueError):
@@ -265,6 +291,11 @@ class SyntheticManifestTests(unittest.TestCase):
                 assets.build_monitor_assets(movies, pac, refused)
             self.assertFalse(refused.exists())
             (movies / "monitor_002.usm").unlink()
+            (movies / "monitor_002.usm").mkdir()
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                assets.build_monitor_assets(movies, pac, refused)
+            self.assertFalse(refused.exists())
+            (movies / "monitor_002.usm").rmdir()
             (movies / "monitor_2.usm").write_bytes(usm())
             with self.assertRaises(ValueError):
                 assets.build_monitor_assets(movies, pac, refused)

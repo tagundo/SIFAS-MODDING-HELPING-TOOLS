@@ -12,9 +12,9 @@ SIFAS client) and alpha_type 0. Every video packet must be one clear MPEG-1 pict
 user data and GOP header, one picture start code and the slice start codes of macroblock rows 1..N in order,
 with the sequence end code only at the end of the last packet. All 22 original monitor movies have exactly that
 layout. A masked (encrypted) USM video packet keeps only its first 0x40 bytes clear, so its slice start codes do
-not survive and it is refused. The width, height and frame rate in the sequence headers must equal VIDEO_HDRINFO, and the
-picture count must equal total_frames. copy_monitor_movie then copies the accepted file byte for byte and checks
-the copy's sha256 against the source's (the receipt).
+not survive and it is refused. The width, height and frame rate in the sequence headers must equal VIDEO_HDRINFO,
+and the picture count must equal total_frames. copy_monitor_movie then copies the accepted file byte for byte into
+a folder apart from the original (never onto it) and checks the copy's sha256 against the source's (the receipt).
 
 Logos (``ui_monitor.pac``): the archive holds one ``texture.pac`` ARC whose entries are exactly
 monitor_logo_00..03 and their ``_b`` strip variants, each a single-level 2D BC7 BTX. read_monitor_logos decodes
@@ -125,13 +125,18 @@ def _sha256(data):
 
 def _read_regular(path, limit, label):
     path = Path(path)
-    try:
-        handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:  # O_NONBLOCK: a FIFO must not block the open; it has no effect on a regular file
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError as error:
         raise ValueError(f"The {label} {path.name} cannot be read as a regular file.") from error
-    with os.fdopen(handle, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+    try:  # check before fdopen: fdopen raises IsADirectoryError (not ValueError) and leaves the handle open
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
             raise ValueError(f"The {label} {path.name} is not a regular file.")
+        stream = os.fdopen(handle, "rb")
+    except BaseException:
+        os.close(handle)
+        raise
+    with stream:
         raw = stream.read(limit + 1)
     if not 0 < len(raw) <= limit:
         raise ValueError(f"The {label} {path.name} is empty or exceeds the size limit.")
@@ -288,10 +293,12 @@ def read_monitor_movie(raw, name):
 
 def copy_monitor_movie(source, movie_dir):
     """Validate one original monitor movie and copy it byte for byte into ``movie_dir``; return its record."""
-    source = Path(source)
+    source, target = Path(source), Path(movie_dir) / Path(source).name
     raw = _read_regular(source, MAX_MOVIE_BYTES, "monitor movie")
     record = read_monitor_movie(raw, source.name)
-    copied = _write_verified(Path(movie_dir) / source.name, raw)
+    if Path(movie_dir).resolve() == source.parent.resolve() or (target.exists() and os.path.samefile(target, source)):
+        raise ValueError("Choose an output folder apart from the original monitor movies.")
+    copied = _write_verified(target, raw)
     return {**record, "receipt": {"sourceSha256": record["sha256"], "copySha256": copied, "bytes": len(raw)}}
 
 
