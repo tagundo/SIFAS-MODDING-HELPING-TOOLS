@@ -127,6 +127,34 @@ def _float_words(words):
     return values if all(math.isfinite(value) for value in values) else None
 
 
+def _f32(value):
+    return _FLOAT.unpack(_FLOAT.pack(value))[0]
+
+
+# Colour LUT at 0xE8BCB4 (built at 0x42a970..0x42aa6d): LUT[i] = f32(i) / 255 in f32. A double quotient rounded
+# once to f32 equals the f32 division (53 >= 2 * 24 + 2 bits), and so does every single f32 step below.
+_COLOR_LUT = tuple(_f32(i / 255.0) for i in range(256))
+STAGE_BRIGHTNESS = 1.0
+
+
+def effective_color(color, color2, brightness=STAGE_BRIGHTNESS):
+    """The colour bytes the game gives an engine light (GfxScene per-frame push 0x86820, 0x868dc..0x869af).
+
+    Per byte, in f32: s = LUT[color2] + B * (LUT[color] - LUT[color2]); byte = trunc(s * 255.0) & 0xff
+    (vcvttss2si, movzx); the light then holds LUT[byte]. B is the stage brightness GfxScene+0x148, 1 unless an
+    op 60 changes it (sifac_stage_timeline rejects that). At B = 1 the f32 rounding still makes 22 of the 164
+    stage light colours 1 lower in a channel (st005 #0 ambient 60 -> 59). All four bytes are computed; the alpha
+    byte is never uploaded to a shader constant.
+    """
+    brightness = _f32(brightness)
+    out = []
+    for value, base in zip(color, color2):
+        delta = _f32(_COLOR_LUT[value] - _COLOR_LUT[base])
+        mixed = _f32(_COLOR_LUT[base] + _f32(brightness * delta))
+        out.append(int(_f32(mixed * 255.0)) & 0xff)
+    return out
+
+
 def _light_fields(words):
     group, kind, color = words[:3]
     if kind >= len(_LIGHT_KINDS):
@@ -134,6 +162,7 @@ def _light_fields(words):
     # The two authored colors are passed independently to every light kind.
     light = {"kind": _LIGHT_KINDS[kind], "groupMask": group,
              "color": list(_WORD.pack(color)), "color2": list(_WORD.pack(words[11]))}
+    light["effectiveColor"] = effective_color(light["color"], light["color2"])
     if kind == 0:
         angles = _float_words(words[3:5])
         if angles is None:

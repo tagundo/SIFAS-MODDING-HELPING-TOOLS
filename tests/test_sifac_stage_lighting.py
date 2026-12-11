@@ -1,10 +1,13 @@
 """Synthetic BLBN stage light and laser tables."""
 
 import json
+import os
+from pathlib import Path
 from struct import pack, pack_into
 import unittest
 
-from webtools.core.sifac_stage_lighting import parse_stage_laser_data, parse_stage_light_data
+from webtools.core import sifac_stage_source
+from webtools.core.sifac_stage_lighting import effective_color, parse_stage_laser_data, parse_stage_light_data
 
 
 def _chunk(data, tag, body, alignment=4):
@@ -57,9 +60,11 @@ class SifacStageLightingTests(unittest.TestCase):
         for component, expected in zip(light["direction"], (0.86602540378, -0.5, 0)):
             self.assertAlmostEqual(component, expected)
         self.assertEqual(fill, {"kind": "ambient", "groupMask": 2,
-                                "color": [17, 34, 51, 204], "color2": [170, 187, 204, 255]})
+                                "color": [17, 34, 51, 204], "color2": [170, 187, 204, 255],
+                                "effectiveColor": [16, 33, 50, 204]})
         self.assertEqual(local, {"kind": "point", "groupMask": 5,
                                  "color": fill["color"], "color2": fill["color2"],
+                                 "effectiveColor": fill["effectiveColor"],
                                  "position": [2, 3, 4], "rangeMin": 5, "rangeMax": 6, "attenuation": 0.25})
 
     def test_decodes_verified_fog_and_post_processing_fields(self):
@@ -115,3 +120,46 @@ class SifacStageLightingTests(unittest.TestCase):
         pack_into("<I", data, symbol + 20, 168)
         with self.assertRaisesRegex(ValueError, "section"):
             parse_stage_laser_data(bytes(data))
+
+    def test_effective_color_is_the_f32_lerp_of_the_lut(self):
+        """ANALYSIS2 5.2 light-6: trunc(f32(LUT[w11] + B * (LUT[w2] - LUT[w11])) * 255), LUT[i] = f32(i) / 255."""
+        self.assertEqual(effective_color([200, 200, 210, 255], [60, 60, 70, 255]), [200, 200, 209, 255])
+        self.assertEqual(effective_color([60, 60, 60, 255], [20, 20, 20, 255]), [59, 59, 59, 255])
+        self.assertEqual(effective_color([20, 20, 35, 255], [160, 160, 170, 255]), [19, 19, 34, 255])
+        self.assertEqual(effective_color([210, 210, 210, 255], [80, 80, 80, 255]), [209, 209, 209, 255])
+        self.assertEqual(effective_color([40, 40, 40, 255], [40, 40, 40, 255]), [40, 40, 40, 255])
+        # Brightness 0 gives color2 (the eboot fades from w11 at B = 0 to w2 at B = 1).
+        self.assertEqual(effective_color([200, 0, 7, 255], [10, 20, 30, 40], 0.0), [10, 20, 30, 40])
+        for value in range(256):
+            self.assertIn(effective_color([value], [value])[0], (value, value - 1))
+
+
+_PACS = os.environ.get("SIFAC_TEST_STAGE_PAC_DIR")
+
+
+@unittest.skipUnless(_PACS and os.environ.get("SIFAC_TOOLS_DIR"), "Set SIFAC_TEST_STAGE_PAC_DIR and SIFAC_TOOLS_DIR.")
+class OriginalStageLightTests(unittest.TestCase):
+    def test_effective_colors_and_one_group_1_ambient_on_every_stage(self):
+        """164 lights: 22 lose 1 in a channel at brightness 1 (light-6). Each stage has exactly one ambient in
+        group 1 (record 0), the only ambient a stage model draw (mask model+0x1bc = 1) takes (light-8)."""
+        native = sifac_stage_source.decoder_modules()[0]
+        lights, lowered, ambients = 0, {}, {}
+        for path in sorted(Path(_PACS).glob("st*.pac")):
+            packs = sifac_stage_source._arc(sifac_stage_source._read_pac(path, None)[0], native)
+            data = sifac_stage_source._arc(packs["data.pac"], native)
+            records = parse_stage_light_data(data["light_data.lgt"])["records"]
+            for record in records:
+                light = record.get("light")
+                if light is None:
+                    continue
+                lights += 1
+                if light["effectiveColor"] != light["color"]:
+                    lowered[(path.stem, record["index"])] = [a - b for a, b in zip(light["color"],
+                                                                                     light["effectiveColor"])]
+            ambients[path.stem] = [record["index"] for record in records
+                                   if record.get("light", {}).get("kind") == "ambient" and record["light"]["groupMask"] & 1]
+        self.assertEqual((len(ambients), lights, len(lowered)), (30, 164, 22))
+        self.assertEqual({value for diff in lowered.values() for value in diff}, {0, 1})
+        self.assertEqual(lowered[("st005", 0)], [1, 1, 1, 0])
+        self.assertEqual(lowered[("st015", 0)], [1, 1, 1, 0])
+        self.assertEqual(ambients, {stage: [0] for stage in ambients})
