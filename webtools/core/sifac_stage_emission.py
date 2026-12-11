@@ -17,6 +17,7 @@ _MAX_MATERIALS = 4096
 _MAX_NAME_BYTES = 256
 _MAX_MODEL_BYTES = 128 * 1024 * 1024
 _MAX_MAD_BYTES = 8 * 1024 * 1024
+_MAD_ONLY_NOTE = "This MAD material has no BML MATE record, so no stage draw uses it."
 
 
 def _name(data, offset):
@@ -30,10 +31,48 @@ def _float32(value):
     return _FLOAT.unpack(_FLOAT.pack(value))[0]
 
 
+def _read_bml_record(data, start, size):
+    # The native MATE constructor converts +0x10 through its byte
+    # color table. The draw binder uses the packed +0x18 separately.
+    emission = list(data[start + 0x10:start + 0x14])
+    modifier = list(data[start + 0x18:start + 0x1c])
+    material = {"vEmissionRgba8": emission,
+                "vEmissionRgba": [_float32(channel / 255) for channel in emission],
+                "vModifierRgba8": modifier,
+                "vModifierRgba": [_float32(channel / 255) for channel in modifier]}
+    if size >= 0x28:
+        # The BML-backed vSpecularParam is separate from the MAD
+        # pixel uniform vSpecularParamFs. The fourth byte is skipped.
+        rgb = [_float32(channel / 255) for channel in data[start + 0x1c:start + 0x1f]]
+        exponent, = _FLOAT.unpack_from(data, start + 0x24)
+        if not isfinite(exponent):
+            raise ValueError("Invalid SIFAC BML material specular exponent.")
+        material["bmlSpecular"] = {"rgb": rgb, "exponent": exponent}
+    if size >= 0x38:
+        uv = unpack_from("<4f", data, start + 0x28)
+        if not all(map(isfinite, uv)):
+            raise ValueError("Invalid SIFAC stage material UV transform.")
+        material.update(uvOffset=list(uv[:2]), uvScale=list(uv[2:]))
+    return material
+
+
+def _mate_identity(data, start, end):
+    # Everything after the name, with the texture string resolved instead of its pool offset.
+    texture, = unpack_from("<Q", data, start + 8)
+    return (_name(data, texture) if texture else None), data[start + 0x10:end]
+
+
 def _read_bml_materials(data):
+    """Read the BML MATE records by name.
+
+    DRAW records name their MATE by index (+0x08). A name held by several MATE records lists them in source order:
+    identical records (texture and every byte after it) keep one set of values and ``bmlRecords`` [{"mate", "draws"}];
+    differing records keep only the values they share and ``bmlVariants`` [{"mate", "draws", values...}]. ``mate``
+    is the MATE index and ``draws`` the indices of the DRAW records that use it.
+    """
     if not 28 <= len(data) <= _MAX_MODEL_BYTES or data[:8] != b"BML\0\x10\0\0\0":
         raise ValueError("Invalid SIFAC stage BML material source.")
-    materials = {}
+    records, draws, count = {}, [], 0
     offset = 28
     while offset + _CHUNK.size <= len(data):
         tag, size, _ = _CHUNK.unpack_from(data, offset)
@@ -42,33 +81,27 @@ def _read_bml_materials(data):
         if end > len(data):
             raise ValueError("Invalid SIFAC stage BML chunk length.")
         if tag == b"MATE":
-            if size < 28 or len(materials) >= _MAX_MATERIALS:
+            if size < 28 or count >= _MAX_MATERIALS:
                 raise ValueError("Invalid SIFAC stage BML material record.")
             name = _name(data, unpack_from("<Q", data, start)[0])
-            if name in materials:
-                raise ValueError("Duplicate SIFAC stage BML material name.")
-            # The native MATE constructor converts +0x10 through its byte
-            # color table. The draw binder uses the packed +0x18 separately.
-            emission = list(data[start + 0x10:start + 0x14])
-            modifier = list(data[start + 0x18:start + 0x1c])
-            materials[name] = {"vEmissionRgba8": emission,
-                               "vEmissionRgba": [_float32(channel / 255) for channel in emission],
-                               "vModifierRgba8": modifier,
-                               "vModifierRgba": [_float32(channel / 255) for channel in modifier]}
-            if size >= 0x28:
-                # The BML-backed vSpecularParam is separate from the MAD
-                # pixel uniform vSpecularParamFs. The fourth byte is skipped.
-                rgb = [_float32(channel / 255) for channel in data[start + 0x1c:start + 0x1f]]
-                exponent, = _FLOAT.unpack_from(data, start + 0x24)
-                if not isfinite(exponent):
-                    raise ValueError("Invalid SIFAC BML material specular exponent.")
-                materials[name]["bmlSpecular"] = {"rgb": rgb, "exponent": exponent}
-            if size >= 0x38:
-                uv = unpack_from("<4f", data, start + 0x28)
-                if not all(map(isfinite, uv)):
-                    raise ValueError("Invalid SIFAC stage material UV transform.")
-                materials[name].update(uvOffset=list(uv[:2]), uvScale=list(uv[2:]))
+            records.setdefault(name, []).append((count, start, end, _read_bml_record(data, start, size)))
+            count += 1
+        elif tag == b"DRAW" and size >= 12:
+            draws.append(unpack_from("<I", data, start + 8)[0])
         offset = (end + 3) & ~3
+    materials = {}
+    for name, rows in records.items():
+        if len(rows) == 1:
+            materials[name] = rows[0][3]
+            continue
+        uses = [{"mate": index, "draws": [draw for draw, mate in enumerate(draws) if mate == index]}
+                for index, *_ in rows]
+        if len({_mate_identity(data, start, end) for _, start, end, _ in rows}) == 1:
+            materials[name] = {**rows[0][3], "bmlRecords": uses}
+            continue
+        first, *others = (row[3] for row in rows)
+        shared = {key: value for key, value in first.items() if all(other.get(key) == value for other in others)}
+        materials[name] = {**shared, "bmlVariants": [{**use, **row[3]} for use, row in zip(uses, rows)]}
     return materials
 
 
@@ -257,12 +290,18 @@ def decode_mad_render_state(state: dict) -> dict:
 
 
 def read_model_materials(bml_bytes: bytes, mad_bytes: bytes | None = None) -> dict:
-    """Map exact BML material names to authored material inputs and shader slots."""
+    """Map exact BML material names to authored material inputs and shader slots.
+
+    Duplicate BML names are kept as ``_read_bml_materials`` describes. A MAD material with no BML MATE record of
+    its name keeps its shader slots with ``bmlRecords`` [] and a ``note``: no DRAW record can use it.
+    """
     materials = _read_bml_materials(bml_bytes)
     if mad_bytes is not None:
         for name, uniforms in _read_mad_materials(mad_bytes).items():
             if name in materials:
                 materials[name].update(uniforms)
+            else:
+                materials[name] = {**uniforms, "bmlRecords": [], "note": _MAD_ONLY_NOTE}
     return materials
 
 
@@ -305,8 +344,11 @@ def _emission_takes(materials, takes):
         bindings = {}
         for track in take["tracks"]:
             material = track["material"]
-            if material not in materials:
-                continue
+            source = materials.get(material)
+            if source is None or source.get("bmlRecords") == []:
+                continue  # Unknown and MAD-only names have no stage draw.
+            if "bmlVariants" in source:
+                raise ValueError("A SIFAC stage material take animates a material name whose BML records differ.")
             binding = bindings.setdefault(material, {"channels": [], "curves": [], "emissionRgb": []})
             for channel in track["channels"]:
                 binding["channels"].append(channel["code"])

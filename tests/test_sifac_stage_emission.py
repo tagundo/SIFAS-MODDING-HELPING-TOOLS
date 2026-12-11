@@ -16,6 +16,21 @@ def _bml():
     return bytes(data)
 
 
+def _bml_records(mates, draws):
+    """MATE records (name, emission, modifier) and DRAW records naming a MATE index, like the st102 lights."""
+    pool = 28 + 40 * len(mates) + 28 * len(draws) + 12
+    offsets, names = {}, b""
+    for name in dict.fromkeys(name for name, *_ in mates):
+        offsets[name] = pool + len(names)
+        names += name.encode() + b"\0"
+    data = bytearray(pack("<4sII16x", b"BML\0", 16, 0))
+    for name, color, modifier in mates:
+        data += pack("<4sIIQQ4B4x4B", b"MATE", 28, 0, offsets[name], 0, *color, *modifier)
+    for mate in draws:
+        data += pack("<4sII4I", b"DRAW", 16, 0, 0, 0, mate, 0)
+    return bytes(data + pack("<4sII", b"DATA", len(names), 0) + names)
+
+
 def _mad():
     material, shader, prop, names = 60, 156, 252, 316
     data = bytearray(names)
@@ -153,6 +168,38 @@ class StageEmissionTests(unittest.TestCase):
         self.assertEqual(unresolved["paletteControllerSlot"], 1)
         self.assertIsNone(unresolved["paletteIndex"])
         self.assertIsNone(unresolved["paletteModifierRgba8"])
+
+    def test_repeated_bml_names_keep_identical_records_once_and_differing_records_per_draw(self):
+        lamp, bulb, other = ("lamp", (1, 2, 3, 255), (9, 9, 9, 9)), ("bulb", (10, 20, 30, 255), (5, 5, 5, 5)), \
+            ("bulb", (40, 50, 60, 255), (5, 5, 5, 5))
+        data = _bml_records([lamp, bulb, lamp, other], [1, 0, 3, 1, 2])
+        single = emission._read_bml_materials(_bml_records([lamp], []))["lamp"]
+        bulb_values, other_values = (emission._read_bml_materials(_bml_records([row], []))["bulb"]
+                                     for row in (bulb, other))
+        materials = emission._read_bml_materials(data)
+        self.assertEqual(materials["lamp"], {**single, "bmlRecords": [{"mate": 0, "draws": [1]},
+                                                                      {"mate": 2, "draws": [4]}]})
+        self.assertEqual(materials["bulb"], {
+            "vModifierRgba8": [5, 5, 5, 5], "vModifierRgba": bulb_values["vModifierRgba"],
+            "bmlVariants": [{"mate": 1, "draws": [0, 3], **bulb_values}, {"mate": 3, "draws": [2], **other_values}]})
+
+        take = {"name": "lights", "fps": 60, "endFrame": 60,
+                "tracks": [{"material": "lamp", "channels": [{"code": 9, "frames": [0.], "values": [[1., 1., 1.]]}]}]}
+        self.assertEqual(emission._emission_takes(materials, [take])["lights"]["bindings"]["lamp"]["channels"], [9])
+        take["tracks"][0]["material"] = "bulb"
+        with self.assertRaisesRegex(ValueError, "BML records differ"):
+            emission._emission_takes(materials, [take])
+
+    def test_mad_material_without_a_bml_record_is_kept_with_a_note_and_left_unbound(self):
+        materials = emission.read_model_materials(_bml_records([("bulb", (0, 0, 0, 0), (0, 0, 0, 0))], [0]), _mad())
+        self.assertEqual(materials["lamp"], {
+            "gEmissionByShader": [{"shader": "pixel", "rgba": [3.5, .25, 2., .75]}],
+            "gEnvironmentByShader": [{"shader": "pixel", "rgba": [42., 42., 42., 42.]}],
+            "bmlRecords": [], "note": "This MAD material has no BML MATE record, so no stage draw uses it."})
+        self.assertNotIn("bmlRecords", materials["bulb"])
+        take = {"name": "lights", "fps": 60, "endFrame": 60,
+                "tracks": [{"material": "lamp", "channels": [{"code": 9, "frames": [0.], "values": [[1., 1., 1.]]}]}]}
+        self.assertEqual(emission._emission_takes(materials, [take])["lights"]["bindings"], {})
 
     def test_rejects_malformed_model_and_shader_references(self):
         with self.assertRaisesRegex(ValueError, "BML material source"):

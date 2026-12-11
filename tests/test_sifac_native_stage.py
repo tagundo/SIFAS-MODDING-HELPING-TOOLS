@@ -89,6 +89,15 @@ class NativeSifacStageTests(unittest.TestCase):
         self.assertEqual(nodes[2]["submeshes"][0]["material"], 2)
         self.assertEqual(result["coverage"]["draws"], 3)
 
+    def test_repeated_material_name_is_one_entry_only_when_its_table_fields_agree(self):
+        model, png, _, _, _ = _fixture()
+        model.materials.append(NS(name="Panel", diffuse_tex="Paint", ambient=(.4, .6, .8, .9)))
+        result = sifac_native_stage.build_hierarchy(model, {"Paint": png})
+        self.assertEqual(result["hierarchy"]["materials"], [{"name": "Panel", "texture": 0, "color": [.4, .6, .8, .9]}])
+        model.materials[-1] = NS(name="Panel", diffuse_tex="Paint", ambient=(.4, .6, .8, 1.))
+        with self.assertRaisesRegex(ValueError, "ambiguous material identities"):
+            sifac_native_stage.build_hierarchy(model, {"Paint": png})
+
     def test_rejects_blended_skin_and_ambiguous_hierarchy(self):
         model, png, _, _, _ = _fixture()
         model.submeshes[0].skin[1] = [(8, .5), (2, .5)]

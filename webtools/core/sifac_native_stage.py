@@ -172,9 +172,12 @@ def _draw(mesh, matrix, material):
 
 
 def _materials(meshes, materials, images):
-    sources = {material.name: material for material in materials}
-    if len(sources) != len(materials):
-        raise ValueError("The native stage has ambiguous material identities.")
+    sources = {}
+    for material in materials:
+        # A repeated BML MATE name is one table entry when the fields this table reads agree.
+        known = sources.setdefault(material.name, material)
+        if (tuple(known.ambient), known.diffuse_tex) != (tuple(material.ambient), material.diffuse_tex):
+            raise ValueError("The native stage has ambiguous material identities.")
     indices, texture_indices, table, textures, unresolved = {}, {}, [], [], set()
     for name in dict.fromkeys(mesh.material_name for mesh in meshes):
         material = sources.get(name)
