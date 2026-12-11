@@ -420,6 +420,10 @@ def compile_program(materials, material_takes, cue_tracks, *, palette=(), contro
     the source controller's two selectors. ANMT RGB preserves the current
     vertex-emission W. Palette multiplication, packed modifier replacement,
     and static shader uniforms remain separate source operations.
+
+    An event of a kind-3/4 record whose take has emission bindings and that comes from
+    ``compile_cues(rate="engine_double")`` (it carries ``speed`` or ``kind3Clip``) is refused: PS4 animates those
+    materials (a kind-3 ANMT clip time is the cue fade value), and this program compiles kind-1 records only.
     """
     takes = _emission_takes(materials, material_takes)
     events = []
@@ -430,6 +434,11 @@ def compile_program(materials, material_takes, cue_tracks, *, palette=(), contro
             if name not in takes or event["duration"] <= 0:
                 continue
             cue = event["stageSourceCue"]
+            if cue["kind"] != 1 and ("kind3Clip" in values or "speed" in values):
+                # compile_cues(rate="engine_double") gives kind-3/4 records takes; an ANMT block in them animates
+                # materials on PS4, which this program does not compile, so it refuses instead of dropping them.
+                raise ValueError(f"Stage take '{name}' animates materials from a kind-{cue['kind']} gimmick at the "
+                                 "engine take rate, which the material program does not compile.")
             palette_mode = cue.get("materialPalette")
             if cue["kind"] != 1 or palette_mode is None:
                 continue

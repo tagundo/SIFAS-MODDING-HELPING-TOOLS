@@ -395,6 +395,25 @@ class Kind3ConsumerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fade-driven kind-3"):
             sifac_native_stage.build_motion_curves(stage, [{"events": [event]}], 4)
 
+    def test_the_material_program_refuses_engine_rate_kind3_and_kind4_anmt_takes(self):
+        """compile_program compiles kind-1 records only; an engine-rate kind-3/4 event with an ANMT take is refused
+        instead of losing its material animation, and the same cue without an engine value is skipped as before."""
+        takes = [_material_take("glow", [_GLOW], 4., 4.)]
+        for kind, values in ((3, {"kind3Clip": "fade", "speed": 0.}), (3, {"kind3Clip": "not_modelled"}),
+                             (3, {"kind3Clip": "run_then_fade", "speed": 2.}), (4, {"speed": 2.})):
+            event = _material_event("glow", .5, 2.3, 0, **values)
+            event["stageSourceCue"] = {"kind": kind, "loopMode": 1, "unknownIds": [-1, 0, -1]}
+            with self.subTest(kind=kind, values=values):
+                with self.assertRaisesRegex(ValueError, f"kind-{kind} gimmick at the engine take rate"):
+                    _material_curves(takes, [event], 4., activation_speed=True)
+                for key in values:
+                    del event["values"][key]
+                self.assertEqual(_material_curves(takes, [event], 4.), [])
+        # An engine-rate kind-3 event whose take has no emission binding (an ANSK-only clip) is not a material event.
+        event = _material_event("spin", .5, 2.3, 0, kind3Clip="run_then_fade", speed=2.)
+        event["stageSourceCue"] = {"kind": 3, "loopMode": 1, "unknownIds": [-1, 0, -1]}
+        self.assertEqual(_material_curves(takes, [event], 4., activation_speed=True), [])
+
     def test_spotlight_rotations_refuse_an_engine_rate_kind3_cue(self):
         from tests.test_sifac_stage_spotlight_motion import _stage_and_cues
         from webtools.core import sifac_native_stage
