@@ -92,18 +92,6 @@ def _control(identity, frame, duration, value, *, speed=100):
                   eyeControlNormalizedValue=value / 100)
 
 
-def _closure(weight, threshold=eyes.SIFAS_EYE_CLOSE_THRESHOLD):
-    """SIFAS lid closure w * H(w) of a time-synced Close clip, H linear from (threshold, 0) to (1, 1)."""
-    return weight * max(0., (weight - threshold) / (1 - threshold))
-
-
-def _evaluate(keys, time):
-    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
-        if t0 <= time <= t1:
-            return v0 if t1 == t0 else v0 + (v1 - v0) * (time - t0) / (t1 - t0)
-    raise AssertionError(time)
-
-
 class GazeOptionTests(unittest.TestCase):
     def test_every_option_off_keeps_the_original_cues(self):
         timeline = {"events": [_look(0, 30, 120, 0), _look(1, 60, 30, 2, 6), _control(2, 40, 50, 40),
@@ -263,28 +251,12 @@ class GazeOptionTests(unittest.TestCase):
 
 
 class BlinkOptionTests(unittest.TestCase):
-    def test_threshold_curve_reproduces_partial_closures(self):
-        self.assertEqual(eyes.sifas_threshold_weight(0.), 0.)
-        self.assertAlmostEqual(eyes.sifas_threshold_weight(1.), 1.)
-        self.assertAlmostEqual(eyes.sifas_threshold_weight(1e-12), eyes.SIFAS_EYE_CLOSE_THRESHOLD)
-        for closure in (.01, .25, .5, .75, .99):
-            self.assertAlmostEqual(_closure(eyes.sifas_threshold_weight(closure)), closure, places=12)
-        curve = [(0., 0.), (.2, .5), (.4, 1.), (.6, .7407410144805908), (.8, .25925999879837036), (1., 0.)]
-        for weight in (1., .75, .5):
-            keys = eyes.sifas_threshold_curve(curve, weight)
-            self.assertEqual((keys[0], keys[-1]), ((0., 0.), (1., 0.)))
-            self.assertTrue(all(a[0] < b[0] for a, b in zip(keys, keys[1:])))
-            error = max(abs(_closure(_evaluate(keys, step / 10000)) - weight * _evaluate(curve, step / 10000))
-                        for step in range(10001))
-            self.assertLess(error, .003, weight)
-            # The source mix (weight on the clip, curve as the mixer curve) never opens the lid past 0.9167.
-            legacy = max(_closure(weight * _evaluate(curve, step / 1000)) for step in range(1001))
-            if weight < eyes.SIFAS_EYE_CLOSE_THRESHOLD:
-                self.assertEqual(legacy, 0.)
-        cue = {"start": 1., "stop": 1.2, "weight": .75, "curve": curve}
-        folded, = eyes.sifas_threshold_blinks([cue])
-        self.assertEqual((folded["weight"], folded["curve"]), (1., eyes.sifas_threshold_curve(curve, .75)))
-        self.assertEqual(cue["weight"], .75)
+    def test_patch_timeline_refuses_the_removed_threshold_blink_mix(self):
+        # SIFAS closes the lid in proportion to the eye clip weight (r15 facial C5), so only the source mix is kept.
+        cue = {"start": 1., "stop": 1.2, "weight": .75, "curve": [(0., 0.), (.5, 1.), (1., 0.)]}
+        for mix in ("sifas_threshold", None, ""):
+            with self.subTest(mix=mix), self.assertRaisesRegex(ValueError, "Only the source blink mix"):
+                eyes.patch_timeline(b"", "live_timeline", blinks=[cue], gaze=[], member_slot=1, blink_mix=mix)
 
     def test_interval_rule_and_random_draw(self):
         # 0x2b760 with max 300, min 60: clamp(240 - previous + 240 r, 60, 300).

@@ -186,10 +186,6 @@ class OriginalFaceCarrierTests(unittest.TestCase):
                     for frame in range(math.ceil(first), math.ceil(last))}
                 starts = [frame / 60 for frame in off if frame - 1 not in off]
                 self.assertFalse([cue for cue in blinks for start in starts if cue["start"] < start < cue["stop"]])
-                for cue in eyes.sifas_threshold_blinks(blinks):
-                    weights = [weight for _, weight in cue["curve"]]
-                    self.assertTrue(all(weight == 0 or eyes.SIFAS_EYE_CLOSE_THRESHOLD <= weight <= 1
-                                        for weight in weights))
                 authored, _ = eyes.blink_cues(track, self.presets, _SHAPE, audio_lead=0, duration=duration)
                 merged = eyes.merge_blink_cues(authored, blinks)
                 self.assertTrue(all(a["stop"] <= b["start"] for a, b in zip(merged, merged[1:])))
@@ -244,8 +240,7 @@ class OriginalFaceCarrierTests(unittest.TestCase):
         blinks, _ = eyes.blink_cues(track, self.presets, _SHAPE, **clock)
         self.assertEqual((len(gaze), len(blinks)), (27, 6))
         raw = _STOCK.read_bytes()
-        patched = eyes.patch_timeline(raw, "live_timeline", blinks=blinks, gaze=gaze, member_slot=1,
-                                      blink_mix="sifas_threshold")
+        patched = eyes.patch_timeline(raw, "live_timeline", blinks=blinks, gaze=gaze, member_slot=1)
         lanes = {row["kind"]: int(row["id"].rsplit(":", 1)[1])
                  for row in mv_studio_timeline.parse_timeline(patched, "live_timeline")["tracks"]
                  if row["kind"] in ("eyes", "gaze") and row.get("binding") == "/EntryPoint/Live/Members/Member1"}
@@ -263,7 +258,7 @@ class OriginalFaceCarrierTests(unittest.TestCase):
                 if field in cue:
                     self.assertEqual(clip[mode], 1)
                     same(clip[curve], cue[field])
-        for cue, clip in zip(eyes.sifas_threshold_blinks(blinks), eye_clips):
+        for cue, clip in zip(blinks, eye_clips):
             self.assertEqual(clip["m_BlendInCurveMode"], 1)
             same(clip["m_MixInCurve"], cue["curve"])
 

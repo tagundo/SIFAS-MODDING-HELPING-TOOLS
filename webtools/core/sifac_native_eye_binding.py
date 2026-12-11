@@ -41,11 +41,6 @@ _RETURN_SPEED = gaze_speed(0)
 # falling mix curve ends with its clip.
 GAZE_SETTLE_RESIDUAL = .01
 
-# SIFAS LiveFacial eye_001 (Close) and eye_005 (Close_Smile) are time-synced to the mixer weight w and hold 0
-# until w = 0.9167, then rise to 100 at w = 1 (r12 sifasface C7, every member's clip). The lid therefore only
-# moves for w >= 0.9167.
-SIFAS_EYE_CLOSE_THRESHOLD = .9167
-
 # SIFAC blink timer (0x2bb00): it runs only while blinks are enabled (+0x1e55, 0 at init and set when the member
 # is set up, 0x2c2b0 from 0xb842f) and no active layer has suppressMask bit 1 (+0x1e38 & 2); otherwise it resets
 # the elapsed time to 0. elapsed += dt; when elapsed >= interval it removes the blink layers 1100/1304/1305, adds
@@ -667,67 +662,23 @@ def _mix_curve(curve):
             for (time, weight), incoming, outgoing in zip(curve, [0.] + slopes, slopes + [0.])]
 
 
-def sifas_threshold_weight(closure, threshold=SIFAS_EYE_CLOSE_THRESHOLD):
-    """Mixer weight w at which a SIFAS Close clip shows the lid closure ``closure`` (0 to 1).
-
-    The eye mixer plays the clip at time length * w with input weight w (ProcessFrameDefault 0x27c5174), so the
-    lid is w * H(w), with H = 0 below the threshold and rising to 1 at w = 1. H is taken as linear between its two
-    keys (0.9167, 0) and (1, 100); the shape between them is not decoded. Solving w * (w - a) / (1 - a) = c gives
-    w = (a + sqrt(a^2 + 4c(1 - a))) / 2. An open lid uses weight 0 rather than the threshold, so the clip does not
-    hold weight while the eye is open.
-    """
-    if closure <= 0:
-        return 0.
-    return (threshold + math.sqrt(threshold * threshold + 4 * min(closure, 1.) * (1 - threshold))) / 2
-
-
-_THRESHOLD_STEPS = 8
-_THRESHOLD_ONSET = 1e-4
-
-
-def sifas_threshold_curve(curve, weight, threshold=SIFAS_EYE_CLOSE_THRESHOLD):
-    """Mix curve keys whose SIFAS lid closure follows weight * curve(t) for a time-synced Close clip.
-
-    Each linear source segment is split in eight; where the source leaves or reaches an open lid, a key 1e-4 of
-    the clip length away jumps across the dead zone below the threshold. Between keys the mixer weight is linear,
-    so the closure differs from the source by a small curvature error (see the tests for the bound).
-    """
-    points = []
-    for (t0, v0), (t1, v1) in zip(curve, curve[1:]):
-        points.extend((t0 + (t1 - t0) * step / _THRESHOLD_STEPS, v0 + (v1 - v0) * step / _THRESHOLD_STEPS)
-                      for step in range(_THRESHOLD_STEPS))
-    points.append(curve[-1])
-    keys = []
-    for (ta, va), (tb, vb) in zip(points, points[1:]):
-        keys.append((ta, sifas_threshold_weight(weight * va, threshold)))
-        gap = min(_THRESHOLD_ONSET, (tb - ta) / 4)
-        if va <= 0 < vb:
-            keys.append((ta + gap, sifas_threshold_weight(weight * (va + (vb - va) * gap / (tb - ta)), threshold)))
-        elif vb <= 0 < va:
-            keys.append((tb - gap, sifas_threshold_weight(weight * (vb + (va - vb) * gap / (tb - ta)), threshold)))
-    keys.append((points[-1][0], sifas_threshold_weight(weight * points[-1][1], threshold)))
-    return keys
-
-
-def sifas_threshold_blinks(blinks, threshold=SIFAS_EYE_CLOSE_THRESHOLD):
-    """Fold each cue's weight into a threshold-aware mix curve and play the clip itself at weight 1."""
-    return [{**cue, "weight": 1., "curve": sifas_threshold_curve(cue["curve"], cue["weight"], threshold)}
-            for cue in blinks]
-
-
 def patch_timeline(raw, name, *, blinks, gaze, member_slot, blink_mix="source"):
     """Replace native eye/gaze lanes and serialize ordinary blink mixer curves.
 
-    ``blink_mix`` "source" (default) writes the SIFAC blink curve as the mixer curve and the source weight as the
-    clip weight. "sifas_threshold" uses sifas_threshold_blinks, so partial closures pass the SIFAS 0.9167 dead
-    zone. Gaze cues with mixInCurve / mixOutCurve (gaze_cues speed option) get those Timeline mix curves.
+    Blinks are written as the source has them: the SIFAC blink curve as the mixer curve and the source weight as
+    the clip weight. SIFAS works the same way (r15 facial C5): in the eye clips 1/5/12/13/18/19 the Eye_Around close
+    shape is a constant 100, and only the Left/RightEyeWhiteLine shapes ramp, 0 to 100 over 0.9167..1.0 of the
+    clip, which the eye mixer time-syncs to its weight (SetTime(length * weight)). So the lid closes in proportion
+    to the weight and only the white closed-eye line needs a weight near 1.0 (decoded clips and GL code; the mixer
+    fill to the default pose is not device-checked). ``blink_mix`` accepts only "source": the former
+    "sifas_threshold" mix assumed a lid that moves only above weight 0.9167 and was removed.
+    Gaze cues with mixInCurve / mixOutCurve (gaze_cues speed option) get those Timeline mix curves.
     """
     if type(member_slot) is not int or not 1 <= member_slot <= 12 or not (blinks or gaze):
         raise ValueError("Choose a native performer and at least one supported eye or gaze cue.")
-    if blink_mix not in ("source", "sifas_threshold"):
-        raise ValueError("Choose the source or the SIFAS threshold blink mix.")
-    if blink_mix == "sifas_threshold":
-        blinks = sifas_threshold_blinks(blinks)
+    if blink_mix != "source":
+        raise ValueError("Only the source blink mix is supported: SIFAS closes the eyelid in proportion to the "
+                         "eye clip weight, so the SIFAS threshold blink mix was removed.")
     parsed = mv_studio_timeline.parse_timeline(raw, name)
     tracks = parsed["tracks"]
     eye = _bind(tracks, "eyes", blinks, member_slot)
