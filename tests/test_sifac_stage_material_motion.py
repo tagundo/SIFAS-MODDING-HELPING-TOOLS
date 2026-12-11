@@ -121,8 +121,31 @@ class RemovalHoldTests(unittest.TestCase):
             with self.subTest(at=at):
                 self.assertAlmostEqual(_sample(default, at), rest)
                 self.assertAlmostEqual(_sample(held, at), hold)
-        two = [_looped("scroll", 1., .5, 0, 2)]
-        self.assertAlmostEqual(_sample(_hold_curves(takes, two, removal_hold=True)["_MainTex.offset.x"], 3.), .5)
+
+    def test_loop_mode_2_finishes_its_cycle_and_holds_the_take_end_value(self):
+        """L2_FINISH_RULE: at window expiry loop byte 2 clears the loop flag (0x22d2ef) and the take plays on to the
+        end of its cycle, where it clamps; removal then keeps that take-end value, not the window-end value."""
+        takes = [_take("scroll", self.SCROLL)]
+        keys = _hold_curves(takes, [_looped("scroll", 1., .5, 0, 2)], removal_hold=True)["_MainTex.offset.x"]
+        for at, value in ((.5, 0.), (1.25, .25), (1.75, .75), (1.99, .99), (2.5, 1.), (5.9, 1.)):
+            with self.subTest(at=at):
+                self.assertAlmostEqual(_sample(keys, at), value)
+        # Phase .5 and a 1.25 s window: take time 1.75 at expiry, so the second cycle ends at 1 + 1.5 = 2.5.
+        keys = _hold_curves(takes, [_looped("scroll", 1., 1.25, 0, 2, clip_in=.5)], removal_hold=True)
+        for at, value in ((1.25, .75), (2.25, .75), (2.49, .99), (3., 1.)):
+            with self.subTest(phase=.5, at=at):
+                self.assertAlmostEqual(_sample(keys["_MainTex.offset.x"], at), value)
+        # The next event of the same take cuts the finishing cycle, as compile_cues cuts a finish_cycle_hold lane.
+        keys = _hold_curves(takes, [_looped("scroll", 1., .5, 0, 2), _looped("scroll", 1.75, .25, 1, 1)],
+                            removal_hold=True)["_MainTex.offset.x"]
+        for at, value in ((1.7, .7), (1.8, .05), (3., .25)):
+            with self.subTest(cut=True, at=at):
+                self.assertAlmostEqual(_sample(keys, at), value)
+        with self.assertRaisesRegex(ValueError, "exactly on a take cycle boundary"):
+            _hold_curves(takes, [_looped("scroll", 1., 1., 0, 2)], removal_hold=True)
+        # Without removal_hold the window still ends the event and the property rests.
+        self.assertAlmostEqual(_sample(_hold_curves(takes, [_looped("scroll", 1., .5, 0, 2)])["_MainTex.offset.x"],
+                                       1.75), 0.)
 
     def test_loop_modes_0_and_3_still_rest_and_compile_as_before(self):
         takes = [_take("scroll", self.SCROLL)]

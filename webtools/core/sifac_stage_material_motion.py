@@ -40,8 +40,33 @@ REMOVAL_HOLD_RULE = (
     "stamp are refused. Not traced: that nothing else rewrites a material from its base values every frame (the "
     "reset hook would be needless then), whether the palette factor folded into an emission value persists, and how "
     "a palette-replaced modifier (replaceModifier) is removed (refused on loop-mode 1/2 events); the held value is "
-    "the value at the event end, not at the last 60 Hz update before it")
+    "the value at the event end, not at the last 60 Hz update before it. Loop byte 2 (L2_FINISH_RULE of "
+    "sifac_stage_program: 0x22d2e6 cmp [g+0x250], 2 -> 0x22d2ef clears the controller loop flag, state 2): the take "
+    "keeps playing past the window until the cycle running at window expiry ends and clamps at the take end, so its "
+    "event runs on to that cycle end (cut by the next event of the same take, as compile_cues cuts a "
+    "finish_cycle_hold lane) and the held value is the take-end value; a window that ends exactly on a cycle "
+    "boundary is refused, as compile_cues refuses it")
 _HOLD_LOOP_MODES = (1, 2)
+
+
+def _finish_cycle(event, take_duration, speed, next_start, duration):
+    """``REMOVAL_HOLD_RULE`` for a loop-mode 2 event: the event with its duration run on to the end of the cycle that
+    is running at window expiry (a one-shot event to its take end), cut at ``next_start`` and ``duration``."""
+    length, phase = Fraction(take_duration), Fraction(event["clipIn"])
+    played = phase + Fraction(speed) * Fraction(event["duration"])
+    if event["repeat"]:
+        cycles, rest = divmod(played, length)
+        if not rest:
+            raise ValueError("A loop-mode 2 SIFAC material cue window ends exactly on a take cycle boundary, which "
+                             "the removal rule does not settle.")
+        finish = (cycles + 1) * length
+    elif played < length:
+        finish = length
+    else:
+        return event  # the one-shot take already clamped at its end inside the window
+    stop = min(event["start"] + float((finish - phase) / Fraction(speed)), duration,
+               next_start if next_start is not None else duration)
+    return {**event, "duration": max(event["duration"], stop - event["start"])}
 _PROPERTIES = {
     4: ("_MainTex.offset.x",),
     5: ("_MainTex.offset.y",),
@@ -424,7 +449,8 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
     speed compiles exactly as before.
 
     ``removal_hold`` (default off = the previous behaviour, where a property rests whenever no event is active):
-    ``REMOVAL_HOLD_RULE``; a property keeps the end value of a loop-mode 1/2 event until another event writes it.
+    ``REMOVAL_HOLD_RULE``; a property keeps the end value of a loop-mode 1/2 event until another event writes it; a
+    loop-mode 2 event first plays on to the end of its running cycle and holds the take-end value.
     """
     if not 0 < duration <= 3600:
         raise ValueError("Invalid SIFAC native material program duration.")
@@ -463,6 +489,10 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
         hold = removal_hold and event.get("loopMode") in _HOLD_LOOP_MODES
         if hold and event["replaceModifier"]:
             raise ValueError("The removal of a palette-replaced modifier on a loop-mode 1/2 SIFAC cue is not traced.")
+        if hold and event["loopMode"] == 2:
+            next_start = next((later["start"] for later in program["events"][priority + 1:]
+                               if later["take"] == event["take"] and later["start"] > event["start"]), None)
+            event = _finish_cycle(event, take_duration, speed, next_start, duration)
         for name, prop, channel, constant in _event_properties(event, take):
             if channel is None:
                 pieces = [(event["start"], min(duration, event["start"] + event["duration"]), constant, 0.)]
