@@ -393,6 +393,58 @@ def _constant_channels(take, joints):
     return channels
 
 
+HOLD_RULE = (
+    "engine removal of a loop-mode 1 or 2 cue (eboot): at window expiry a looping non-kind-3 gimmick whose loop byte "
+    "is not 2 calls stop(1) (0x22d2e0..0x22d364 -> 0x22ea00) and a loop byte 2 finishes its cycle with the loop flag "
+    "cleared first (0x22d2ef); stop(1) freezes an attached looping clip without an ANMT block (0x22ea57..0x22ea95: "
+    "controller speed 0) and detaches any other clip (0x22ea72 -> 0x464740), which calls each bound track's reset "
+    "hook (vtable +0x28, 0x4647f0..0x4647ff) with the controller's reset flag (+0x58, set at 0x4663ef from the "
+    "creation argument 0x23a875), and that flag is (loop byte == 0 or == 3) (0x23947c..0x23949a). The ANSK hook "
+    "(vtable 0xc13b48 +0x28 = 0x474fe0) and the ANMT hook (vtable 0xc13980 +0x28 = 0x46f8e0; tag ANMT at 0x46674b, "
+    "constructor call 0x46678e -> 0x46fcf0, vtable store 0x46fd01) both return without a write when the flag is 0 "
+    "(test dl, dl; je), and the model update (0x4649f0, traced for Elichika 2eb5d8df) only applies attached clips, "
+    "so a loop-mode 1 or 2 take keeps its last applied pose after removal. A constant non-rest take whose every "
+    "activation has loop mode 1 or 2 therefore steps from rest to its pose at its first activation and holds it "
+    "(Elichika stage_scene_takes.held_constant_takes compiles the same takes, since 2eb5d8df)")
+
+
+def held_constant_takes(stage, cue_tracks, duration):
+    """The constant takes that ``HOLD_RULE`` holds, as in Elichika ``stage_scene_takes.held_constant_takes``.
+
+    A take qualifies when it is activated (an event with a positive duration that starts before ``duration``), every
+    activation has loop mode 1 or 2, it names no repeated joint, its keys are constant, one of its channels differs
+    from the rest pose (``_same_pose``) and no other activated take binds one of its channels.
+    """
+    nodes = stage["hierarchy"]["nodes"]
+    repeated = repeated_names(nodes)
+    joints = {node["name"]: node for node in nodes if node["name"] not in repeated}
+    takes = {take.name: take for take in stage["motionTakes"]}
+    modes, bound = defaultdict(set), defaultdict(set)
+    for lane in cue_tracks:
+        for event in lane["events"]:
+            name = event["values"].get("animationTake")
+            if name in takes and event["duration"] > 0 and event["start"] < duration:
+                modes[name].add(event["stageSourceCue"].get("loopMode"))
+    for name in modes:
+        for track in takes[name].tracks:
+            for prop in _NATIVE_PROPERTIES:
+                if getattr(track, prop):
+                    bound[track.bone_name, prop].add(name)
+    held = set()
+    for name, loop_modes in sorted(modes.items()):
+        take = takes[name]
+        if not loop_modes <= {1, 2} or any(track.bone_name in repeated for track in take.tracks):
+            continue
+        try:
+            channels = _constant_channels(take, joints)
+        except ValueError:
+            continue  # a time-varying take is not a constant take
+        moved = any(not _same_pose(value, joints[joint][prop]) for (joint, prop), value in channels.items())
+        if moved and all(bound[channel] == {name} for channel in channels):
+            held.add(name)
+    return held
+
+
 def build_motion_curves(stage, cue_tracks, duration):
     """Compile source stage transforms on the soundtrack clock.
 
@@ -405,6 +457,12 @@ def build_motion_curves(stage, cue_tracks, duration):
     loop-mode byte gets its take, so the default cues of 0340 on st019 reach this
     refusal (sakura_default, raw 257 -> 1, take 019_move_wood_all_002) where they
     used to give no take; such takes need a time-varying sampler.
+
+    ``HOLD_RULE``: a constant take whose pose differs from rest and whose every
+    activation has loop mode 1 or 2 is held from its first activation on and never
+    restored (``held_constant_takes``), when it names no repeated joint and no
+    other activated take binds one of its channels. Any other non-restoring
+    constant take is still refused.
     """
     if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 900:
         raise ValueError("Choose a native stage playback duration up to 900 seconds.")
@@ -421,6 +479,7 @@ def build_motion_curves(stage, cue_tracks, duration):
 
     takes = {take.name: take for take in stage["motionTakes"]}
     material_names = {take["name"] for take in stage["materialTakes"]}
+    held = held_constant_takes(stage, cue_tracks, duration)
     active = defaultdict(list)
     cached = {}
     for lane in cue_tracks:
@@ -436,7 +495,9 @@ def build_motion_curves(stage, cue_tracks, duration):
                 if any(track.bone_name in repeated for track in takes[take].tracks):
                     raise ValueError(f"Stage take '{take}' names a repeated stage joint.")
                 cached[take] = _constant_channels(takes[take], joints)
-            restore = event["stageSourceCue"].get("loopMode") in (0, 3) and take in material_names
+            # True: rest on removal; "hold": the HOLD_RULE pose stays; False: refused below.
+            restore = "hold" if take in held else (
+                event["stageSourceCue"].get("loopMode") in (0, 3) and take in material_names)
             stop = min(duration, event["start"] + event["duration"])
             for channel, value in cached[take].items():
                 active[channel].append((event["start"], stop, value, restore))
@@ -451,7 +512,7 @@ def build_motion_curves(stage, cue_tracks, duration):
             if not restore:
                 raise ValueError(f"Stage joint '{joint}' needs the source clip's removal behavior.")
             changes[first].append((identifier, value))
-            if last < duration:
+            if last < duration and restore != "hold":
                 changes[last].append((identifier, None))
         current, poses = {}, []
         for stamp, edited in sorted(changes.items()):

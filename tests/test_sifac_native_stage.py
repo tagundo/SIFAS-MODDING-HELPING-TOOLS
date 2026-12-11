@@ -131,6 +131,65 @@ class NativeSifacStageTests(unittest.TestCase):
                                              [2., -4., 0., 0., True], [2.034, -3., 0., 0., True]]}])
 
 
+class HeldConstantTakeTests(unittest.TestCase):
+    """HOLD_RULE: a constant non-rest take whose every activation has loop mode 1 or 2 is never restored."""
+
+    def _stage(self, takes, material=()):
+        model, png, _, _, _ = _fixture()
+        stage = sifac_native_stage.build_hierarchy(model, {"Paint": png})
+        stage["motionTakes"] = [NS(name=name, tracks=[NS(bone_name="MovingPanel", **channels)])
+                                for name, channels in takes.items()]
+        stage["materialTakes"] = [{"name": name} for name in material]
+        return stage
+
+    @staticmethod
+    def _cues(*rows):
+        return [{"events": [{"start": start, "duration": length, "values": {"animationTake": take},
+                             "stageSourceCue": {"loopMode": mode}} for start, length, take, mode in rows]}]
+
+    def test_loop_mode_1_and_2_takes_step_to_their_pose_and_hold_it(self):
+        moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
+        for modes, material in (((1, 1), ()), ((2, 2), ()), ((1, 2), ("Glow",))):
+            with self.subTest(modes=modes, material=material):
+                stage = self._stage({"Glow": moved}, material)
+                cues = self._cues((1., 1., "Glow", modes[0]), (3., .5, "Glow", modes[1]))
+                self.assertEqual(sifac_native_stage.held_constant_takes(stage, cues, 6), {"Glow"})
+                self.assertEqual(sifac_native_stage.build_motion_curves(stage, cues, 6),
+                                 [{"path": "Root/MovingPanel", "property": "localPosition.z",
+                                   "keys": [[0., -3., 0., 0., True], [1., -5., 0., 0., True]]}])
+
+    def test_a_held_rotation_keeps_all_four_axes(self):
+        stage = self._stage({"Turn": {"translation": [], "rotation": [(0, (0, 0, 0, 1))], "scale": []}})
+        curves = sifac_native_stage.build_motion_curves(stage, self._cues((2., 1., "Turn", 1)), 6)
+        self.assertEqual([curve["property"] for curve in curves], ["localRotation." + axis for axis in "xyzw"])
+        self.assertEqual([[key[0] for key in curve["keys"]] for curve in curves], [[0., 2.]] * 4)
+
+    def test_other_non_restoring_constant_takes_are_still_refused(self):
+        moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
+        other = {"translation": [(0, (1, 2, 7))], "rotation": [], "scale": []}
+        cases = {
+            "a loop-mode 3 activation without an ANMT block": (
+                {"Glow": moved}, ((1., 1., "Glow", 1), (3., 1., "Glow", 3))),
+            "a loop-mode 0 activation without an ANMT block": ({"Glow": moved}, ((1., 1., "Glow", 0),)),
+            "a channel shared with another activated take": (
+                {"Glow": moved, "Other": other}, ((1., 1., "Glow", 1), (3., 1., "Other", 1))),
+        }
+        for label, (takes, rows) in cases.items():
+            with self.subTest(label):
+                stage = self._stage(takes)
+                self.assertEqual(sifac_native_stage.held_constant_takes(stage, self._cues(*rows), 6), set())
+                with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
+                    sifac_native_stage.build_motion_curves(stage, self._cues(*rows), 6)
+
+    def test_rest_pose_late_and_empty_activations_hold_nothing(self):
+        rest = {"translation": [(0, (1, 2, 3))], "rotation": [], "scale": []}
+        moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
+        stage = self._stage({"Rest": rest, "Glow": moved})
+        cues = self._cues((1., 1., "Rest", 1), (6., 1., "Glow", 1), (2., 0., "Glow", 1))
+        self.assertEqual(sifac_native_stage.held_constant_takes(stage, cues, 6), set())
+        self.assertEqual(sifac_native_stage.build_motion_curves(stage, cues, 6), [])
+
+
 def _repeated_name_bones():
     """Two sibling sets that each own a 'Leaf', as st019's house_set_* rows."""
     return [NS(index=index, parent_index=parent, name=name, local_matrix=NS(m=_transform((index, 0, 0), (0, 0, 0, 1)).T))
@@ -583,3 +642,50 @@ class SourceRepeatedNodeNameTests(unittest.TestCase):
                              [1, 4, 1, 4, 1, 5, 1, 5])
         preview = sifac_stage_source.load_preview(path)
         self.assertIsInstance(preview, dict)
+
+
+_SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
+
+
+@unittest.skipUnless(_PACS and _SONGS and os.environ.get("SIFAC_TOOLS_DIR"),
+                     "Set SIFAC_TEST_STAGE_PAC_DIR, SIFAC_TEST_SONG_ZIP and SIFAC_TOOLS_DIR.")
+class SourceHeldConstantTakeTests(unittest.TestCase):
+    """st014 stair_glow_001 / lumpglow (loop mode 1, ANMT+ANSK, constant non-rest): refused before HOLD_RULE."""
+
+    def test_st014_glow_takes_hold_under_the_0510_and_0540_default_cues(self):
+        import zipfile
+        from webtools.core import sifac_stage_program
+        native = sifac_stage_source.decoder_modules()[0]
+        stage = sifac_stage_source.load_native(Path(_PACS) / "st014.pac", skinned_draws=True)
+        joints = {node["name"] for node in stage["hierarchy"]["nodes"]}
+        constant = [take for take in stage["motionTakes"]
+                    if not any(track.bone_name in joints and any(tuple(key) != tuple(keys[0][1]) for _, key in keys[1:])
+                               for track in take.tracks for keys in (track.translation, track.rotation, track.scale)
+                               if keys)]
+        constant_stage = {**stage, "sourceSpotlightRotations": {}, "motionTakes": constant}
+        names = {take.name for take in stage["motionTakes"]} | {take["name"] for take in stage["materialTakes"]}
+        expected = {"0510": (7.5, 24.36666666666), "0540": (48., 2.43333333333)}
+        with zipfile.ZipFile(_SONGS) as archive:
+            for song, samples in (("0510", 4_680_000), ("0540", 5_313_601)):
+                live = sifac_stage_source._arc(archive.read(f"live/{song}/{song}.pac"), native)
+                timeline = sifac_stage_source._arc(live["timeline.pac"], native)[f"scene_stage_{song}_00.btlb"]
+                score = sifac_stage_program._read_score(next(
+                    sifac_stage_source._decompress(data, native) if data.startswith(b"cmp\0") else data
+                    for name, data in sifac_stage_source._arc(live["score.pac"], native).items()
+                    if sifac_stage_program._CHART_MEMBER.fullmatch(name)))
+                lead, tempos = score
+                tracks = sifac_stage_program.compile_cues(timeline, stage["sourceCues"], audio_lead=lead, tempos=tempos,
+                                                          source_id="st014", duration=samples / 48000,
+                                                          take_names=names)
+                with self.subTest(song=song):
+                    self.assertEqual(sifac_native_stage.held_constant_takes(constant_stage, tracks, samples / 48000),
+                                     {"stair_glow_001", "lumpglow"})
+                    curves = sifac_native_stage.build_motion_curves(constant_stage, tracks, samples / 48000)
+                    starts = {curve["path"].rsplit("/", 1)[-1]: [key[0] for key in curve["keys"]] for curve in curves}
+                    stair, lump = expected[song]
+                    self.assertEqual(sorted(starts), ["lump_glow", "stair_glow_01", "stair_glow_02"])
+                    self.assertEqual(starts["stair_glow_01"], [0., stair])
+                    self.assertEqual(starts["stair_glow_02"], [0., stair])
+                    self.assertEqual(starts["lump_glow"][0], 0.)
+                    self.assertAlmostEqual(starts["lump_glow"][1], lump, places=9)
+                    self.assertTrue(all(key[4] for curve in curves for key in curve["keys"]))
