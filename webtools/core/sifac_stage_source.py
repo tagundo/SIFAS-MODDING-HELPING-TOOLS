@@ -498,6 +498,60 @@ def read_motion_members(path, *, expected_sha256=None):
         raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
 
 
+_MOTION_CHUNKS = (b"ANSK", b"ANMT", b"ANVS", b"ANMS")
+
+
+def _anhd_summary(member):
+    """(sorted motion chunk tags, fps, end frame) of one decoded ANHD member."""
+    tags, offset = set(), 0
+    while offset + 12 <= len(member):
+        tag, size, _ = struct.unpack_from("<4sII", member, offset)
+        start = offset + 12
+        if tag == b"\0" * 4:
+            break
+        if start + size > len(member):
+            raise ValueError("Invalid SIFAC BMA chunk bounds.")
+        if tag in _MOTION_CHUNKS:
+            tags.add(tag.decode("ascii"))
+        offset = (start + size + 3) & ~3
+    fps, end = struct.unpack_from("<2f", member, 16)
+    return sorted(tags), fps, end
+
+
+def read_motion_entries(path, *, expected_sha256=None):
+    """Return the stage's motion.pac entries in archive order with their case-preserved names.
+
+    Each row is ``{"name", "chunks", "fps", "endFrame"}``: ``chunks`` are the motion chunk tags (ANSK, ANMT, ANVS,
+    ANMS) of the entry's ANHD members, ``fps``/``endFrame`` those of its first ANHD member (None without one). The
+    engine resolves a gimmick clip against these names in this order
+    (``sifac_stage_program.resolve_engine_clip``).
+    """
+    raw, _ = _read_pac(path, expected_sha256)
+    native, *_ = decoder_modules()
+    try:
+        packs = _arc(raw, native)
+        data = packs.get("motion.pac", b"")
+        if data.startswith(b"cmp\0"):
+            data = _decompress(data, native)
+        rows = []
+        for name, offset, size in (native.parse_arc(data) if data else ()):
+            if not 0 <= offset <= len(data) or not 0 <= size <= len(data) - offset or len(rows) >= _MAX_ENTRIES:
+                raise ValueError("The SIFAC archive contains invalid or duplicate entries.")
+            entry = data[offset:offset + size]
+            chunks, fps, end = set(), None, None
+            if name.casefold().endswith(".bmarc"):
+                for member in _bmarc_members(entry, native):
+                    if member.startswith(b"ANHD"):
+                        tags, member_fps, member_end = _anhd_summary(member)
+                        chunks.update(tags)
+                        if fps is None:
+                            fps, end = member_fps, member_end
+            rows.append({"name": name, "chunks": sorted(chunks), "fps": fps, "endFrame": end})
+        return rows
+    except (IndexError, KeyError, struct.error, lzma.LZMAError, zlib.error) as error:
+        raise ValueError("The SIFAC stage PAC contains invalid or truncated data.") from error
+
+
 def _motion_files(packs, native):
     entries = _arc(packs["motion.pac"], native) if "motion.pac" in packs else {}
     return {name: data for name, data in entries.items() if name.endswith(".bmarc")}
