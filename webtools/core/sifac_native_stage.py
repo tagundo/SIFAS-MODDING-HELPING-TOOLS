@@ -408,28 +408,44 @@ HOLD_RULE = (
     "(Elichika stage_scene_takes.held_constant_takes compiles the same takes, since 2eb5d8df)")
 
 
+def motion_take_channels(takes):
+    """{take name: sorted (joint, property) channels the take binds}, for every take of ``takes``.
+
+    ``sifac_stage_source.load_native`` stores it for the whole stage as ``stage["motionTakeChannels"]``, so a caller
+    that hands ``build_motion_curves`` a stage with only some of its ``motionTakes`` (Elichika ``compile_takes``
+    passes ``{**stage, "motionTakes": ordinary}``) still has the channels of the takes it took out.
+    """
+    return {take.name: sorted({(track.bone_name, prop) for track in take.tracks
+                               for prop in _NATIVE_PROPERTIES if getattr(track, prop)}) for take in takes}
+
+
 def held_constant_takes(stage, cue_tracks, duration):
     """The constant takes that ``HOLD_RULE`` holds, as in Elichika ``stage_scene_takes.held_constant_takes``.
 
     A take qualifies when it is activated (an event with a positive duration that starts before ``duration``), every
     activation has loop mode 1 or 2, it names no repeated joint, its keys are constant, one of its channels differs
     from the rest pose (``_same_pose``) and no other activated take binds one of its channels.
+
+    Caller contract: "another activated take" counts every take of ``stage["motionTakeChannels"]`` (the whole stage,
+    from ``load_native``) as well as of ``stage["motionTakes"]``, so the answer does not depend on which takes a caller
+    left in ``motionTakes``; a constant take that shares a channel with a take the caller took out (a time-varying
+    take that Elichika compiles itself) is not held. A hand-built stage without ``motionTakeChannels`` must list
+    every activated motion take in ``motionTakes``.
     """
     nodes = stage["hierarchy"]["nodes"]
     repeated = repeated_names(nodes)
     joints = {node["name"]: node for node in nodes if node["name"] not in repeated}
     takes = {take.name: take for take in stage["motionTakes"]}
+    channels_of = {**stage.get("motionTakeChannels", {}), **motion_take_channels(takes.values())}
     modes, bound = defaultdict(set), defaultdict(set)
     for lane in cue_tracks:
         for event in lane["events"]:
             name = event["values"].get("animationTake")
-            if name in takes and event["duration"] > 0 and event["start"] < duration:
-                modes[name].add(event["stageSourceCue"].get("loopMode"))
-    for name in modes:
-        for track in takes[name].tracks:
-            for prop in _NATIVE_PROPERTIES:
-                if getattr(track, prop):
-                    bound[track.bone_name, prop].add(name)
+            if name in channels_of and event["duration"] > 0 and event["start"] < duration:
+                for channel in channels_of[name]:
+                    bound[tuple(channel)].add(name)
+                if name in takes:
+                    modes[name].add(event["stageSourceCue"].get("loopMode"))
     held = set()
     for name, loop_modes in sorted(modes.items()):
         take = takes[name]
@@ -461,8 +477,9 @@ def build_motion_curves(stage, cue_tracks, duration):
     ``HOLD_RULE``: a constant take whose pose differs from rest and whose every
     activation has loop mode 1 or 2 is held from its first activation on and never
     restored (``held_constant_takes``), when it names no repeated joint and no
-    other activated take binds one of its channels. Any other non-restoring
-    constant take is still refused.
+    other activated take binds one of its channels, counting the takes of
+    ``stage["motionTakeChannels"]`` that a caller left out of ``motionTakes``.
+    Any other non-restoring constant take is still refused.
     """
     if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 900:
         raise ValueError("Choose a native stage playback duration up to 900 seconds.")

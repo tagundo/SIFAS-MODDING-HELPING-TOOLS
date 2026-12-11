@@ -181,6 +181,27 @@ class HeldConstantTakeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
                     sifac_native_stage.build_motion_curves(stage, self._cues(*rows), 6)
 
+    def test_a_channel_shared_with_a_take_the_caller_took_out_is_still_refused(self):
+        """Elichika compile_takes hands build_motion_curves {**stage, "motionTakes": ordinary} without its
+        time-varying takes; stage["motionTakeChannels"] (load_native) keeps their channels, so the hold does not
+        depend on that split."""
+        moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
+        wave = {"translation": [(0, (1, 2, 5)), (30, (1, 2, 9))], "rotation": [], "scale": []}
+        stage = self._stage({"Glow": moved, "Wave": wave})
+        stage["motionTakeChannels"] = {"Glow": [("MovingPanel", "translation")],
+                                       "Wave": [("MovingPanel", "translation")]}
+        split = {**stage, "motionTakes": [take for take in stage["motionTakes"] if take.name == "Glow"]}
+        cues = self._cues((1., 1., "Glow", 1), (3., 1., "Wave", 1))
+        for label, candidate in (("full", stage), ("split", split)):
+            with self.subTest(label):
+                self.assertEqual(sifac_native_stage.held_constant_takes(candidate, cues, 6), set())
+        with self.assertRaisesRegex(ValueError, "needs the source clip's removal behavior"):
+            sifac_native_stage.build_motion_curves(split, cues, 6)
+        # Wave not activated: Glow owns its channel again, split or not.
+        alone = self._cues((1., 1., "Glow", 1))
+        self.assertEqual(sifac_native_stage.held_constant_takes(split, alone, 6), {"Glow"})
+        self.assertEqual(sifac_native_stage.motion_take_channels(stage["motionTakes"]), stage["motionTakeChannels"])
+
     def test_rest_pose_late_and_empty_activations_hold_nothing(self):
         rest = {"translation": [(0, (1, 2, 3))], "rotation": [], "scale": []}
         moved = {"translation": [(0, (1, 2, 5))], "rotation": [], "scale": []}
@@ -663,6 +684,7 @@ class SourceHeldConstantTakeTests(unittest.TestCase):
                                for track in take.tracks for keys in (track.translation, track.rotation, track.scale)
                                if keys)]
         constant_stage = {**stage, "sourceSpotlightRotations": {}, "motionTakes": constant}
+        self.assertEqual(stage["motionTakeChannels"], sifac_native_stage.motion_take_channels(stage["motionTakes"]))
         names = {take.name for take in stage["motionTakes"]} | {take["name"] for take in stage["materialTakes"]}
         expected = {"0510": (7.5, 24.36666666666), "0540": (48., 2.43333333333)}
         with zipfile.ZipFile(_SONGS) as archive:
