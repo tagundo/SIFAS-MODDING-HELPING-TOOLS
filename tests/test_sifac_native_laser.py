@@ -235,7 +235,7 @@ class OriginalLaserAttachmentTests(unittest.TestCase):
         self.assertEqual((record["kind"], record["attachment"], record["index"]), (2, "locate_ef_laser_", 4))
         stage = sifac_stage_source.load_native(Path(_STAGES) / "st015.pac", skinned_draws=True)
         with zipfile.ZipFile(_SONGS) as archive:
-            timeline, lead, tempos, _, _ = real.song_inputs(archive, "0510")
+            timeline, lead, tempos, *_ = real.song_inputs(archive, "0510")
         schedule = laser.compile_schedule(timeline, controls["gimmick_data.gmk"], controls["laser_data.lsb"],
                                           stage["hierarchy"], audio_lead=lead, tempos=tempos, duration=3600)
         self.assertEqual([(row["name"], row["path"].rsplit("/", 1)[1], row["preset"]) for row in schedule["emitters"]],
