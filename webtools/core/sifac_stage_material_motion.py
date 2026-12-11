@@ -33,6 +33,13 @@ TAKE_ADVANCE_LANE_RULE = (
     "it is first drawn) instead of 0; its channels, its take end (start + (take length - clipIn) / speed), its "
     "end-frame hold and its cue-fade bytes follow that start. Any other non-zero clipIn of a clip_end event is "
     "still refused")
+TAKE_FREEZE_LANE_RULE = (
+    "frozen take (compile_cues(take_advance='engine'), sifac_stage_program.TAKE_FREEZE_RULE, research r20 A5): a "
+    "loop-mode 1/3 event whose window expires inside its lane carries freezeStart (soundtrack seconds, onset + (kx - "
+    "1) / 60) and freezeClipIn (clipIn + speed x (kx - 1) / 60, kx = the expiry update); its channels follow the take "
+    "until freezeStart and hold the value at freezeClipIn from there to the lane end (a byte ramp keeps the byte of "
+    "lane frame kx - 1 from that frame on), so a removal_hold carry keeps the frozen value, not the value of the "
+    "continuous take at the lane end (2 to 4 clip frames later)")
 CUE_FADE_EXPIRY_RULES = ("next_frame", "dispatch_frame")
 CUE_FADE_EXPIRY_RULE = (
     "cue_fade_expiry (research r18 F4, confirmed): the dispatch (Live bucket 0) and the gimmick's first window "
@@ -48,6 +55,13 @@ def _cue_fade_frame(window_milliseconds, expiry):
     """k_exp of ``SOURCE_LANE_RULE`` under ``CUE_FADE_EXPIRY_RULE``."""
     frame = ceil(Fraction(window_milliseconds * _LANE_FRAME_RATE, 1000))
     return frame - 1 if expiry == "dispatch_frame" else frame
+
+
+# The compile_native_material_curves options that go with sifac_stage_program.ENGINE_SCENE_OPTIONS (the approved
+# r18 / r20 engine rules): activation_speed for the engine take rate and the r18 F4 cue fade expiry. source_lane_ends
+# (with byte_quantized_ramps) goes with compile_cues(loop0="clip_end"), and removal_hold is the caller's choice
+# (default off; on for 0550), so neither is in it. Not defaults, so a caller's output only changes when it opts in.
+ENGINE_MATERIAL_OPTIONS = {"activation_speed": True, "cue_fade_expiry": "dispatch_frame"}
 
 
 REMOVAL_HOLD_RULE = (
@@ -227,9 +241,10 @@ def _packed_byte(frames, values, modes, position):
     return trunc(value) & 255
 
 
-def _byte_ramp_pieces(channel, axis, event, take, duration, *, hold_end=False, speed=1):
+def _byte_ramp_pieces(channel, axis, event, take, duration, *, hold_end=False, speed=1, freeze=None):
     """Hold the byte of every 60 fps lane frame of one cue (see ``BYTE_RAMP_RULE``); ``hold_end`` keeps the take-end
-    byte of a one-shot event to its lane end instead of ending with the take."""
+    byte of a one-shot event to its lane end instead of ending with the take; from lane frame ``freeze`` on every
+    frame keeps that frame's byte (``TAKE_FREEZE_LANE_RULE``)."""
     start, phase = event["start"], event["clipIn"]
     stop = min(duration, start + event["duration"])
     take_duration = take["endFrame"] / take["fps"]
@@ -246,8 +261,9 @@ def _byte_ramp_pieces(channel, axis, event, take, duration, *, hold_end=False, s
         begin = start + frame / _LANE_FRAME_RATE
         if begin >= stop:
             break
-        local = Fraction(phase) + (Fraction(frame, _LANE_FRAME_RATE) * Fraction(speed) if speed != 1
-                                   else Fraction(frame, _LANE_FRAME_RATE))
+        played = frame if freeze is None else min(frame, freeze)
+        local = Fraction(phase) + (Fraction(played, _LANE_FRAME_RATE) * Fraction(speed) if speed != 1
+                                   else Fraction(played, _LANE_FRAME_RATE))
         if event["repeat"]:
             local %= period
         elif local >= period:
@@ -320,6 +336,31 @@ def _faded_alpha_pieces(channel, event, take, duration, rest, speed=1, expiry="n
         else:
             pieces.append((begin, end, value, 0.))
     return pieces
+
+
+def _freeze_frame(event, duration):
+    """The lane frame from which an event holds its frozen take time (``TAKE_FREEZE_LANE_RULE``), or None."""
+    if "freezeStart" not in event:
+        return None
+    start, freeze = event["start"], event["freezeStart"]
+    frame = round((freeze - start) * _LANE_FRAME_RATE)
+    clip_in = event["clipIn"] + event.get("speed", 1) * frame / _LANE_FRAME_RATE
+    if (type(freeze) not in (int, float) or not isfinite(freeze) or event["repeat"] is not True or frame < 1
+            or not isclose(freeze, start + frame / _LANE_FRAME_RATE, rel_tol=0., abs_tol=1e-9)
+            or not isclose(event.get("freezeClipIn", float("nan")), clip_in, rel_tol=0., abs_tol=1e-9)):
+        raise ValueError("Invalid SIFAC frozen take time.")
+    return frame if freeze < min(duration, start + event["duration"]) else None
+
+
+def _frozen_pieces(pieces, freeze, stop):
+    """Segment pieces cut at ``freeze`` and the value there held to ``stop`` (``TAKE_FREEZE_LANE_RULE``)."""
+    kept = [piece for piece in pieces if piece[0] < freeze]
+    if not kept:
+        raise ValueError("Invalid SIFAC frozen take time.")
+    begin, end, value, slope = kept[-1]
+    kept[-1] = (begin, min(end, freeze), value, slope)
+    held = value + slope * (min(end, freeze) - begin)
+    return [*kept, (freeze, stop, held, 0.)]
 
 
 def _fades(event, duration):
@@ -482,7 +523,11 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
     loop-mode 2 event first plays on to the end of its running cycle and holds the take-end value.
 
     ``cue_fade_expiry`` (default ``"next_frame"`` = the previous fade start): ``"dispatch_frame"`` applies
-    ``CUE_FADE_EXPIRY_RULE`` (r18 F4) to the ``source_lane_ends`` cue fade.
+    ``CUE_FADE_EXPIRY_RULE`` (r18 F4) to the ``source_lane_ends`` cue fade. ``ENGINE_MATERIAL_OPTIONS`` are the
+    options that go with ``sifac_stage_program.ENGINE_SCENE_OPTIONS``.
+
+    An event with ``freezeStart`` (``compile_cues(take_advance="engine")`` loop-mode 1/3 lanes) holds its frozen take
+    time from there to its lane end (``TAKE_FREEZE_LANE_RULE``).
     """
     if not 0 < duration <= 3600:
         raise ValueError("Invalid SIFAC native material program duration.")
@@ -528,6 +573,8 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
             next_start = next((later["start"] for later in program["events"][priority + 1:]
                                if later["take"] == event["take"] and later["start"] > event["start"]), None)
             event = _finish_cycle(event, take_duration, speed, next_start, duration)
+        freeze = _freeze_frame(event, duration)
+        frozen = {} if freeze is None else {"freeze": freeze}
         for name, prop, channel, constant in _event_properties(event, take):
             if channel is None:
                 pieces = [(event["start"], min(duration, event["start"] + event["duration"]), constant, 0.)]
@@ -542,9 +589,12 @@ def compile_native_material_curves(program, *, duration, byte_quantized_ramps=Fa
                     local = _local_segments(channel, values, fps, take_duration)
                 if local is None:
                     pieces = _byte_ramp_pieces(channel, _PROPERTIES[channel["code"]].index(prop), event, take,
-                                               duration, **({"hold_end": True} if clip_end else {}), **sped)
+                                               duration, **({"hold_end": True} if clip_end else {}), **sped, **frozen)
                 else:
                     pieces = _placed_segments(local, event, take_duration, duration, **sped)
+                    if frozen:
+                        pieces = _frozen_pieces(list(pieces), event["freezeStart"],
+                                                min(duration, event["start"] + event["duration"]))
                     if clip_end:
                         pieces = [*pieces, *_end_hold(channel, values, fps, event, take_duration, duration, **sped)]
             target = curves[name, prop]

@@ -96,6 +96,9 @@ class TakeAdvanceTests(unittest.TestCase):
             for before, after in zip(_events(plain, label), _events(advanced, label), strict=True):
                 self.assertEqual((after["start"], after["duration"]), (before["start"], before["duration"]))
                 self.assertEqual(after["values"].pop("takeAdvance"), 1 / 30)
+                frozen = {key: after["values"].pop(key) for key in ("windowMilliseconds", "windowStop", "freezeStart",
+                                                                     "freezeClipIn") if key in after["values"]}
+                self.assertEqual(len(frozen), 0 if label == "Ray" else 4)  # TAKE_FREEZE_RULE: loop modes 1/3
                 # loop 1/3: the carried phase + 2 (never in place of it); loop 0: 0 + 2 at every fire
                 self.assertAlmostEqual(after["values"].pop("clipIn"), before["values"].pop("clipIn") + 1 / 30,
                                        places=12)
@@ -121,12 +124,37 @@ class TakeAdvanceTests(unittest.TestCase):
         lanes = compile_cues(source, cues, **common, loop2="finish_cycle_hold", take_lengths={"min": 12.5, "max": 10.},
                              take_advance="engine")
         minimum, maximum = (_events(lanes, label) for label in ("Min", "Max"))
-        self.assertEqual([row["values"]["clipIn"] for row in minimum],
-                         [1 / 30, 1 / 30, float(Fraction(5) + 2 * _ADVANCE)])
+        # 1: fresh, 0 + 2. 2 (59.05 s): after the first run's clip end (26.233 s) it detached, so 0 + 2 again.
+        # 3 (74.05 s): before the second run's end (77.783 s) it is still attached; stop(1) + play keep t, so the
+        # carried 1/30 + 2 x 15 s = 5 + 1/30 s (302 clip frames) with no second advance (r20 A5).
+        self.assertEqual([row["values"]["clipIn"] for row in minimum], [1 / 30, 1 / 30, float(Fraction(5) + _ADVANCE)])
+        self.assertEqual(round(minimum[2]["values"]["clipIn"] * 60, 9), 302.)
         self.assertEqual(maximum[0]["values"]["clipIn"], 1 / 30)
         # A: 1/30 + 33.8 s of take time -> 2 cycles; finish 7.5 + (37.5 - 1/30) / 2.
         self.assertAlmostEqual(minimum[0]["values"]["cycleFinish"], 7.5 + (37.5 - 1 / 30) / 2, places=9)
+        self.assertAlmostEqual(minimum[1]["values"]["cycleFinish"], 59.05 + (37.5 - 1 / 30) / 2, places=9)
+        # The third run: 5 + 1/30 + 2 x 43.167 s -> 7 cycles; finish 74.05 + (100 - 5 - 1/30) / 2, past 97.5.
+        self.assertAlmostEqual(minimum[2]["values"]["cycleFinish"], 74.05 + (100 - 5 - 1 / 30) / 2, places=9)
+        self.assertEqual(minimum[2]["start"] + minimum[2]["duration"], 97.5)
         self.assertEqual({row["values"]["takeAdvance"] for row in minimum + maximum}, {1 / 30})
+        # Without the advance the carried phases are the same apart from the advance itself.
+        plain = _events(compile_cues(source, cues, **common, loop2="finish_cycle_hold",
+                                     take_lengths={"min": 12.5, "max": 10.}), "Min")
+        self.assertEqual([row["values"]["clipIn"] for row in plain], [0., 0., 5.])
+
+    def test_loop_mode_2_refires_at_the_clip_end(self):
+        """A re-fire exactly at the clip end catches the run still attached (dispatch before the stage update): t
+        wraps to 0 with no new advance; one frame later the run has detached and restarts at 0 + 2."""
+        cues = [_cue("Min", 1, "min", 3, 2)]
+        common = {**_ENGINE, "audio_lead": 0, "tempos": [(0, 468750)], "duration": 60,
+                  "loop2": "finish_cycle_hold", "take_lengths": {"min": 1.}, "take_advance": "engine"}
+        # 60 frames + 34 ms window from 1 s: 1/30 + 2 x 1.034 = 2.1013 s of take -> 2 cycles; finish 1 + (3 -
+        # 1/30) / 2 = 2.4833 s = frame 149.
+        for frame, expected in ((149, 0.), (150, 1 / 30), (148, 1 - 1 / 30)):
+            with self.subTest(frame=frame):
+                rows = _events(compile_cues(_timeline([(3, 1, [(60, 60, 3), (frame, 60, 3)])]), cues, **common))
+                self.assertAlmostEqual(rows[0]["values"]["cycleFinish"], 149 / 60, places=12)
+                self.assertAlmostEqual(rows[1]["values"]["clipIn"], expected, places=12)
 
     def test_kind3_ansk_clips_advance_and_anmt_clips_do_not(self):
         """r20 A5 K3 on a 3-frame window (a short cue: 34 ms, expiry update at lane frame ceil(2.04) - 1 = 2): the
@@ -154,6 +182,49 @@ class TakeAdvanceTests(unittest.TestCase):
                                                      anmt_takes=[]))
         self.assertEqual([row["values"]["clipIn"] for row in (first, second)], [1 / 30, 1 / 30])
         self.assertAlmostEqual(third["values"]["clipIn"], 1 / 30 + 2 * .5, places=12)
+
+
+class TakeFreezeTests(unittest.TestCase):
+    """TAKE_FREEZE_RULE (r20 A5 and its verifier V5/V6: the expiry update of a loop-mode 1/3 take does not advance)."""
+
+    CUES = [_cue("Scroll", 1, "scroll", 2, 1), _cue("Ray", 1, "ray", 3, 0)]
+
+    def compile(self, rows, **options):
+        return _events(compile_cues(_timeline([(3, 1, rows)]), self.CUES, **_ENGINE, take_advance="engine",
+                                    **options))
+
+    def test_the_frozen_time_and_pose(self):
+        scroll, ray = self.compile([(60, 120, 2), (60, 120, 3)])
+        # W = 2034 ms: expiry update kx = 122, so t = 2, 4, ..., 244 at lane frame 121, still 244 at 122 (2 x kx).
+        values = scroll["values"]
+        self.assertEqual((values["windowMilliseconds"], values["windowStop"]), (2034, 3.4 + 2.034))
+        self.assertAlmostEqual(values["freezeStart"], 3.4 + 121 / 60, places=12)
+        self.assertAlmostEqual(values["freezeClipIn"] * 60, 244, places=9)
+        self.assertEqual(round(values["freezeClipIn"] * 60), 2 * (ceil(2034 * 60 / 1000) - 1))
+        self.assertFalse({"windowMilliseconds", "freezeStart"} & ray["values"].keys())  # loop mode 0: no freeze
+        # A carried phase: the second activation freezes at its clipIn + 2 x (kx - 1); kx = 32 for 534 ms.
+        first, second = self.compile([(60, 120, 2), (200, 30, 2)])
+        self.assertAlmostEqual(second["values"]["freezeClipIn"] - second["values"]["clipIn"], 2 * 31 / 60, places=12)
+        # Without the advance (or the engine rate) there is no freeze value.
+        plain, = _events(compile_cues(_timeline([(3, 1, [(60, 120, 2)])]), self.CUES, **_ENGINE))
+        self.assertNotIn("freezeStart", plain["values"])
+        self.assertIn("r20 A5", program.TAKE_FREEZE_RULE)
+
+    def test_a_retrigger_by_the_expiry_update_never_freezes(self):
+        for clock, rows, frozen in (("nominal", [(60, 120, 2), (182, 30, 2)], False),  # 122 updates: kx 122
+                                    ("nominal", [(60, 120, 2), (183, 30, 2)], True),
+                                    ("btl_fire", [(61, 120, 2), (182, 30, 2)], False),  # 121.02 updates: kx 121
+                                    ("btl_fire", [(61, 120, 2), (183, 30, 2)], True)):
+            with self.subTest(clock=clock, retrigger=rows[1][0]):
+                first, second = self.compile(rows, clock=clock)
+                self.assertEqual("freezeStart" in first["values"], frozen)
+                self.assertEqual("freezeClipIn" in first["values"], frozen)
+                self.assertIn("windowMilliseconds", first["values"])
+                self.assertIn("freezeStart", second["values"])
+        # A duration that ends the lane before the freeze leaves it out.
+        early, = _events(compile_cues(_timeline([(3, 1, [(60, 120, 2)])]), self.CUES,
+                                      **{**_ENGINE, "duration": 3.4 + 120 / 60}, take_advance="engine"))
+        self.assertNotIn("freezeStart", early["values"])
 
 
 class Kind3ExpiryAndLightTests(unittest.TestCase):
@@ -185,6 +256,33 @@ class Kind3ExpiryAndLightTests(unittest.TestCase):
         self.assertNotIn("fadeClipIn", first["values"])  # stop(1) by the re-trigger: no fade
         with self.assertRaisesRegex(ValueError, "inside its fade-out"):
             self.compile([(60, 120, 3), (183, 30, 3)], anmt_takes=[])
+
+    def test_btl_fire_retriggers_are_decided_by_their_update(self):
+        """clock='btl_fire': 0xc3a70(61) = 1016 < the 1017 ms dispatch, so W = 1016 + 2000 - 1017 + 34 = 2033 ms and
+        the expiry update is 121. Frame 182 fires at 3034 ms, 2017 ms (121.02 updates) later: by the expiry update,
+        so the run carries, although 3034 ms is 0.33 ms after the expiry frame's time; frame 183 is inside the
+        fade."""
+        first, second = self.compile([(61, 120, 3), (182, 30, 3)], anmt_takes=[], clock="btl_fire")
+        self.assertEqual((first["values"]["windowMilliseconds"], first["values"]["fadeStartFrame"]), (2033, 121))
+        self.assertGreater(second["start"], first["start"] + 121 / 60)  # after the expiry frame's time
+        self.assertNotIn("fadeClipIn", first["values"])
+        self.assertAlmostEqual(second["values"]["clipIn"], 2 * 2.017, places=12)
+        with self.assertRaisesRegex(ValueError, "inside its fade-out"):
+            self.compile([(61, 120, 3), (183, 30, 3)], anmt_takes=[], clock="btl_fire")
+        # After the stop (expiry 121 + 8 fade frames) the run restarts at 0.
+        _, late = self.compile([(61, 120, 3), (190, 30, 3)], anmt_takes=[], clock="btl_fire")
+        self.assertEqual(late["values"]["clipIn"], 0.)
+        # The light keys: the re-trigger keeps the lights at 1.0 (not 0.9975 from a cut 0.33 ms into the fade).
+        first, second = self.compile([(61, 120, 3), (182, 30, 3)], self.BARE, clock="btl_fire")
+        keys = first["values"]["fadeValueKeys"]
+        self.assertEqual([value for _, value in keys], [1., 1.])
+        self.assertEqual([round(time, 12) for time, _ in keys], [3.417, 5.434])
+        self.assertEqual(first["values"]["lightsEndRule"], "restarted")
+        # Inside the fade the cut key holds the value of its update (lane frame 125: 1 - 4/8) at the onset.
+        first, second = self.compile([(61, 120, 3), (186, 30, 3)], self.BARE, clock="btl_fire")
+        self.assertEqual([value for _, value in first["values"]["fadeValueKeys"]], [1., 1., .875, .75, .625, .5])
+        self.assertAlmostEqual(first["values"]["fadeValueKeys"][-1][0], second["start"], places=12)
+        self.assertIn("_update_offset", program.KIND3_FADE_RULE)
 
     def test_light_values_play_fade_and_off(self):
         for cues in (self.CUE, self.BARE):
@@ -552,6 +650,46 @@ class RebuildSongEndingTests(unittest.TestCase):
                                                                                      appeal_frame=appeal))
                        if row["values"]["sourceFrame"] < switch]
             self.assertEqual(sorted(default), sorted(success))
+
+    def engine_options(self, song):
+        """ENGINE_SCENE_OPTIONS with the source lane and kind-3 rules, their take data from the motion entries."""
+        _, entries, _ = self.stages[_REBUILD[song]]
+        rows = {program._take_name(row["name"]): row for row in entries
+                if row["name"].casefold().endswith(".bmarc") and row["fps"]}
+        return {**program.ENGINE_SCENE_OPTIONS, "loop0": "clip_end", "loop2": "finish_cycle_hold",
+                "take_lengths": {name: row["endFrame"] / row["fps"] for name, row in rows.items()},
+                "kind3": "fade_driven", "anmt_takes": [name for name, row in rows.items() if "ANMT" in row["chunks"]],
+                "take_fps": {name: row["fps"] for name, row in rows.items()},
+                "take_end_frames": {name: row["endFrame"] for name, row in rows.items()}}
+
+    def test_the_engine_scene_options_with_each_ending(self):
+        """The whole approved rule set (ENGINE_SCENE_OPTIONS, clip_end / finish_cycle_hold lanes, fade-driven kind
+        3) compiles the 4 rebuild songs with either ending: the switch frame, (3, 2) only from it on in the success
+        ending, the groups each ending plays from the switch, the take advance on every take activation and the
+        carried loop-mode 2 phase of 0510 flagmove_min (2, 2, then 302 clip frames: r20 A5, no second advance)."""
+        expected = {"0510": (4218, 4218, {3, 4}, {3, 4}), "0540": (4608, 4608, {1, 4}, {1, 5}),
+                    "0550": (5056, 5056, {1, 2, 3, 4}, {1, 2, 3, 5}), "0340": (6231, 6256, {0, 2, 5}, {0, 2, 4})}
+        for song, (appeal, switch, won, lost) in expected.items():
+            for ending, groups in (("success", won), ("fail", lost)):
+                with self.subTest(song=song, ending=ending):
+                    rows = _events(self.compile(song, ending=ending, appeal_frame=appeal, **self.engine_options(song)))
+                    self.assertEqual({row["values"]["endingSwitchFrame"] for row in rows}, {switch})
+                    after = [row for row in rows if row["values"]["sourceFrame"] >= switch]
+                    self.assertEqual({row["values"]["gimmickGroup"] for row in after}, groups)
+                    self.assertEqual({tuple(row["values"]["sourceTrack"]) for row in after},
+                                     {(3, 2) if ending == "success" else (3, 1)})
+                    self.assertEqual({tuple(row["values"]["sourceTrack"]) for row in rows
+                                      if row["values"]["sourceFrame"] < switch}, {(3, 1)})
+                    takes = [row for row in rows if "animationTake" in row["values"]]
+                    self.assertTrue(takes)
+                    self.assertEqual({row["values"]["takeAdvance"] for row in takes}, {1 / 30})
+                    if song == "0510":
+                        flag = [row["values"]["clipIn"] for row in rows if row["label"] == "flagmove_min"]
+                        self.assertEqual([round(value * 60, 9) for value in flag], [2., 2., 302.])
+                    if song == "0540":
+                        self.assertEqual(ending == "success",
+                                         "004_mot_balloon" in {row["values"]["animationTake"] for row in takes})
+        self.assertNotIn("ending", program.ENGINE_SCENE_OPTIONS)  # the caller chooses the ending (D01: success)
 
 
 _EBOOT = os.environ.get("SIFAC_TEST_EBOOT")
