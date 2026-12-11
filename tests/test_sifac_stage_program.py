@@ -38,7 +38,7 @@ class SifacStageProgramTests(unittest.TestCase):
                 {"name": "Alternate", "kind": 1, "index": None, "attachment": None, "clip": "Source take",
                  "unknownIds": [0, 4, -1], "loopMode": 1}]
         track, laser = compile_cues(source, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture",
-                                    duration=10, take_names=["Source take"])
+                                    duration=10, take_names=["Source take"], motion_entries=["Source take"])
         first, second = track["events"]
         self.assertEqual((first["start"], first["duration"]), (0, 4.4))
         self.assertEqual(second["start"], 4.4)
@@ -58,7 +58,7 @@ class SifacStageProgramTests(unittest.TestCase):
                 {"name": "Scroll", "kind": 1, "index": None, "attachment": None, "clip": "Scroll take",
                  "unknownIds": [0, 2, -1], "loopMode": 1}]
         common = {"audio_lead": 2400, "tempos": [(0, 300000)], "source_id": "fixture", "duration": 30,
-                  "take_names": ["Ray take", "Scroll take"]}
+                  "take_names": ["Ray take", "Scroll take"], "motion_entries": ["Ray take", "Scroll take"]}
         window, = compile_cues(source, cues, **common)[:1]
         default = compile_cues(source, cues, **common)
         self.assertEqual(compile_cues(source, cues, **common, loop0="window"), default)
@@ -89,7 +89,7 @@ class SifacStageProgramTests(unittest.TestCase):
         cues = [{"name": "Ray", "kind": 1, "index": None, "attachment": None, "clip": "Ray take",
                  "unknownIds": [0, 2, -1], "loopMode": 0}]
         common = {"audio_lead": 2400, "tempos": [(0, 300000)], "source_id": "fixture", "duration": 30,
-                  "take_names": ["Ray take"]}
+                  "take_names": ["Ray take"], "motion_entries": ["Ray take"]}
         source = _timeline([[(60, 120, 2)]])
         with self.assertRaisesRegex(ValueError, "loop-mode 0 lane rule"):
             compile_cues(source, cues, **common, loop0="hold")
@@ -113,7 +113,7 @@ class SifacStageProgramTests(unittest.TestCase):
                 {"name": "Max", "kind": 1, "index": None, "attachment": None, "clip": "max",
                  "unknownIds": [-1, 4, -1], "loopMode": 2}]
         common = {"audio_lead": 3750, "tempos": [(0, 468750)], "source_id": "fixture", "duration": 97.5,
-                  "take_names": ["min", "max"]}
+                  "take_names": ["min", "max"], "motion_entries": ["min", "max"]}
         default = compile_cues(source, cues, **common)
         self.assertFalse(any("animationTake" in row["values"] for lane in default for row in lane["events"]))
         self.assertEqual(compile_cues(source, cues, **common, loop2="lane"), default)
@@ -140,7 +140,8 @@ class SifacStageProgramTests(unittest.TestCase):
         cues = [{"name": "Flag", "kind": 1, "index": None, "attachment": None, "clip": "flag",
                  "unknownIds": [0, 2, -1], "loopMode": 2}]
         lane, = compile_cues(source, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
-                             take_names=["flag"], loop2="finish_cycle_hold", take_lengths={"flag": 1.})
+                             take_names=["flag"], motion_entries=["flag"], loop2="finish_cycle_hold",
+                             take_lengths={"flag": 1.})
         rows = [(round(row["start"], 9), round(row["start"] + row["duration"], 9), round(row["values"]["clipIn"], 9))
                 for row in lane["events"]]
         # B: phase 0.8, window 0.534 -> t 1.334 -> finishes at 5.2 + 1.2 = 6.4; C at 12.4 starts at the cycle start
@@ -149,13 +150,14 @@ class SifacStageProgramTests(unittest.TestCase):
         boundary = _timeline([[(60, 88, 2)]])  # window 1466 + 34 ms on a 0.75 s take: expiry on a cycle boundary
         with self.assertRaisesRegex(ValueError, "cycle boundary"):
             compile_cues(boundary, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
-                         take_names=["flag"], loop2="finish_cycle_hold", take_lengths={"flag": .75})
+                         take_names=["flag"], motion_entries=["flag"], loop2="finish_cycle_hold",
+                         take_lengths={"flag": .75})
         with self.assertRaisesRegex(ValueError, "loop-mode 2 lane rule"):
             compile_cues(boundary, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
-                         take_names=["flag"], loop2="repeat", take_lengths={"flag": 1.})
+                         take_names=["flag"], motion_entries=["flag"], loop2="repeat", take_lengths={"flag": 1.})
         with self.assertRaisesRegex(ValueError, "length of every stage take"):
             compile_cues(boundary, cues, audio_lead=2400, tempos=[(0, 300000)], source_id="fixture", duration=30,
-                         take_names=["flag"], loop2="finish_cycle_hold")
+                         take_names=["flag"], motion_entries=["flag"], loop2="finish_cycle_hold")
 
     def test_source_score_uses_channel_one_lead_and_integrated_tempo(self):
         data = bytes(32) + struct.pack("<HH7I", 1, 2, 0, 300000, 0, 0, 0, 0, 0)
@@ -172,7 +174,7 @@ class ShortCueThresholdTests(unittest.TestCase):
 
     def windows(self, rows, tempos):
         lane, = compile_cues(_timeline([rows]), self.CUES, audio_lead=0, tempos=tempos, source_id="fixture",
-                             duration=600, take_names=["glow"])
+                             duration=600, take_names=["glow"], motion_entries=["glow"])
         return [round(row["duration"], 9) for row in lane["events"]]
 
     def test_a_later_tempo_change_does_not_move_the_threshold(self):
@@ -247,7 +249,7 @@ class NoStageCueOutcomeTests(unittest.TestCase):
     """compile_cues raises NoStageCues (a ValueError) with the reason a caller ledgers."""
 
     COMMON = {"audio_lead": 2400, "tempos": [(0, 300000)], "source_id": "fixture", "duration": 10,
-              "take_names": ["glow"]}
+              "take_names": ["glow"], "motion_entries": ["glow"]}
 
     def outcome(self, rows, cues, **options):
         with self.assertRaises(sifac_stage_program.NoStageCues) as caught:
@@ -389,7 +391,7 @@ class SourceUnitCommandTests(unittest.TestCase):
             lengths = {row["name"][:-len(".bmarc")]: row["endFrame"] / row["fps"] for row in entries
                        if row["name"].endswith(".bmarc") and row["fps"] and row["endFrame"]}
             common = {"audio_lead": lead, "tempos": tempos, "source_id": stage, "duration": 3600,
-                      "take_names": sorted(lengths)}
+                      "take_names": sorted(lengths), "motion_entries": entries}
             try:
                 default = compile_cues(raw, cues, **common)
             except sifac_stage_program.NoStageCues:

@@ -203,7 +203,9 @@ class SourceRemovalHoldTests(unittest.TestCase):
         duration = 5_540_153 / 48_000
         names = {take.name for take in stage["motionTakes"]} | {take["name"] for take in stage["materialTakes"]}
         tracks = sifac_stage_program.compile_cues(timeline, stage["sourceCues"], audio_lead=lead, tempos=tempos,
-                                                  source_id="st001", duration=duration, take_names=names)
+                                                  source_id="st001", duration=duration, take_names=names,
+                                                  motion_entries=sifac_stage_source.read_motion_entries(
+                                                      Path(_PACS) / "st001.pac"))
         program = compile_program(stage["sourceMaterialEmission"], stage["materialTakes"], tracks, palette=palette,
                                   controller_palette=[9, 9], scene_mode=0)
         default = {(row["material"], row["property"]): row["keys"]
