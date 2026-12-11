@@ -139,6 +139,25 @@ class GazeOptionTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Member1 to Member12"):
                 eyes.gaze_cues(timeline, member_targets=bad, **clock)
 
+    def test_look_targets_are_chara_track_ids_resolved_through_the_cast(self):
+        # Song 0230 has cast [9, 7] (chara 9 in slot 1, chara 7 in slot 2); its op 21 rows target 7 and 9, the
+        # charas' facial track IDs, not slots 1 and 2.
+        members = eyes.cast_look_targets([9, 7], {1: 1, 2: 2})
+        self.assertEqual(members, {9: 1, 7: 2})
+        first = {"id": 9, "events": [_look(0, 0, 60, 1, target=7), _look(1, 60, 60, 1, target=9),
+                                     _look(2, 120, 60, 1, target=0), _look(3, 180, 60, 1, target=2)]}
+        cues, coverage = eyes.gaze_cues(first, audio_lead=0, duration=9., member_targets=members)
+        # 9 is the performer's own track and 0 falls back to it (0x9c64a); 2 is not in this cast.
+        self.assertEqual([(c["sourceEvent"], c["target"]) for c in cues], [(0, 2)])
+        self.assertEqual((coverage["memberCommands"], coverage["unsupportedCommands"]), (1, 3))
+        # Aqours and Saint Snow: charas 11 to 19 are tracks 1 to 9, charas 21 and 22 are tracks 10 and 11. The
+        # slot map is the caller's; a slot left out stays unmapped.
+        self.assertEqual(eyes.cast_look_targets([21, 11, 22], {1: 3, 3: 1}), {10: 3, 11: 1})
+        for cast, slots in (([], {}), ([9, 9], {1: 1}), ([1, 11], {1: 1}), ([10], {1: 1}), ([9, 7], {3: 1}),
+                            ([9, 7], {1: 13}), ([9, 7], {True: 1}), ([9, 7], [(1, 1)]), ((9,) * 13, {})):
+            with self.subTest(cast=cast, slots=slots), self.assertRaises(ValueError):
+                eyes.cast_look_targets(cast, slots)
+
     def test_lower_diagonals_become_two_overlapping_direction_clips(self):
         timeline = {"events": [_look(0, 0, 60, 2, 3), _look(1, 60, 60, 2, 5), _look(2, 120, 60, 2, 4)]}
         cues, coverage = eyes.gaze_cues(timeline, audio_lead=0, duration=9., lower_diagonals=True)

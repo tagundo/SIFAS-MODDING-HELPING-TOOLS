@@ -5,7 +5,7 @@ from hashlib import sha256
 from heapq import heappop, heappush
 import math
 
-from . import mv_studio_timeline
+from . import mv_studio_timeline, sifac_performer_lanes
 from .sifac_native_face import gaze_speed
 
 
@@ -116,6 +116,25 @@ def _member_targets(member_targets):
                    for key, value in member_targets.items())):
         raise ValueError("Map each SIFAC look target (facial track ID 1 to 11) to a SIFAS Member1 to Member12 target.")
     return dict(member_targets)
+
+
+def cast_look_targets(cast, slot_members):
+    """gaze_cues ``member_targets`` for a song: {looked-at chara's facial track ID: SIFAS MemberN}.
+
+    ``cast`` lists the song's chara IDs by formation slot (s_music_datas +0x1C, slot 1 first). ``slot_members``
+    is the caller's {formation slot: SIFAS MemberN} map; whether MemberN is formation slot N is unverified, so
+    it is not assumed. Slots missing from ``slot_members`` stay unmapped.
+    """
+    if not isinstance(cast, (list, tuple)) or not 0 < len(cast) <= 12 or len(set(cast)) != len(cast):
+        raise ValueError("Choose the song cast: up to 12 distinct SIFAC chara IDs by formation slot.")
+    tracks = [sifac_performer_lanes.performer_lanes(chara)[0] for chara in cast]
+    if len(set(tracks)) != len(tracks):
+        raise ValueError("Two charas of the cast share a facial track ID.")
+    if (not isinstance(slot_members, dict)
+            or any(type(slot) is not int or not 1 <= slot <= len(cast) or type(member) is not int
+                   or member not in _MEMBER_TARGETS for slot, member in slot_members.items())):
+        raise ValueError("Map formation slots of the cast to SIFAS Member1 to Member12 targets.")
+    return {tracks[slot - 1]: member for slot, member in slot_members.items()}
 
 
 def _spans(segments):
@@ -235,9 +254,13 @@ def gaze_cues(timeline, *, audio_lead, duration, weights=False, member_targets=N
       eye angle by value / 100, 0xb9c80 -> eye +0x60; SIFAS caps a target's rate at 1.0, so values above 100 are
       clamped). Outside op 22 windows the weight is 1.0, as at an op 22 end.
     - ``member_targets``: {SIFAC look target: SIFAS GazingTarget MemberN} for op 21 lookType 1. The look target is
-      the looked-at performer's facial track ID (lane - 1; 0x9c634 -> 0x1eae0). Whether SIFAS MemberN is formation
-      slot N is unverified, so the caller states the map. Unmapped targets and the performer's own track stay
-      unsupported.
+      the looked-at chara's facial track ID (its lane - 1, sifac_performer_lanes), not a formation slot: 0x9c634
+      passes it to 0x1eae0, which turns a track ID into the chara ID for the song's group. So the map is keyed
+      by track ID and has to go through the song cast to reach the looked-at performer's formation slot;
+      cast_look_targets builds it from the cast and an explicit {formation slot: MemberN} map, because whether
+      SIFAS MemberN is formation slot N is unverified. Unmapped targets and the performer's own track stay
+      unsupported, and so does look target 0: 0x1eae0 returns 0 for it and the eboot retries with the
+      performer's own track (0x9c64a-0x9c657), so it is a look at itself.
     - ``lower_diagonals``: directions 3 and 5 become two overlapping SIFAS clips (Left + Down, Down + Right).
       SIFAS keeps at most two gaze targets per member per frame, so such a pair is never crossfaded.
     - ``speed``: approximate the source exponential gaze smoothing (cur += (target - cur) * speed per update,
