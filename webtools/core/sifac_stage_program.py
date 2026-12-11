@@ -1,12 +1,13 @@
 """Compile verified PS4 SIFAC stage group commands on the soundtrack clock."""
 from fractions import Fraction
-from math import ceil, floor, isfinite
+from math import floor, isfinite
 import re
 from struct import Struct
 
 from . import sifac_stage_source, sifac_stage_timeline
 # ENGINE_TAKE_ADVANCE_RULE is re-exported next to this module's other rule texts.
-from .sifac_stage_engine_rules import ENGINE_TAKE_ADVANCE_RULE, engine_take_advance  # noqa: F401
+from .sifac_stage_engine_rules import (ENGINE_TAKE_ADVANCE_RULE, engine_expiry_update,  # noqa: F401
+                                       engine_take_advance, takes_engine_advance)
 
 
 _SCORE_HEADER = Struct("<4s7I")
@@ -789,7 +790,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
                     if take_advance != "none":
                         values["takeAdvance"] = float(advance)
                     if take_advance != "none" and mode:  # TAKE_FREEZE_RULE
-                        expiry = ceil(Fraction(window_ms * _FPS, 1000)) - 1
+                        expiry = engine_expiry_update(window_ms)
                         if expiry < 1:
                             raise ValueError("A SIFAC stage cue window expires on its dispatch update, which the "
                                              "take freeze rule does not model.")
@@ -851,7 +852,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
                     values.update(_kind3_values(take, mode, ordinal, onset, exact_onset, window_ms, fades,
                                                 anmt=anmt, fps=take_fps.get(take), end=take_end_frames.get(take),
                                                 advance=advance))
-                    if take_advance != "none" and not anmt:
+                    if take_advance != "none" and takes_engine_advance(kind, anmt=anmt):
                         values["takeAdvance"] = float(advance)
             if kind == 3 and kind3 != "none":
                 lights[ordinal] = _kind3_light_values(values, onset, exact_onset, window_ms)
@@ -866,7 +867,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
 
 def _kind3_light_values(values, onset, exact_onset, window_ms):
     """Write the ``KIND3_LIGHT_RULE`` values of one kind-3 activation; return its exact keys for a later cut."""
-    expiry = ceil(Fraction(window_ms * _FPS, 1000)) - 1
+    expiry = engine_expiry_update(window_ms)
     keys = [(exact_onset, Fraction(1))] + [
         (exact_onset + Fraction(expiry + step, _FPS), 1 - Fraction(step, FADE_OUT_FRAMES))
         for step in range(FADE_OUT_FRAMES + 1)]
@@ -960,7 +961,7 @@ def _kind3_values(take, mode, ordinal, onset, exact_onset, window_ms, fades, *, 
         raise ValueError("The kind-3 fade-driven clips need the end frame of every stage take.")
     fps, end = Fraction(fps), Fraction(end)
     window = Fraction(window_ms, 1000)
-    expiry = ceil(window * _FPS) - 1  # the expiry update, counted from the dispatch frame (r18 F4)
+    expiry = engine_expiry_update(window_ms)  # counted from the dispatch frame (ENGINE_EXPIRY_RULE, r18 F4)
     count = FADE_OUT_FRAMES
     if anmt:
         clip_in, run_speed = 1 / fps, Fraction(0)

@@ -19,7 +19,8 @@ from struct import Struct, pack, unpack, unpack_from
 from . import sifac_stage_cues, sifac_stage_source, sifac_stage_timeline
 from . import sifac_stage_program
 from .sifac_stage_emission import _palette_index
-from .sifac_stage_engine_rules import ENGINE_TAKE_ADVANCE_FRAMES, engine_take_advance
+from .sifac_stage_engine_rules import (engine_expiry_update, engine_take_advance, engine_take_advance_frames,
+                                       takes_engine_advance)
 from .sifac_stage_program import (CLIP_LOOKUP_RULES, ENGINE_SPEED, KIND3_RULES, RATE_RULES, _controller_advance,
                                   _take_name, motion_entry_names, resolve_engine_clip)
 
@@ -96,7 +97,7 @@ DISPATCH_MODEL_RULE = (
     "clip advance) in the dispatch iteration, because the dispatch (bucket 0) precedes 0x237900 (bucket 1) in the "
     "same phase-1 pass, so the window expires at update ceil(W * 60) - 1 counted from the dispatch frame (the "
     "assumption of the r13 K11/K13 worked examples); 'next_frame' (kept as an option) runs it one 60 Hz frame later, "
-    "the ceil(W * 60) convention of compile_cues' KIND3_FADE_RULE, which r18 F4 found one frame late. It moves only "
+    "the ceil(W * 60) convention compile_cues' KIND3_FADE_RULE used before r18 F4, which F4 found one frame late. It moves only "
     "the kind-3 values. When W * 60 is a whole number (a window of win + 34 ms with win = 16 mod 50) the real dt of "
     "16666/16667 us can move the expiry by one update (F4 verifier); the keys use the ideal dt")
 HOLD_RULE = (
@@ -687,7 +688,7 @@ def _kind3_updates(window_us, fade_out):
     """(expiry update, stop update) of a kind-3 activation (``KIND3_RULE``): the window us minus one ideal dt per
     update reaches <= 0 at update ceil(window * 60 / 1e6) - 1 (r13 K11); the state-3 handler stops the gimmick
     fadeOut updates later (the next update when fadeOut is 0)."""
-    expiry = math.ceil(Fraction(window_us * _FPS, 1_000_000)) - 1
+    expiry = engine_expiry_update(Fraction(window_us) / 1000)  # sifac_stage_engine_rules.ENGINE_EXPIRY_RULE
     return expiry, expiry + (int(fade_out) if fade_out else 1)
 
 
@@ -923,9 +924,9 @@ def _kind3_life(values, writes, cue, take, mode, ordinal, nominal, delay, window
     runs[ordinal] = {"dispatch": dispatch, "clipIn": clip_in, "speed": speed, "cut": None,
                      "expiry": dispatch + Fraction(expiry + shift, _FPS), "stop": life["stop"]}
     start = clip_in / fps
-    if advance:
+    if advance and takes_engine_advance(3, anmt=anmt):
         start += engine_take_advance(speed, fps=fps)
-        values["takeAdvanceFrames"] = float(ENGINE_TAKE_ADVANCE_FRAMES * speed)
+        values["takeAdvanceFrames"] = float(engine_take_advance_frames(speed))
     values.update(animationTake=take, repeat=mode != 0, kind3Clip="run_then_fade",
                   speed=float(ENGINE_SPEED * speed), clipIn=float(start), fadeClipIn=fade)
     return life
@@ -955,7 +956,7 @@ def _sub_animation(values, writes, cue, kind, resolve, factor, *, advance, engin
                   subAnimationSpeed=factor * values["gimmickSpeed"])
     if advance:
         values.update(subAnimationClipIn=float(engine_take_advance(values["gimmickSpeed"])),
-                      subAnimationAdvanceFrames=float(ENGINE_TAKE_ADVANCE_FRAMES * Fraction(values["gimmickSpeed"])))
+                      subAnimationAdvanceFrames=float(engine_take_advance_frames(values["gimmickSpeed"])))
     return True
 
 
@@ -1210,7 +1211,7 @@ def compile_unit_cues(raw, cues, *, audio_lead, tempos, source_id, duration, tak
                     values["speed"] = factor * values["gimmickSpeed"]
                 if advance:  # TAKE_ADVANCE_RULE: on top of the carried phase (frozen at expiry, r20 A5)
                     values["clipIn"] += float(engine_take_advance(values["gimmickSpeed"]))
-                    values["takeAdvanceFrames"] = float(ENGINE_TAKE_ADVANCE_FRAMES * Fraction(values["gimmickSpeed"]))
+                    values["takeAdvanceFrames"] = float(engine_take_advance_frames(values["gimmickSpeed"]))
             elif kind in take_kinds and take is not None:
                 values["outcomes"].append({"type": "loop_mode_2_take_lane_only"})
             elif kind in take_kinds and cue["clip"]:

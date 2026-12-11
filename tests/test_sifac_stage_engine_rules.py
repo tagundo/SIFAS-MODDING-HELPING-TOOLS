@@ -75,6 +75,33 @@ class EngineRulesModuleTests(unittest.TestCase):
             self.assertIn(fragment, text)
         self.assertIs(program.engine_take_advance, rules.engine_take_advance)
 
+    def test_window_expiry_update(self):
+        """ENGINE_EXPIRY_RULE (r18 F4, r20 A5/V6): ceil(W x 60 / 1000) - 1 updates after the dispatch update."""
+        for window_ms, expiry in ((2034, 122), (2033, 121), (34, 2), (35, 2), (50, 2), (2000, 119), (16, 0),
+                                  (Fraction(100, 3), 1), (2034.0, 122)):
+            with self.subTest(window_ms=window_ms):
+                self.assertEqual(rules.engine_expiry_update(window_ms), expiry)
+        for window_ms in (float("nan"), float("inf"), "2034", None, True):
+            with self.subTest(window_ms=window_ms), self.assertRaisesRegex(ValueError, "gimmick window"):
+                rules.engine_expiry_update(window_ms)
+        for fragment in ("r18 F4", "r20 A5", "V6", "ceil(W x 60) - 1", "not modelled"):
+            self.assertIn(fragment, rules.ENGINE_EXPIRY_RULE)
+
+    def test_both_compilers_use_the_one_helper_module(self):
+        """The scene and unit compilers share sifac_stage_engine_rules; neither keeps its own copy of a rule."""
+        from webtools.core import sifac_stage_unit_program as unit
+        for name in ("engine_take_advance", "engine_expiry_update", "takes_engine_advance"):
+            with self.subTest(name=name):
+                self.assertIs(getattr(program, name), getattr(rules, name))
+        for name in ("engine_take_advance", "engine_take_advance_frames", "engine_expiry_update",
+                     "takes_engine_advance"):
+            with self.subTest(name=name):
+                self.assertIs(getattr(unit, name), getattr(rules, name))
+        text = rules.ENGINE_TAKE_ADVANCE_RULE
+        for fragment in ("r20 C1-C3", "r20 A9", "not yet one rule in the two compilers", "TAKE_FREEZE_RULE"):
+            self.assertIn(fragment, text)
+        self.assertIn("ENGINE_TAKE_ADVANCE_RULE", unit.TAKE_ADVANCE_RULE)
+
 
 class TakeAdvanceTests(unittest.TestCase):
     """take_advance='engine' (ENGINE_TAKE_ADVANCE_RULE, r18 F5 / r20 section 3)."""
