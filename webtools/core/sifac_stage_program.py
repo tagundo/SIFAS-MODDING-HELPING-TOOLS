@@ -138,14 +138,30 @@ def short_cue_threshold(tempos):
     return tempos[0][1] * _FPS // 4_000_000
 
 
-def resolve_engine_clip(clip, entries, *, kind):
-    """The motion archive entry the engine plays for a record's clip string (``CLIP_LOOKUP_RULE``), or None.
+def motion_entry_names(entries):
+    """The motion archive entry names, in archive order, of ``entries``: names, or the rows of
+    ``sifac_stage_source.read_motion_entries`` (``{"name", ...}``). Anything else is refused, so a row is never
+    matched as a dict (``name in row`` would test its keys and silently resolve nothing)."""
+    if entries is None or isinstance(entries, (str, bytes, set, frozenset, dict)):
+        raise ValueError("The engine clip lookup needs the stage's motion archive entry names in archive order.")
+    names = []
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else entry
+        if type(name) is not str:
+            raise ValueError("The engine clip lookup needs the stage's motion archive entry names in archive order.")
+        names.append(name)
+    return names
 
-    ``entries`` are the motion archive entry names in archive order (``sifac_stage_source.read_motion_entries``).
+
+def resolve_engine_clip(clip, entries, *, kind):
+    """The motion archive entry name the engine plays for a record's clip string (``CLIP_LOOKUP_RULE``), or None.
+
+    ``entries`` are the stage's motion archive entries in archive order: their names, or the rows of
+    ``sifac_stage_source.read_motion_entries`` (``motion_entry_names``).
     """
+    entries = motion_entry_names(entries)
     if not clip:
         return None
-    entries = list(entries)
     for name in ([clip + "04"] if kind == 3 and len(clip.encode("utf-8")) <= 0x3C else []) + [clip]:
         found = next((entry for entry in entries if name in entry), None)
         if found is not None:
@@ -164,10 +180,13 @@ def engine_clip_rate(cue, entries):
     3). Kind 3: ``"fade"`` when the clip has an ANMT block (its time is the fade value) and ``"double_then_fade"`` for
     an ANSK-only clip (2x in state 1, fade value in state 3).
     """
+    entries = list(entries)
+    if not all(isinstance(row, dict) and "chunks" in row for row in entries):
+        raise ValueError("The engine clip rate needs the stage's motion archive rows (read_motion_entries).")
     if not cue.get("clip") or cue["kind"] == 2:
         return "no_controller"
     rows = {row["name"]: row for row in entries}
-    entry = resolve_engine_clip(cue["clip"], [row["name"] for row in entries], kind=cue["kind"])
+    entry = resolve_engine_clip(cue["clip"], entries, kind=cue["kind"])
     if entry is None:
         return "no_controller"
     if cue["kind"] != 3:
@@ -201,8 +220,9 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
     Kind-3 activations whose clip resolves to a take gain ``kind3Clip`` (``"not_modelled"`` unless ``kind3``).
 
     ``clip_lookup`` (default ``"exact"`` = the previous behaviour, ``clip in take_names``): ``"engine"`` resolves a
-    clip with ``resolve_engine_clip`` (``CLIP_LOOKUP_RULE``) against ``motion_entries``, the motion archive entry
-    names in archive order; ``take_names`` keeps its meaning (the takes the caller can play).
+    clip with ``resolve_engine_clip`` (``CLIP_LOOKUP_RULE``) against ``motion_entries``, the motion archive entries
+    in archive order (their names or the ``sifac_stage_source.read_motion_entries`` rows, ``motion_entry_names``);
+    ``take_names`` keeps its meaning (the takes the caller can play).
 
     ``kind3`` (default ``"none"``; only with ``rate="engine_double"``): ``"fade_driven"`` gives kind-3 records whose
     clip resolves to a take the activations of ``KIND3_FADE_RULE``. It needs ``anmt_takes`` (the take names with an
@@ -220,8 +240,8 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
         raise ValueError("Choose a supported SIFAC gimmick clip lookup rule.")
     if kind3 not in KIND3_RULES:
         raise ValueError("Choose a supported SIFAC kind-3 clip rule.")
-    if clip_lookup == "engine" and (motion_entries is None or isinstance(motion_entries, (str, set, frozenset))):
-        raise ValueError("The engine clip lookup needs the stage's motion archive entry names in archive order.")
+    if clip_lookup == "engine":
+        motion_entries = motion_entry_names(motion_entries)
     if kind3 != "none" and (rate != "engine_double" or anmt_takes is None or take_fps is None):
         raise ValueError("The kind-3 fade-driven clips need the engine take rate, the ANMT takes and the take frame "
                          "rates.")
@@ -248,8 +268,6 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
 
     lanes, active, phases, anim, fades = {}, {}, {}, {}, {}
     take_names = set(take_names)
-    if clip_lookup == "engine":
-        motion_entries = list(motion_entries)
     if kind3 != "none":
         anmt_takes = set(anmt_takes)
     take_kinds = (1, 4) if engine else (1,)

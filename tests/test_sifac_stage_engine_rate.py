@@ -269,9 +269,27 @@ class EngineClipLookupTests(unittest.TestCase):
         lane, = compile_cues(source, cues, **{**takes, "take_names": ["019_move_head_002"]}, clip_lookup="engine",
                              motion_entries=self.ENTRIES)
         self.assertNotIn("animationTake", lane["events"][0]["values"])
-        for entries in (None, set(self.ENTRIES), "019_move_head_001.bmarc"):
-            with self.subTest(entries=type(entries)), self.assertRaisesRegex(ValueError, "archive order"):
+        for entries in (None, set(self.ENTRIES), "019_move_head_001.bmarc", {"019_move_head_001.bmarc": 1},
+                        [b"019_move_head_001.bmarc"], [{"chunks": ["ANSK"]}], [None]):
+            with self.subTest(entries=repr(entries)), self.assertRaisesRegex(ValueError, "archive order"):
                 compile_cues(source, cues, **takes, clip_lookup="engine", motion_entries=entries)
+
+    def test_read_motion_entries_rows_resolve_like_their_names(self):
+        """The rows of sifac_stage_source.read_motion_entries are accepted wherever entry names are, never matched as
+        dicts (a dict row would make `clip in row` a key test and silently drop every take)."""
+        rows = [{"name": name, "chunks": ["ANSK"], "fps": 60., "endFrame": 120.} for name in self.ENTRIES]
+        resolve = sifac_stage_program.resolve_engine_clip
+        for clip, kind in (("019_move_head_", 1), ("spot", 3), ("spot", 1), ("Spot", 1)):
+            with self.subTest(clip=clip, kind=kind):
+                self.assertEqual(resolve(clip, rows, kind=kind), resolve(clip, self.ENTRIES, kind=kind))
+        source, options = _fixtures()[0][1], {**_COMMON, "clip_lookup": "engine", "rate": "engine_double"}
+        names = [name + ".bmarc" for name in _TAKES]
+        by_rows = compile_cues(source, _CUES, **options,
+                               motion_entries=[{"name": name, "chunks": ["ANSK"]} for name in names])
+        self.assertEqual(by_rows, compile_cues(source, _CUES, **options, motion_entries=names))
+        self.assertEqual(sum("animationTake" in row["values"] for lane in by_rows for row in lane["events"]), 13)
+        with self.assertRaisesRegex(ValueError, "motion archive rows"):
+            sifac_stage_program.engine_clip_rate(_CUES[0], names)
         # Exact names resolve to themselves, so the engine lookup keeps an exact-match program unchanged.
         default = compile_cues(_fixtures()[0][1], _CUES, **_COMMON)
         entries = [name + ".bmarc" for name in _TAKES]
