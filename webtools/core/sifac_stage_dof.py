@@ -8,10 +8,12 @@ nearRate, farStart, farEnd, farRate).
 
 Certain from the eboot:
 - 105 and 107 switch DOF on with no tracked member (targetChr 0) and move the far
-  (105) or near (107) values over ``time`` seconds; 106 sets targetChr from its
+  (105) or near (107) values over ``time`` (a duration in 60 fps frames, not
+  seconds: the original songs hold 10-150, mostly 20 and 30; the engine's dt unit
+  is not traced here); 106 sets targetChr from its
   first word and adds the far start/end offsets to the camera-target distance;
   its near offset is stored to both near offset slots (this+0xf10 and +0xf14).
-- 109 fades the far and near rates to 0 over ``time`` seconds, 110 only far,
+- 109 fades the far and near rates to 0 over ``time`` (frames, as above), 110 only far,
   111 only near; all three read one float at the payload start. 112 resets the
   four DOF vectors at once, sets a flag from a nonzero first byte and stores the
   32-bit word at payload +4 (meaning unknown).

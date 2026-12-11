@@ -15,20 +15,21 @@ _MAX_SECONDS = 3600
 # Op 60 sets the stage brightness B (GfxScene+0x148): listener 0x99650 -> event type 6 -> 0xc0e80 with value =
 # the payload s16 (event +0x10) and target (value - 1) / 99, applied at once when the frame is 0 and faded
 # otherwise. B scales gProgramParam.x (x = I + (1 - I) * B, 0x875d0) and every light colour
-# (w11 + B * (w2 - w11), 0x868dc). The port draws B = 1, which only value 100 at frame 0 gives
-# (check_stage_brightness).
+# (w11 + B * (w2 - w11), 0x868dc). B starts at 1.0 (+0xf18/+0xf1c/+0xf20 = 0x3f800000 at 0xbf789..0xbf7a8 and
+# again at 0xc0a0d..0xc0a1d), and a fade goes from the current value to clamp(B, 0, 1). The port draws B = 1,
+# which every op 60 of value 100 keeps at any frame (check_stage_brightness).
 STAGE_BRIGHTNESS_OPCODE = 60
 _STAGE_BRIGHTNESS = Struct("<h")
 
 
 def check_stage_brightness(raw):
-    """The stage brightness gate of the stage port (ANALYSIS2 2.1, A7): reject a referenced op 60 event other than
-    value 100 at frame 0, because the port draws the stage at brightness B = 1 (gProgramParam (1, 1, 0, 0) and the
-    B = 1 light colours). Returns the number of op 60 events checked.
+    """The stage brightness gate of the stage port (ANALYSIS2 2.1, A7): reject a referenced op 60 event whose value
+    is not 100, because the port draws the stage at brightness B = 1 (gProgramParam (1, 1, 0, 0) and the B = 1
+    light colours). Value 100 targets B = 1; B starts at 1.0, so the event holds B = 1 whether it is applied at once
+    (frame 0) or faded from the current 1.0 (scene_stage 0410 / 0440 start it at frame 3). Returns the number of
+    op 60 events checked.
 
-    Call it where a song's stage is drawn by the port. ``read_timeline`` does not apply it, so the readers that do
-    not depend on B (MV Studio tracks, the stage cue program, monitor commands, DOF, flare, face and lip commands)
-    still read scene_stage 0410 / 0440, whose op 60 starts at frame 3."""
+    Call it where a song's stage is drawn by the port. ``read_timeline`` does not apply it."""
     checked = 0
     for track in read_timeline(raw):
         for event in track["events"]:
@@ -38,9 +39,9 @@ def check_stage_brightness(raw):
             if len(payload) < _STAGE_BRIGHTNESS.size:
                 raise ValueError("Invalid SIFAC stage brightness (op 60) payload.")
             value, = _STAGE_BRIGHTNESS.unpack_from(payload)
-            if (value, event["sourceFrame"]) != (100, 0):
+            if value != 100:
                 raise ValueError("The SIFAC timeline sets the stage brightness (op 60) to %d at frame %d; only value "
-                                 "100 at frame 0 (brightness 1) is ported." % (value, event["sourceFrame"]))
+                                 "100 (brightness 1) is ported." % (value, event["sourceFrame"]))
             checked += 1
     return checked
 

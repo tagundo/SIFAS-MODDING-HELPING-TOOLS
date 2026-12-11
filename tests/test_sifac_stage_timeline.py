@@ -62,14 +62,17 @@ class StageTimelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no events"):
             sifac_stage_timeline.build_tracks(timeline(), track_id="authored", first_frame=46, fps=60)
 
-    def test_stage_brightness_gate_accepts_only_value_100_at_frame_0(self):
-        """ANALYSIS2 2.1 / A7: op 60 sets the stage brightness B = (value - 1) / 99; the port draws B = 1. The gate is
+    def test_stage_brightness_gate_accepts_only_value_100(self):
+        """ANALYSIS2 2.1 / A7: op 60 sets the stage brightness B = (value - 1) / 99; the port draws B = 1. B starts at
+        1.0, so value 100 keeps B = 1 at any frame (applied at once or faded from 1.0). The gate is
         check_stage_brightness; read_timeline reads every op 60 event."""
         raw = _brightness_timeline([(0, 100), (0, 100)])
         tracks = sifac_stage_timeline.read_timeline(raw)
         self.assertEqual([event["opcode"] for event in tracks[0]["events"]], [60, 60])
         self.assertEqual(sifac_stage_timeline.check_stage_brightness(raw), 2)
-        for events, text in (([(0, 99)], "to 99 at frame 0"), ([(3, 100)], "to 100 at frame 3"),
+        self.assertEqual(sifac_stage_timeline.check_stage_brightness(_brightness_timeline([(3, 100)])), 1)
+        self.assertEqual(sifac_stage_timeline.check_stage_brightness(_brightness_timeline([(0, 100), (120, 100)])), 2)
+        for events, text in (([(0, 99)], "to 99 at frame 0"), ([(3, 101)], "to 101 at frame 3"),
                              ([(0, 100), (120, 1)], "to 1 at frame 120")):
             with self.subTest(events=events):
                 raw = _brightness_timeline(events)
@@ -92,8 +95,8 @@ _SONGS = os.environ.get("SIFAC_TEST_SONG_ZIP")
 class OriginalSongBrightnessGateTests(unittest.TestCase):
     def test_op_60_of_every_song_timeline(self):
         """95 scene_stage timelines carry op 60, all value 100 on kind 7 tracks; 0410 and 0440 start it at frame 3
-        (fade to 1 over 7 frames), which the gate rejects because only frame 0 is proven to give B = 1. read_timeline
-        reads all 518 timelines."""
+        (a fade from the initial 1.0 to 1), which keeps B = 1, so the gate passes every song. read_timeline reads all
+        518 timelines."""
         native = sifac_stage_source.decoder_modules()[0]
         found, rejected, files = Counter(), {}, 0
         with zipfile.ZipFile(_SONGS) as archive:
@@ -118,9 +121,7 @@ class OriginalSongBrightnessGateTests(unittest.TestCase):
                                 found[(file.startswith("scene_stage_"), track["kind"], value, event["sourceFrame"])] += 1
         self.assertEqual(files, 518)
         self.assertEqual(found, {(True, 7, 100, 0): 93, (True, 7, 100, 3): 2})
-        self.assertEqual(rejected, {f"scene_stage_{song}_00.btlb": "The SIFAC timeline sets the stage brightness "
-                                    "(op 60) to 100 at frame 3; only value 100 at frame 0 (brightness 1) is ported."
-                                    for song in ("0410", "0440")})
+        self.assertEqual(rejected, {})
 
 
 if __name__ == "__main__":
