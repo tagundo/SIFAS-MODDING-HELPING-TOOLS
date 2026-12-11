@@ -156,3 +156,45 @@ class SifacStageProgramTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShortCueThresholdTests(unittest.TestCase):
+    """SHORT_CUE_RULE: one 16th note at the song's FIRST tempo; later tempo changes never move the threshold."""
+
+    CUES = [{"name": "Glow", "kind": 1, "index": None, "attachment": None, "clip": "glow",
+             "unknownIds": [0, 2, -1], "loopMode": 1}]
+
+    def windows(self, rows, tempos):
+        lane, = compile_cues(_timeline([rows]), self.CUES, audio_lead=0, tempos=tempos, source_id="fixture",
+                             duration=600, take_names=["glow"])
+        return [round(row["duration"], 9) for row in lane["events"]]
+
+    def test_a_later_tempo_change_does_not_move_the_threshold(self):
+        # 300000 us -> 4 frames; after 60 s the tempo halves (local threshold 2) or doubles (local threshold 9).
+        self.assertEqual(sifac_stage_program.short_cue_threshold([(0, 300000), (60_000_000, 150000)]), 4)
+        rows = [(60, 3, 2), (600, 5, 2), (4200, 3, 2), (4800, 5, 2)]
+        # Before the change both rules agree (3 -> 0 ms, 5 -> 83 ms); after it the local rule would keep 3 frames
+        # (3 > 2: 50 ms) where the engine gives 0.
+        self.assertEqual(self.windows(rows, [(0, 300000), (60_000_000, 150000)]), [.034, .117, .034, .117])
+        # A slower second tempo (local threshold 9) would zero the 5-frame cue; the engine keeps 83 ms.
+        self.assertEqual(self.windows(rows, [(0, 300000), (60_000_000, 600000)]), [.034, .117, .034, .117])
+        self.assertEqual(sifac_stage_program.short_cue_threshold([(0, 600000), (60_000_000, 300000)]), 9)
+        self.assertEqual(self.windows([(4200, 5, 2)], [(0, 600000), (60_000_000, 300000)]), [.034])
+
+    def test_single_tempo_songs_and_the_0340_tempo_rows_are_unchanged(self):
+        """0510 (468750, threshold 7), 0540 (300000, 4), 0550 (458015, 6) and 0340 ((0, 600000), (17280, 600000),
+        (18240, 315789): threshold 9, local 4 after the change; its durations are 303..4058 frames)."""
+        for tempo, threshold in ((468750, 7), (300000, 4), (458015, 6)):
+            with self.subTest(tempo=tempo):
+                self.assertEqual(sifac_stage_program.short_cue_threshold([(0, tempo)]), threshold)
+                durations = [0, threshold - 1, threshold, threshold + 1, 440, 2588]
+                rows = [(60 + 600 * index, length, 2) for index, length in enumerate(durations)]
+                expected = [round(((length * 1000 // 60 if length > threshold else 0) + 34) / 1000, 9)
+                            for length in durations]
+                self.assertEqual(self.windows(rows, [(0, tempo)]), expected)
+        tempos = [(0, 600000), (17280 * 600000 / 480, 600000), (18240 * 600000 / 480, 315789)]
+        self.assertEqual(sifac_stage_program.short_cue_threshold(tempos), 9)
+        durations = [303, 4058, 600]
+        rows = [(60, 303, 2), (6000, 4058, 2), (20000, 600, 2)]
+        self.assertEqual(self.windows(rows, tempos),
+                         [round((length * 1000 // 60 + 34) / 1000, 9) for length in durations])

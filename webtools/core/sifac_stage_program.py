@@ -1,5 +1,4 @@
 """Compile verified PS4 SIFAC stage group commands on the soundtrack clock."""
-from bisect import bisect_right
 from fractions import Fraction
 import re
 from struct import Struct
@@ -28,6 +27,14 @@ L2_FINISH_RULE = (
     "(stop(1), then play) continues the phase and re-arms the window; an activation after a finished cycle starts at "
     "the cycle start. values.clipIn is the phase in seconds, values.cycleFinish the uncut lane end and "
     "values.windowStop / windowMilliseconds the window expiry")
+SHORT_CUE_RULE = (
+    "op299 short-cue threshold (handler 0xbc150): threshold = (int)0xc39f0(timing, ppqn/4), one 16th note measured "
+    "from the song start with the tempo map (0x38e030 picks the segment of the absolute tick, so later tempo changes "
+    "never move it), as floor(ms / 1000 * 60) 60 Hz frames; a cue whose duration is above it keeps "
+    "duration * 1000 // 60 ms, a shorter one gets 0. Every song's first tempo row is at tick 0 and none lies in "
+    "(0, ppqn/4], so threshold = first tempo (us per quarter) * 60 // 4_000_000 (the integer form kept from the "
+    "local-tempo rule; the engine's rounding to whole ms decides no op299 cue differently in the 130 songs, research "
+    "r11 C9). Only 1290 changes: 44 cues of 10/11 frames fall under its first-tempo threshold 12")
 L0_CLIP_END_RULE = (
     "loop mode 0 lanes (eboot 0x22d2b5..0x22d48c, DECISIONS 2.3): the take plays from t = 0 until max(window expiry, "
     "onset + take length), capped at the duration and cut by the next activation of the same cue (stop(1), then "
@@ -76,6 +83,11 @@ def score_clock(path):
     return clocks.pop()
 
 
+def short_cue_threshold(tempos):
+    """The op299 short-cue threshold in 60 Hz frames (``SHORT_CUE_RULE``): one 16th note at the first tempo."""
+    return tempos[0][1] * _FPS // 4_000_000
+
+
 def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_names=(), loop0="window",
                  loop2="lane", take_lengths=None):
     """Return group activations for a linear replay of the ordinary PS4 stage track.
@@ -115,7 +127,7 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
 
     lanes, active, phases, anim = {}, {}, {}, {}
     take_names = set(take_names)
-    tempo_times = [time for time, _ in tempos]
+    threshold = short_cue_threshold(tempos)
     for event in sorted(programs[0]["events"], key=lambda event: (event["sourceFrame"], event["index"])):
         if event["opcode"] != 299 or len(event["payload"]) != 8:
             continue
@@ -126,8 +138,6 @@ def compile_cues(raw, cues, *, audio_lead, tempos, source_id, duration, take_nam
         exact_onset = Fraction(audio_lead) / 1000 + Fraction(frame, _FPS) if frame else Fraction(0)
         if onset >= duration:
             break
-        beat = tempos[bisect_right(tempo_times, frame * 1_000_000 / _FPS) - 1][1]
-        threshold = beat * _FPS // 4_000_000
         active_ms = source_duration * 1000 // _FPS if source_duration > threshold else 0
         stop = min(duration, onset + (active_ms + 34) / 1000)
         for ordinal, cue in groups.get(group, ()):
