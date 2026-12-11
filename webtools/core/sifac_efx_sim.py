@@ -23,11 +23,13 @@ Transcribed and differentially tested:
   * modifiers decay (0x4bf750 / 0x4bf940), gravity (0x4bfb70 / 0x4bfc30), wind (0x4bfdc0 / 0x4bfde0),
   * particle update 0x4dd120: state machine, life, the group-1 curves of jump table 0x638e50 that
     feed motion and rotation, the group-3 alpha curve 0x300, the rotation block 0x4dfd66..0x4e000f,
-    motion 0x4e0351..0x4e0635 and death 0x4dd216..0x4dd57c.
-
-Not modelled: render state. Size, colour and texture-layer channels (curves 0x100..0x103,
-0x10c..0x114, 0x118.., the render slots and 0x4d1a80) are evaluated or refused but not output; a
-snapshot holds position, angles (+0x1fc, which the renderer's use of is not traced here) and alpha.
+    motion 0x4e0351..0x4e0635 and death 0x4dd216..0x4dd57c,
+  * opt-in (``render=True``): the particle colour +0x2fc..+0x308 (0x4def51: the spawn colour
+    0x4d963f..0x4d965a with the alpha slot fed by curve 0x300, 0x4decae) and size +0x150..+0x158
+    (0x4dfcea: 0x4cc760 on the scale slots +0x188 / +0x1a0 / +0x1b8 / +0x1d0, which spawn sets
+    from record 0x155c / 0x1514 / 0x152c / 0x1544 and curves 0x100..0x103 overwrite). These are
+    the values the particle holds after its update; how the draw combines them with the effect
+    colour (+0x68.., the alpha byte +0x6f) is not traced here.
 
 Not the eboot (stated, not hidden):
   * the shared generator's state when an effect starts is runtime state: the caller gives a seed
@@ -208,7 +210,7 @@ TRANSFORM_GROUPS = ((1, "position", (0x37C, 0x394, 0x3AC), 0.0),
                     (4, "scale", (0x40C, 0x424, 0x43C), 1.0))
 
 
-def check_supported(record):
+def check_supported(record, *, render=False):
     """Raise ``Unsupported`` for the record fields that take paths outside this transcription."""
     rec = record
 
@@ -280,6 +282,9 @@ def check_supported(record):
         if curve.header[4]:
             _check_curve(curve, need)
     need(not record.node.children, "0x4dbde7", "child emitters")
+    if render:
+        need(not rec.u(0x62C) & 0x6000, "0x4def6f",
+             "colour times the parent colour at context +0x20 (rec 0x52c & 0x6000)")
 
 
 def _check_curve(curve, need):
@@ -305,7 +310,8 @@ class Particle:
     __slots__ = ("emitter", "state", "dt", "dt2", "life", "age", "rem", "rem_prev", "norm", "frames",
                  "infinite", "pos", "dir", "speed", "cdir", "mult", "step", "acc", "ext", "flags180",
                  "angle0", "angle_curve", "angle_acc", "angle", "rot_base", "rot_r", "flip", "roll_rate",
-                 "rot_scale", "f48c", "alpha", "mods", "curve_values", "index", "matrix", "flags168")
+                 "rot_scale", "f48c", "alpha", "mods", "curve_values", "index", "matrix", "flags168",
+                 "rgba", "colour", "scale_slots", "f1f8", "size")
 
     def __init__(self, emitter):
         self.emitter = emitter
@@ -339,13 +345,19 @@ class Particle:
         self.index = 0
         self.matrix = None
         self.flags168 = 0                       # +0x168 (2 = killed by a mode-2 stop)
+        # render state, kept only with Effect(render=True)
+        self.rgba = None                        # +0x2ec..+0x2f8
+        self.colour = None                      # +0x2fc..+0x308
+        self.scale_slots = None                 # +0x188 / +0x1a0 / +0x1b8 / +0x1d0 (curves 0x100..0x103)
+        self.f1f8 = 1.0                         # +0x1f8 = emitter +0x500 at spawn
+        self.size = None                        # +0x150..+0x158
 
 
 class Emitter:
     def __init__(self, effect, node):
         self.effect, self.node = effect, node
         self.rec = Record(node)
-        check_supported(self.rec)
+        check_supported(self.rec, render=effect.render)
         self.particles = []
         self.state = 0                  # +0x48
         self.f510 = 0
@@ -614,6 +626,8 @@ class Emitter:
             if life > 0.0:
                 p.rem = p.rem_prev = life
                 p.infinite = False
+            if eff.render:                                      # 0x4d963f..0x4d965a (alpha slot var 0)
+                p.rgba = [rec.f(0x5D4), rec.f(0x5D8), rec.f(0x5DC), rec.f(0x5EC)]
             self._spawn_rotation(p, stream)
             # speed (rec 0x1590) 0x4dab77
             speed = mul(rec.roll(0x1690, stream), self.speed_mult)
@@ -704,6 +718,9 @@ class Emitter:
         if flags & 0x1000000:
             p.flags180 |= 0x3000000
         # 0x4da825: flag 1 -> the scale slots at rec 0x1514.. (their var is 0: no draw, 0x4da875)
+        if self.effect.render:
+            p.scale_slots = [rec.f(0x165C), rec.f(0x1614), rec.f(0x162C), rec.f(0x1644)]   # 0x4da9f6 / 0x4da861..
+            p.f1f8 = self.f500                                  # 0x4daa4d
 
     # -- 0x4d4a60 ------------------------------------------------------------------------------
     def _update_children(self):
@@ -774,7 +791,10 @@ def update_particle(p, eff):
         value = float(curve.evaluate(t, table=eff.table))
         p.curve_values[curve.channel] = value
         ch = curve.channel - 0x100
-        if 4 <= ch <= 6:
+        if ch <= 3:
+            if eff.render:                                      # 0x4dd66f..0x4dd6e3
+                p.scale_slots[ch] = value
+        elif 4 <= ch <= 6:
             p.cdir[ch - 4] = value
         elif ch == 7:
             p.mult = value
@@ -787,6 +807,15 @@ def update_particle(p, eff):
     for curve in em.curves3:                                    # 0x4debca (jump table 0x638f08)
         t = efx.curve_time(curve.time_mode, p.age, p.life, curve.length)
         p.alpha = float(curve.evaluate(t, table=eff.table))
+        if eff.render:                                          # 0x4decb7..0x4ded24: the alpha slot, var 0
+            p.rgba[3] = p.alpha
+    if eff.render:
+        p.colour = tuple(p.rgba)                                # 0x4def51 (rec 0x52c & 0x6000 refused)
+        # 0x4dfcea: 0x4cc760 (var 0: the slot bases; uniform times +0x1f8), then 0x4dfcf7..0x4dfd5c;
+        # the emitter scale factor (flag 0x10) is off: the scale is exactly 1 (0x4dab1e / 0x4dfc93)
+        uniform, x, y, z = p.scale_slots
+        s = mul(uniform, p.f1f8)
+        p.size = (mul(s, x), mul(s, y), mul(s, z))
     if not p.dt > 0.0:                                          # 0x4dfd75: no rotation, no motion
         return
     if rec.u(0x1538) & 2:                                       # rotation 0x4dfd7b
@@ -910,9 +939,10 @@ STOP_FADE = 30.0                        # the window end's stop duration (0x22ec
 class Effect:
     """One effect object. ``play()`` (0x41d140), ``stop()`` (0x41d4d0) and ``tick()`` (one update
     0x41d700) follow the effect's state +0x80: 0 created, 1 playing, 2 fading out, 3 stopped
-    without a fade, 4 done (every top-level emitter in state 3, or the fade at its end), 5, 6."""
+    without a fade, 4 done (every top-level emitter in state 3, or the fade at its end), 5, 6.
+    ``render=True`` adds the particle colour and size (and refuses what they cannot transcribe)."""
 
-    def __init__(self, data, *, seed, capacity=1 << 30, fps_factor=None):
+    def __init__(self, data, *, seed, capacity=1 << 30, fps_factor=None, render=False):
         self.effect = efx.decode(data) if isinstance(data, (bytes, bytearray, memoryview)) else data
         root = self.effect.root
         fps = struct.unpack_from("<I", bytes(root.raw), 0xD4)[0]
@@ -922,6 +952,7 @@ class Effect:
         self.dt, self.dt2 = 1.0, DT2
         self.stream = Stream(seed)
         self.capacity = capacity
+        self.render = render
         self.live = []
         self.table = easing.trig_table()
         self.emitters = []
@@ -1035,11 +1066,19 @@ class Snapshot(NamedTuple):
     life: float                 # +0x5c
 
 
+class Render(NamedTuple):
+    emitter: int
+    index: int
+    size: tuple                 # +0x150..+0x158
+    colour: tuple               # +0x2fc..+0x308 (r, g, b, a)
+
+
 class Frame(NamedTuple):
     state: int                  # effect +0x80 after the update
     alpha: float                # effect +0x98
     alpha_byte: int             # effect +0x6f
     particles: list             # [Snapshot]
+    render: object              # [Render] with render=True, else None
 
 
 def snapshot(effect):
@@ -1048,19 +1087,27 @@ def snapshot(effect):
             for e, em in enumerate(effect.emitters) for p in em.particles]
 
 
-def simulate(data, *, seed, frames, stop_frame=None):
+def render_snapshot(effect):
+    """The live particles' size and colour (``Effect(render=True)`` only)."""
+    if not effect.render:
+        raise ValueError("the effect was built without render=True")
+    return [Render(e, p.index, p.size, p.colour) for e, em in enumerate(effect.emitters) for p in em.particles]
+
+
+def simulate(data, *, seed, frames, stop_frame=None, render=False):
     """Play ``data`` and return one ``Frame`` per update, ending with the first finished frame
     (state 4: every emitter done, or the end of the fade) or after ``frames`` updates.
 
     ``stop_frame`` is the window end: before that update, ``stop()`` with the 30-frame fade."""
-    effect = Effect(data, seed=seed)
+    effect = Effect(data, seed=seed, render=render)
     effect.play()
     out = []
     for frame in range(frames):
         if stop_frame is not None and frame == stop_frame:
             effect.stop()
         effect.tick()
-        out.append(Frame(effect.state, effect.alpha, effect.alpha_byte, snapshot(effect)))
+        out.append(Frame(effect.state, effect.alpha, effect.alpha_byte, snapshot(effect),
+                         render_snapshot(effect) if render else None))
         if effect.finished:
             break
     return out

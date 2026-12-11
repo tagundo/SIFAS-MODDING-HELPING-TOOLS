@@ -104,6 +104,17 @@ _FINITE = dict(rb0=_range(6.0), re0=_range(30.0), rf8=_range(30.0), r448=_range(
 _AT_STOP = _effect(_instance("at play", **_INFINITE),
                    _instance("at stop, infinite", r20=("<I", 0), **_INFINITE),
                    _instance("at stop, finite", r20=("<I", 0), **_FINITE))
+# Colour (rec 0x4d4.. and the alpha slot 0x4ec) and the scale slots (rec 0x155c uniform, 0x1514 /
+# 0x152c / 0x1544 per axis) with curves 0x100..0x103 and 0x300 on some of them.
+_SIZED = _effect(_instance(
+    "sized", r4d4=("<3f", 1.0, 0.75, 0.5), r4ec=_range(0.8, 0.0, 6, 0.0, 1.0),
+    r155c=_range(0.2), r1514=_range(0.2), r152c=_range(0.3), r1544=_range(1.0),
+    r154=_range(10.0, 50.0, 1), r448=_range(9.0),
+    curves=(_curve(0x100, ((0.0, 0.5, 0), (1.0, 2.0, 0))),
+            _curve(0x102, ((0.0, 1.0, 0), (0.5, 3.0, 0), (1.0, 0.25, 0))),
+            _curve(0x300, ((0.0, 1.0, 0), (1.0, 0.0, 0))))),
+    _instance("plain", r4d4=("<3f", 0.25, 0.5, 1.0), r4ec=_range(0.6), r155c=_range(1.5),
+              r1514=_range(2.0), r152c=_range(4.0), r1544=_range(0.5), **_INFINITE))
 _IDENTITY = dict(r38c=("<I", 7), r30c=_range(1.0), r324=_range(1.0), r33c=_range(1.0))
 
 
@@ -292,12 +303,23 @@ class SimulatorTest(unittest.TestCase):
         self.assertEqual(a, sim.simulate(_RICH, seed=5, frames=20))
         self.assertNotEqual(a, sim.simulate(_RICH, seed=6, frames=20))
         self.assertTrue(any(snap.alpha is not None and snap.alpha < 1.0 for frame in a for snap in frame.particles))
+        self.assertTrue(all(frame.render is None for frame in a))
 
     def test_simulate_keeps_the_whole_fade(self):
         frames = sim.simulate(_effect(_instance(**_INFINITE)), seed=3, frames=100, stop_frame=10)
         self.assertEqual(len(frames), 10 + 30)
         self.assertEqual([f.state for f in frames], [1] * 10 + [2] * 29 + [4])
         self.assertEqual(frames[-1].alpha_byte, 0)
+
+    def test_render_is_opt_in(self):
+        plain = sim.simulate(_SIZED, seed=8, frames=12)
+        drawn = sim.simulate(_SIZED, seed=8, frames=12, render=True)
+        self.assertEqual([f._replace(render=None) for f in drawn], plain)
+        sized = [r for r in drawn[3].render if r.emitter == 0]
+        self.assertTrue(sized and all(len(r.size) == 3 and len(r.colour) == 4 for r in sized))
+        plain = [r for r in drawn[3].render if r.emitter == 1]
+        self.assertEqual({r.size for r in plain}, {(sim.mul(1.5, 2.0), sim.mul(1.5, 4.0), sim.mul(1.5, 0.5))})
+        self.assertEqual({r.colour for r in plain}, {(0.25, 0.5, 1.0, sim.f(0.6))})
 
     def test_unsupported_paths_name_their_branch(self):
         group = bytearray(efx.GROUP_SIZE)
@@ -320,6 +342,10 @@ class SimulatorTest(unittest.TestCase):
             with self.assertRaises(sim.Unsupported) as caught:
                 sim.Effect(data, seed=1)
             self.assertRegex(str(caught.exception), r"\(0x[0-9a-f]{5,6}\)")
+        tinted = _effect(_instance(r52c=("<I", 0x2000)))
+        sim.Effect(tinted, seed=1)                          # the parent colour only matters to render
+        with self.assertRaisesRegex(sim.Unsupported, r"0x4def6f"):
+            sim.Effect(tinted, seed=1, render=True)
 
     def test_golden_values_from_the_eboot(self):
         effect = sim.Effect(_RICH, seed=12345)
@@ -347,7 +373,7 @@ def _same(a, b):
     return struct.pack("<f", a) == struct.pack("<f", b)
 
 
-def _compare(test, data, *, seed, frames, events=None, level="effect", play=True):
+def _compare(test, data, *, seed, frames, events=None, level="effect", render=False, play=True):
     """Run ``data`` in the eboot and in the simulator and compare after every update.
 
     ``level`` "effect": the effect object's play / stop / update (0x41d140 / 0x41d4d0 / 0x41d700);
@@ -356,7 +382,7 @@ def _compare(test, data, *, seed, frames, events=None, level="effect", play=True
     "play", "stop" or ("stop", duration)."""
     machine = rt.EfxRuntime(Path(_EBOOT).read_bytes(), data, seed=seed, particles=512,
                             sincosf=easing.msun_sincosf)
-    mine = sim.Effect(data, seed=seed)
+    mine = sim.Effect(data, seed=seed, render=render)
     effect = level == "effect"
     machine.create()
     if play:
@@ -422,6 +448,9 @@ def _compare(test, data, *, seed, frames, events=None, level="effect", play=True
                 pairs += [(0x1FC + 4 * k, p.angle[k], "angle") for k in range(3)]
                 if p.alpha is not None:
                     pairs.append((0x2D0, p.alpha, "alpha"))
+                if render:
+                    pairs += [(0x150 + 4 * k, p.size[k], "size") for k in range(3)]
+                    pairs += [(0x2FC + 4 * k, p.colour[k], "colour") for k in range(4)]
                 for offset, value, name in pairs:
                     test.assertTrue(_same(fl(address + offset), value),
                                     "%s %s: %r vs %r" % (where, name, fl(address + offset), value))
@@ -506,6 +535,9 @@ class EbootDifferentialTest(unittest.TestCase):
                 for _ in range(3):
                     machine.effect_update()
 
+    def test_render_size_and_colour(self):
+        _compare(self, _SIZED, seed=8, frames=14, render=True, events={9: ["stop"]})
+
     def test_golden_values_are_the_eboot_s(self):
         machine = rt.EfxRuntime(Path(_EBOOT).read_bytes(), _RICH, seed=12345, particles=512,
                                 sincosf=easing.msun_sincosf)
@@ -546,14 +578,14 @@ class OriginalCensusTest(unittest.TestCase):
         with efx.EffectPacs.open(_EFFECTS) as pacs:
             for f in pacs.files():
                 try:
-                    sim.Effect(bytes(f.data), seed=1)
+                    sim.Effect(bytes(f.data), seed=1, render=True)
                 except sim.Unsupported as refusal:
                     self.assertRegex(str(refusal), r"\(0x[0-9a-f]{5,6}\)", f.archive.name)
                 else:
                     supported.append(f.archive.name)
         self.assertEqual(sorted(supported), SUPPORTED)
         for name in supported:
-            frames = sim.simulate(_original(name), seed=3, frames=60, stop_frame=20)
+            frames = sim.simulate(_original(name), seed=3, frames=60, stop_frame=20, render=True)
             self.assertTrue(frames[-1].state == 4 or len(frames) == 60)
 
 
@@ -561,11 +593,11 @@ class OriginalCensusTest(unittest.TestCase):
                      "SIFAC_TEST_EBOOT, unicorn and SIFAC_TEST_EFFECT_PAC_DIR are required")
 class OriginalDifferentialTest(unittest.TestCase):
     def test_cracker_matches_the_eboot(self):
-        mine, _ = _compare(self, _original("ef_005_cracker.efxa"), seed=540, frames=40)
+        mine, _ = _compare(self, _original("ef_005_cracker.efxa"), seed=540, frames=40, render=True)
         self.assertEqual([len(em.particles) for em in mine.emitters], [30, 10])
 
     def test_other_supported_effects_match_the_eboot(self):
         for name, frames in (("ef_016_starcracker.efxa", 46), ("ef_140_mon.efxa", 46), ("ef_089_cybermon_off.efxa", 4)):
             with self.subTest(name):
-                mine, _ = _compare(self, _original(name), seed=77, frames=frames, events={12: ["stop"]})
+                mine, _ = _compare(self, _original(name), seed=77, frames=frames, events={12: ["stop"]}, render=True)
                 self.assertTrue(mine.finished)
