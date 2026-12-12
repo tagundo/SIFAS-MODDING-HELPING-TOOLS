@@ -1,0 +1,261 @@
+/* Canvas-first editing workspace; uses the same controls and theme as the viewer. */
+.viewer-texture-tools { --texture-canvas-height: 360px; --texture-inspector-width: 268px; --texture-control-size: 32px; min-width: 0; }
+.viewer-texture-tools > summary { cursor: pointer; }
+.viewer-texture-tools [hidden] { display: none !important; }
+.viewer-texture-content { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 6px; container: texture-editor / inline-size; }
+.viewer-texture-tools button, .viewer-texture-tools select, .viewer-texture-tools input:not([type="checkbox"]):not([type="range"]) { box-sizing: border-box; max-width: 100%; min-height: var(--texture-control-size); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--panel2); color: var(--text); font: inherit; font-size: 12px; }
+.viewer-texture-tools button { width: auto; margin: 0; cursor: pointer; }
+.viewer-texture-tools button:disabled { opacity: .45; cursor: default; }
+.viewer-texture-tools button:focus-visible, .viewer-texture-tools summary:focus-visible, .viewer-texture-tools [role="separator"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.viewer-texture-header { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content max-content; align-items: center; gap: 5px; min-width: 0; }
+.viewer-texture-header > .viewer-texture-field > span { display: none; }
+.viewer-texture-tabs { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; min-width: 0; }
+.viewer-texture-tabs > button { min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
+@container texture-editor (min-width: 300px) {
+  .viewer-texture-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container texture-editor (min-width: 580px) {
+  .viewer-texture-header { grid-template-columns: max-content minmax(110px, 1fr) max-content max-content minmax(300px, 1.2fr); }
+  .viewer-texture-tabs { grid-column: auto; }
+}
+.viewer-texture-tools :is(button, summary) { -webkit-touch-callout: none; }
+.viewer-texture-tooltip { position: fixed; z-index: 2147483647; box-sizing: border-box; width: max-content; max-width: min(280px, calc(100vw - 16px)); padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); box-shadow: 0 3px 12px #0003; font: 12px/1.4 system-ui, sans-serif; overflow-wrap: anywhere; word-break: keep-all; pointer-events: none; }
+.viewer-texture-tabs > button.active, .viewer-texture-tools button[aria-pressed="true"] { border-color: var(--accent); background: var(--panel); box-shadow: inset 0 -2px var(--accent); }
+.viewer-texture-actions, .viewer-texture-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-width: 0; }
+.viewer-texture-field { display: flex; flex: 1 1 90px; flex-direction: column; gap: 3px; min-width: 0; font-size: 11px; }
+.viewer-texture-field > select, .viewer-texture-field > input[type="number"], .viewer-texture-field > input[type="text"] { width: 100%; min-width: 0; }
+.viewer-texture-field > input[type="color"] { width: 44px; min-width: 32px; padding: 2px; }
+.viewer-texture-check { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1.25; }
+.viewer-texture-check input { flex: 0 0 auto; width: auto; min-height: 0; margin: 0; }
+.viewer-texture-slider { display: grid; grid-template-columns: minmax(65px, 1fr) minmax(40px, 1fr) 56px; align-items: center; gap: 5px; min-width: 0; font-size: 11px; }
+.viewer-texture-slider input[type="range"] { width: 100%; min-width: 0; padding: 0; }
+.viewer-texture-slider input[type="number"] { width: 100%; min-width: 0; padding: 3px; font-variant-numeric: tabular-nums; }
+.viewer-texture-panel { display: grid; gap: 7px; min-width: 0; }
+.viewer-texture-target-color-row { align-items: end; }
+.viewer-texture-target-color-row > :first-child { flex: 0 0 auto; }
+.viewer-texture-tone-field { position: relative; }
+.viewer-texture-tools .viewer-texture-tone-field > select { padding-inline-start: 27px; text-overflow: ellipsis; }
+.viewer-texture-tone-swatch { position: absolute; inset-inline-start: 7px; inset-block-end: 9px; width: 14px; height: 14px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 50%; pointer-events: none; }
+.viewer-texture-adjustment-details { border-top: 1px solid var(--line); }
+.viewer-texture-adjustment-details > summary { display: list-item; align-content: center; padding: 5px 0; cursor: pointer; font-size: 12px; }
+.viewer-texture-adjustment-fields { display: grid; gap: 5px; padding-bottom: 4px; }
+.viewer-texture-workbench { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; min-width: 0; }
+.viewer-texture-stage-column { display: flex; flex-direction: column; gap: 5px; min-width: 0; min-height: 0; }
+.viewer-texture-stage-bars { display: contents; }
+.viewer-texture-context-bar { position: relative; display: flex; flex-wrap: wrap; align-items: end; gap: 5px; min-width: 0; }
+.viewer-texture-context-bar > .viewer-texture-field { flex: 1 1 90px; }
+.viewer-texture-context-bar > .viewer-texture-field > span { font-size: 10px; line-height: 1.1; }
+.viewer-texture-context-bar > details { flex: 0 0 auto; }
+.viewer-texture-context-bar > .viewer-texture-selection-menu { position: static; margin-inline-start: auto; }
+.viewer-texture-view-bar > .viewer-texture-actions { gap: 4px; }
+.viewer-texture-view-bar button { flex: 0 0 auto; min-width: 32px; }
+.viewer-texture-tools .viewer-texture-icon-button { width: 32px; min-width: 32px; padding: 3px; font-size: 0; display: inline-flex; justify-content: center; align-items: center; }
+.viewer-texture-icon-button::before { content: attr(data-symbol); font: 18px/1 system-ui, sans-serif; }
+.viewer-texture-svg-button::before { display: none; }
+.viewer-texture-tool-icon { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.viewer-texture-tool-label, .viewer-texture-compact .viewer-texture-context-bar > .viewer-texture-field > span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+.viewer-texture-quick-options { display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; min-width: 0; }
+.viewer-texture-quick-options .viewer-texture-slider { display: grid; grid-template-columns: auto 64px; gap: 4px; }
+.viewer-texture-quick-options .viewer-texture-slider > input[type="range"] { display: none; }
+.viewer-texture-quick-options .viewer-texture-field { flex: 0 0 auto; }
+.viewer-texture-quick-options .viewer-texture-field > span { display: none; }
+.viewer-texture-canvas-frame { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 4px; min-width: 0; height: var(--texture-canvas-height); min-height: 220px; }
+.viewer-texture-tool-rail { display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 0; overflow-y: auto; overscroll-behavior-x: contain; padding: 1px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); scrollbar-width: thin; }
+.viewer-texture-tool-rail > button { flex: 0 0 32px; }
+.viewer-texture-canvas-host { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+.viewer-texture-canvas-pane { width: 100%; height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 7px; box-sizing: border-box; background: var(--panel2); }
+.viewer-texture-canvas-pane > canvas { display: block; width: 100%; height: 100%; touch-action: none; outline-offset: -2px; }
+.viewer-texture-canvas-resizer { flex: 0 0 10px; height: 10px; cursor: ns-resize; touch-action: none; position: relative; border-radius: 4px; }
+.viewer-texture-canvas-resizer::after { content: ''; position: absolute; width: 42px; height: 3px; border-radius: 2px; background: var(--line); top: 3px; left: calc(50% - 21px); }
+.viewer-texture-inspector-resizer { display: none; min-width: 8px; cursor: ew-resize; touch-action: none; }
+.viewer-texture-inspector { min-width: 0; margin: 0; border-top: 1px solid var(--line); }
+.viewer-texture-inspector > summary { cursor: pointer; min-height: 32px; padding: 7px 3px; box-sizing: border-box; font-size: 12px; }
+.viewer-texture-properties { display: grid; gap: 9px; padding: 4px; min-width: 0; }
+.viewer-texture-properties > details > summary { cursor: pointer; padding: 6px 0; font-size: 11px; }
+.viewer-texture-hint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.viewer-texture-status-bar { display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; }
+.viewer-texture-info, .viewer-texture-status { display: block; min-width: 0; font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.viewer-texture-error { color: var(--err); }
+.viewer-texture-color-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.viewer-texture-color-actions > .viewer-texture-selection-toggle { flex: 0 0 auto; min-height: 32px; }
+.viewer-texture-file-menu, .viewer-texture-view-options, .viewer-texture-selection-menu { position: relative; margin: 0; }
+.viewer-texture-file-menu > summary, .viewer-texture-view-options > summary, .viewer-texture-selection-menu > summary { display: flex; align-items: center; min-height: 32px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); cursor: pointer; font-size: 11px; box-sizing: border-box; white-space: nowrap; }
+.viewer-texture-file-menu > .viewer-texture-actions, .viewer-texture-selection-menu > .viewer-texture-actions { display: none; }
+.viewer-texture-file-menu[open] > .viewer-texture-actions, .viewer-texture-selection-menu[open] > .viewer-texture-actions { display: grid; position: absolute; top: 100%; left: 0; min-width: 180px; padding: 7px; z-index: 9; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; box-shadow: 0 5px 15px #0002; }
+.viewer-texture-file-menu[open] > .viewer-texture-actions + .viewer-texture-actions { top: calc(100% + 82px); }
+.viewer-texture-view-options:not([open]) > :not(summary) { display: none; }
+.viewer-texture-view-options[open] { z-index: 10; }
+.viewer-texture-view-options[open] > :not(summary) { position: relative; z-index: 10; display: flex; padding: 6px; margin: 0; background: var(--panel); }
+.viewer-texture-view-options[open] { position: absolute; right: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 5px 15px #0002; }
+.viewer-texture-view-bar { position: relative; min-height: 32px; }
+.viewer-texture-tools .viewer-uv-color-control { display: inline-flex; width: auto; gap: 5px; align-items: center; font-size: 11px; }
+.viewer-texture-tools .viewer-uv-color-control input { width: 32px; min-width: 32px; height: 28px; min-height: 28px; padding: 2px; }
+.viewer-texture-tools.viewer-texture-expanded {
+  --texture-window-gutter: 12px;
+  --texture-available-width: calc(var(--texture-viewport-width, 100vw) - 2 * var(--texture-window-gutter));
+  --texture-available-height: calc(var(--texture-viewport-height, 100vh) - 2 * var(--texture-window-gutter));
+  position: fixed; inset: auto;
+  left: calc(var(--texture-viewport-left, 0px) + var(--texture-window-gutter));
+  top: calc(var(--texture-viewport-top, 0px) + var(--texture-window-gutter));
+  width: var(--texture-available-width); min-width: min(320px, var(--texture-available-width)); max-width: var(--texture-available-width);
+  height: var(--texture-editor-height, var(--texture-available-height)); max-height: var(--texture-available-height);
+  z-index: 1100; box-sizing: border-box; overflow: hidden; margin: 0;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text);
+  box-shadow: 0 8px 30px #0004; display: flex; flex-direction: column; resize: both;
+}
+.viewer-texture-expanded > summary { display: none; }
+.viewer-texture-expanded > .viewer-texture-content { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.viewer-texture-expanded .viewer-texture-feedback { flex: 0 0 auto; max-height: min(18%, 80px); overflow: auto; overscroll-behavior: contain; }
+.viewer-texture-expanded .viewer-texture-workbench { flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, 1fr) 0 0; }
+.viewer-texture-expanded.viewer-texture-inspector-open .viewer-texture-workbench { grid-template-columns: minmax(0, 1fr) 8px minmax(190px, var(--texture-inspector-width)); }
+.viewer-texture-expanded .viewer-texture-canvas-frame { flex: 1 1 0; height: auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.viewer-texture-expanded .viewer-texture-tool-rail { overscroll-behavior: contain; }
+.viewer-texture-expanded .viewer-texture-inspector-resizer { display: block; }
+.viewer-texture-expanded:not(.viewer-texture-inspector-open) .viewer-texture-inspector-resizer, .viewer-texture-expanded:not(.viewer-texture-inspector-open) .viewer-texture-inspector { display: none; }
+.viewer-texture-expanded .viewer-texture-inspector { min-height: 0; border: 1px solid var(--line); border-radius: 7px; display: flex; flex-direction: column; overflow: hidden; }
+.viewer-texture-expanded .viewer-texture-properties { flex: 1 1 auto; min-height: 0; align-content: start; overflow: auto; overscroll-behavior: contain; }
+.viewer-texture-model-brush-cursor { position: fixed; z-index: 1300; transform: translate(-50%, -50%); border: 1.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #202020, inset 0 0 0 1px #20202088; background: #ffc3301a; pointer-events: none; box-sizing: border-box; }
+.viewer-texture-model-brush-cursor.subtract { border-color: #ff7985; background: #ff30401a; }
+.viewer-texture-layers { display: grid; gap: 5px; min-width: 0; padding-top: 6px; border-top: 1px solid var(--line); }
+.viewer-texture-layer-list { display: grid; gap: 2px; min-width: 0; }
+.viewer-texture-layer-row { display: flex; align-items: center; gap: 4px; padding: 2px 3px; border: 1px solid transparent; border-radius: 5px; min-width: 0; }
+.viewer-texture-layer-row.active { border-color: var(--accent); background: var(--panel2); }
+.viewer-texture-layer-row input[type="checkbox"] { flex: 0 0 auto; width: auto; min-height: 0; }
+.viewer-texture-layer-row button { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; text-align: start; min-width: 0; }
+.viewer-texture-layer-row button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-texture-layer-thumbnail { flex: 0 0 26px; width: 26px; height: 26px; border: 1px solid var(--line); border-radius: 4px; }
+.viewer-texture-layer-row > span { flex: 0 0 auto; font-size: 11px; font-variant-numeric: tabular-nums; }
+.viewer-texture-layers input[type="range"] { width: 100%; min-width: 0; }
+.viewer-texture-layers output { font-size: 11px; font-variant-numeric: tabular-nums; }
+.viewer-texture-checkerboard, .viewer-texture-tools button.viewer-texture-checkerboard { background-color: #f0f0f0; background-image: conic-gradient(#cbcbcb 25%, #f0f0f0 0 50%, #cbcbcb 0 75%, #f0f0f0 0); background-size: 10px 10px; }
+.viewer-texture-navigator, .viewer-texture-brush-options { padding: 4px 6px 6px; border: 1px solid var(--line); border-radius: 7px; min-width: 0; }
+.viewer-texture-navigator > summary, .viewer-texture-brush-options > summary { cursor: pointer; padding: 5px 0; font-size: 12px; }
+.viewer-texture-brush-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.viewer-texture-brush-fields > .viewer-texture-slider { grid-column: 1 / -1; grid-template-columns: auto minmax(32px, 1fr) 56px; }
+.viewer-texture-tools button.viewer-texture-navigator-preview { position: relative; display: block; width: 100%; margin-bottom: 5px; padding: 0; overflow: hidden; touch-action: none; cursor: crosshair; }
+.viewer-texture-navigator-preview > canvas { display: block; width: 100%; height: auto; pointer-events: none; }
+.viewer-texture-navigator-window { position: absolute; border: 2px solid var(--accent); outline: 1px solid #fff; box-sizing: border-box; pointer-events: none; }
+.viewer-texture-navigator:not([open]) > :not(summary), .viewer-texture-brush-options:not([open]) > :not(summary) { display: none; }
+@media (pointer: coarse), (max-width: 600px) {
+  .viewer-texture-tools { --texture-control-size: 44px; }
+  .viewer-texture-tools summary { min-height: var(--texture-control-size); }
+  .viewer-texture-tools :is(button, summary) { user-select: none; -webkit-user-select: none; }
+  .viewer-texture-tone-swatch { inset-block-end: 15px; }
+  .viewer-texture-tools .viewer-texture-icon-button { width: var(--texture-control-size); min-width: var(--texture-control-size); }
+  .viewer-texture-canvas-frame { display: flex; flex-direction: column; }
+  .viewer-texture-tool-rail { flex: 0 0 calc(var(--texture-control-size) + 2px); flex-direction: row; overflow-x: auto; overflow-y: hidden; justify-content: flex-start; }
+  .viewer-texture-tool-rail > button { flex: 0 0 var(--texture-control-size); }
+  .viewer-texture-canvas-host { flex: 1 1 auto; }
+  /* Let a finger reach the panel's scroll surface alongside the drawing area. */
+  .viewer-texture-tools:not(.viewer-texture-expanded) .viewer-texture-canvas-host { width: auto; margin-inline-end: 24px; }
+  .viewer-texture-canvas-resizer { flex-basis: 16px; height: 16px; }
+  .viewer-texture-canvas-resizer::after { top: 6px; }
+  .viewer-texture-view-bar, .viewer-texture-color-actions > .viewer-texture-selection-toggle { min-height: var(--texture-control-size); }
+}
+.elichika-android .viewer-texture-tools { --texture-control-size: 40px; }
+
+/* Explicit bounds also cover WebViews whose <details> anonymous content box is
+   not a flex item. Neither inspector contents nor labels can grow the window. */
+.viewer-texture-expanded > .viewer-texture-content { position: absolute; inset: 8px; padding: 0; }
+.viewer-texture-expanded .viewer-texture-workbench { grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+.viewer-texture-expanded .viewer-texture-inspector { position: relative; display: block; height: 100%; }
+.viewer-texture-expanded .viewer-texture-properties { position: absolute; inset: 36px 0 0; display: block; overflow: auto; }
+.viewer-texture-properties > * + * { margin-top: 8px; }
+.viewer-texture-menu-body { display: none; }
+.viewer-texture-file-menu[open] > .viewer-texture-menu-body, .viewer-texture-view-options[open] > .viewer-texture-menu-body { display: flex; flex-direction: column; gap: 6px; position: absolute; top: calc(100% + 3px); left: 0; z-index: 12; min-width: 190px; max-width: calc(100vw - 28px); padding: 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 5px 15px #0002; }
+.viewer-texture-menu-body .viewer-texture-actions { display: grid; }
+.viewer-texture-file-menu .viewer-texture-actions + .viewer-texture-actions { padding-top: 6px; border-top: 1px solid var(--line); }
+.viewer-texture-view-options[open] { position: relative; right: auto; border: 0; background: transparent; box-shadow: none; }
+.viewer-texture-view-options[open] > summary { padding: 5px 7px; background: var(--panel2); }
+.viewer-texture-view-options[open] > .viewer-texture-menu-body { margin: 0; }
+/* On compact displays the settings are a drawer. They never take a canvas row. */
+.viewer-texture-tools.viewer-texture-expanded.viewer-texture-compact {
+  --texture-window-gutter: 6px;
+  height: var(--texture-available-height);
+  resize: none;
+}
+.viewer-texture-compact > .viewer-texture-content { inset: 5px; }
+.viewer-texture-expanded.viewer-texture-compact .viewer-texture-workbench {
+  position: relative; grid-template-columns: minmax(0, 1fr);
+}
+.viewer-texture-compact .viewer-texture-canvas-resizer, .viewer-texture-compact .viewer-texture-inspector-resizer { display: none; }
+.viewer-texture-compact .viewer-texture-inspector[open] {
+  position: absolute; z-index: 8; inset: auto 0 0;
+  height: min(46%, 330px); background: var(--panel); box-shadow: 0 -4px 16px #0004;
+}
+.viewer-texture-compact .viewer-texture-properties { inset-block-start: 44px; }
+.viewer-texture-compact .viewer-texture-stage-bars { display: flex; flex-wrap: wrap; align-items: end; gap: 5px; }
+.viewer-texture-compact .viewer-texture-context-bar { flex: 1 1 265px; }
+.viewer-texture-compact .viewer-texture-view-bar { width: max-content; max-width: 100%; }
+.viewer-texture-compact .viewer-texture-view-options[open] { position: static; }
+.viewer-texture-compact .viewer-texture-view-options[open] > .viewer-texture-menu-body { left: auto; right: 0; }
+.viewer-texture-compact .viewer-texture-canvas-frame { display: grid; grid-template-columns: 46px minmax(0, 1fr); }
+.viewer-texture-compact .viewer-texture-tool-rail { flex-direction: column; overflow: hidden auto; }
+.viewer-texture-expanded:not(.viewer-texture-compact) .viewer-texture-stage-bars { display: flex; flex-wrap: wrap; align-items: end; gap: 5px 10px; }
+.viewer-texture-expanded:not(.viewer-texture-compact) .viewer-texture-context-bar { flex: 1 1 365px; }
+
+.viewer-texture-short .viewer-texture-inspector[open] { inset: 0 0 0 auto; width: min(42%, 300px); height: 100%; }
+
+.viewer-texture-selection-menu[open] > .viewer-texture-menu-body { display: flex; flex-direction: column; gap: 6px; position: absolute; top: calc(100% + 3px); right: 0; z-index: 12; width: min(248px, 100%); max-height: min(420px, 54dvh); overflow-y: auto; overscroll-behavior: contain; padding: 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 5px 15px #0002; }
+.viewer-uv-move-controls { display: grid; gap: 8px; min-width: 0; }
+.viewer-uv-move-controls > :empty { display: none; }
+.viewer-uv-move-controls .viewer-texture-row { align-items: end; }
+.viewer-uv-move-controls .viewer-texture-field > select { max-width: none; }
+.viewer-uv-move-controls .viewer-texture-check { margin-block: 3px; }
+.viewer-texture-selection-menu .viewer-texture-actions + .viewer-texture-actions { border-top: 1px solid var(--line); padding-top: 6px; }
+.viewer-texture-floating-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 4px; background: var(--panel2); border: 1px solid var(--accent); border-radius: 6px; }
+
+.viewer-texture-tool-rail { position: relative; }
+
+.viewer-texture-header #viewer-texture-expand::before { content: ''; width: 20px; height: 20px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3H3v6M15 3h6v6M21 15v6h-6M9 21H3v-6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3H3v6M15 3h6v6M21 15v6h-6M9 21H3v-6'/%3E%3C/svg%3E") center / contain no-repeat; }
+.viewer-texture-header #viewer-texture-expand[aria-pressed="true"]::before { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 9h6V3M15 3v6h6M21 15h-6v6M9 21v-6H3'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 9h6V3M15 3v6h6M21 15h-6v6M9 21v-6H3'/%3E%3C/svg%3E"); }
+
+.viewer-texture-header #viewer-texture-toggle-inspector::before { content: ''; width: 20px; height: 20px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 3v4m0 4v10M12 3v10m0 4v4M20 3v2m0 4v12M1 7h6M9 17h6M17 5h6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 3v4m0 4v10M12 3v10m0 4v4M20 3v2m0 4v12M1 7h6M9 17h6M17 5h6'/%3E%3C/svg%3E") center / contain no-repeat; }
+.viewer-texture-header #viewer-texture-toggle-inspector.viewer-texture-layers-toggle::before { --texture-layers-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8 9-5 9 5-9 5-9-5Zm0 4 9 5 9-5M3 16l9 5 9-5'/%3E%3C/svg%3E"); -webkit-mask-image: var(--texture-layers-icon); mask-image: var(--texture-layers-icon); }
+
+/* Baked cheek blush: named levels, each with its cheek-centre colour. */
+/* One line: the texture name is also in the texture list and in the tooltip. */
+.viewer-texture-blush-target { display: block; font-size: 11px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer-texture-blush-group { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-width: 0; }
+.viewer-texture-blush-heading { flex: 1 0 100%; font-size: 11px; color: var(--muted); }
+/* Types side by side; levels in a grid whose first cell is the "No blush" swatch. */
+.viewer-texture-blush-types, .viewer-texture-blush-levels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+.viewer-texture-blush-types > .viewer-texture-blush-heading, .viewer-texture-blush-levels > .viewer-texture-blush-heading, .viewer-texture-blush-levels > .viewer-texture-blush-game-level { grid-column: 1 / -1; }
+.viewer-texture-blush-levels > .viewer-texture-blush-game-level { margin-top: -3px; }
+.viewer-texture-tools button.viewer-texture-blush-level { display: flex; align-items: center; gap: 6px; min-height: 36px; text-align: left; }
+.viewer-texture-blush-swatch { flex: 0 0 auto; display: inline-block; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel2); box-sizing: border-box; }
+.viewer-texture-blush-base { display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 11px; color: var(--muted); }
+.viewer-texture-blush-advanced > summary { cursor: pointer; padding: 4px 0; font-size: 11px; overflow-wrap: anywhere; }
+.viewer-texture-blush-advanced .viewer-texture-field { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.viewer-texture-blush-advanced .viewer-texture-field > input[type="number"] { width: 84px; flex: 0 0 84px; }
+.viewer-texture-tools button.viewer-texture-primary { border-color: var(--accent); font-weight: 600; }
+.viewer-texture-tools button[role="radio"][aria-checked="true"] { border-color: var(--accent); background: var(--panel); box-shadow: inset 0 -2px var(--accent); }
+.viewer-texture-blush-status { display: block; font-size: 12px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+/* Korean wraps between words (a long texture name still breaks anywhere). */
+:lang(ko) .viewer-texture-blush { word-break: keep-all; }
+.viewer-texture-blush-notes { margin: 0; padding-left: 16px; font-size: 11px; line-height: 1.4; color: var(--muted); }
+.viewer-texture-blush-notes:empty { display: none; }
+/* Notes that ask for more than this choice (another file to bake): right under
+   the save line, in full; one line above the types counts them and brings them
+   into view, so no number of notes can push Apply out of the settings box. */
+.viewer-texture-blush-alerts { color: inherit; border-left: 2px solid var(--accent); padding-left: 18px; }
+.viewer-texture-blush-alerts:focus { outline: none; }
+.viewer-texture-blush-alerts:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.viewer-texture-tools button.viewer-texture-blush-alert-link { justify-self: start; max-width: 100%; min-height: 0; padding: 0 0 0 8px; border: 0; border-left: 2px solid var(--accent); border-radius: 0; background: none; color: inherit; font-size: 11px; line-height: 1.4; text-align: left; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Both type buttons share a grid row, so they are the same height. */
+.viewer-texture-tools button.viewer-texture-blush-layer { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 1px; min-width: 0; min-height: 36px; text-align: left; }
+.viewer-texture-blush-shape { font-size: 10px; line-height: 1.25; color: var(--muted); font-weight: normal; }
+.viewer-texture-blush-advanced .viewer-texture-check { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; font-size: 11px; }
+/* Apply / Show before / Remove in one row right under the levels (in normal
+   flow), then the one-line save sentence. */
+.viewer-texture-blush-commit { display: grid; gap: 4px; }
+.viewer-texture-blush-commit > .viewer-texture-actions { flex-wrap: nowrap; }
+.viewer-texture-blush-commit > .viewer-texture-actions > button { flex: 0 1 auto; min-width: 0; }
+.viewer-texture-blush-save-mode { display: block; }
+.viewer-texture-blush-advanced > .viewer-texture-blush-heading { display: block; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+/* Blush fine strength: one row under the level buttons. */
+.viewer-texture-blush-fine { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.viewer-texture-blush-fine > .viewer-texture-blush-heading { flex: 0 0 auto; }
+.viewer-texture-blush-fine input[type=range] { flex: 1 1 auto; min-width: 80px; }
+.viewer-texture-blush-k-value { min-width: 4.5em; text-align: end; font-variant-numeric: tabular-nums; }

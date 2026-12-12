@@ -19,10 +19,12 @@ from webtools.tools.costume import (
     run_costume_recolour, run_costume_transplant, run_iosapk_import,
     run_lower_body_swap,
 )
-from webtools.tools.mesh import run_fix_export, run_mesh_baker
+from webtools.tools.mv_timeline import run_mv_timeline_platform
+from webtools.tools.mesh import inspect_body_parts, inspect_bones, run_fix_export, run_mesh_baker
 from webtools.tools.renamer import run_renamer
 from webtools.tools.skintone import SRC_TONES, TONES, run_skintone
 from webtools.tools.info import run_charinfo
+from webtools.tools.thumbnail import run_thumbnail_replace
 from webtools.core.charinfo import NAMES as _CHAR_NAMES
 from webtools.core.bodymatch import is_android as _is_android
 
@@ -54,17 +56,16 @@ def _in_multi(root="extracted"):
 
 def _match_fields():
     """Optional 'match the donor's costume to the target character' fields, shared
-    by the costume transplant and lower body swap. 'Recolour skin only' defaults
-    on for the phone app and off on desktop."""
+    by full/part/lower costume tools. Matching is explicitly opt-in."""
     return [
         {"name": "match_thigh", "label": "Match thigh to target character", "type": "checkbox",
          "default": False,
          "help": "Scale the costume's thighs from the donor's body type to the target's (mesh baker)."},
         {"name": "match_skin", "label": "Match skin tone to target character", "type": "checkbox",
-         "default": True,
+         "default": False,
          "help": "Recolour the body skin from the donor's tone to the wearer's, so the "
          "transplanted costume shows the target character's skin (skin tone changer). "
-         "On by default — turn it off to keep the donor's original skin. It covers the "
+         "Off by default to preserve the donor's original colours. It covers the "
          "whole skin now; the shift lands on the target's official tone class (same as "
          "the standalone Skin Tone Changer)."},
         {"name": "donor_tone", "label": "Donor skin tone", "type": "select",
@@ -74,19 +75,50 @@ def _match_fields():
          "when that is unknown). Set explicitly if the donor bundle was already "
          "recoloured."},
         {"name": "skin_only", "label": "Recolour skin only", "type": "checkbox",
-         "default": _is_android(),
+         "default": True,
          "help": "Restrict the recolour to the skin region, using the mesh's bone "
          "weights when available (excludes skirt / sleeves / ribbon / accessories) "
          "and never dropping real skin. NOTE: torso-tight clothing on body bones "
          "(a bodice) can't be told from chest skin, so its colour may still shift. "
          "For an exact result, export the texture and edit it with the Skin Tone "
-         "Changer. On by default on the phone app, off on desktop."},
+         "Changer. Enabled by default when matching is requested."},
         {"name": "skin_colour_guard", "label": "Also restrict by skin colour", "type": "checkbox",
-         "default": False,
+         "default": True,
          "help": "Additionally require skin-like colour, so non-skin-coloured "
          "body-bone clothing (e.g. a blue bodice) is left alone. May drop deeply "
          "shadowed skin — leave off if any real skin gets missed."},
     ]
+
+
+def _uv_placement_field(default):
+    return {
+        "name": "uv_placement", "label": "Texture and UV placement", "type": "select",
+        "default": default,
+        "options": [
+            {"value": "same_position", "label": "Reuse original UV positions",
+             "help": "Match corresponding main, rimlight and other UV textures to the larger resolution "
+                     "and keep the original UV positions. If those positions are occupied, use a new atlas. "
+                     "Head meshes are never combined into an atlas. No padding is added."},
+            {"value": "same_position_overwrite", "label": "Reuse original UV positions (overwrite)",
+             "help": "Keep the original UV positions. Donor pixels overwrite overlapping costume areas and "
+                     "may change their color. Full-resolution face protection still applies. No padding is added."},
+            {"value": "same_position_keep_receiver", "label": "Reuse original UV positions (keep receiver colors)",
+             "help": "Keep the original UV positions and the receiving texture resolution. Retain the receiving "
+                     "pixels where occupied and copy donor pixels into unused areas only. No padding is added."},
+            {"value": "move_to_empty", "label": "Move into empty UV areas",
+             "help": "Keep main-texture resolution, match auxiliary-map ratios, and move each selected UV island "
+                     "with its textures into unused space. If no space fits, use a new atlas. Head meshes are "
+                     "never combined into an atlas. No padding is added."},
+            *({"value": value, "label": label,
+               "help": "Reduce the donor UV textures before moving each island. The receiving textures keep "
+                       "their original sizes. If the islands still do not fit, use an atlas where supported."}
+              for value, label in (("move_to_empty_half", "Move into empty UV areas (donor 50%)"),
+                                   ("move_to_empty_quarter", "Move into empty UV areas (donor 25%)"))),
+            {"value": "atlas", "label": "Build a new texture atlas",
+             "help": "Combine textures into a new atlas and remap UVs. Not available for head meshes. "
+                     "No padding is added."},
+        ],
+    }
 
 
 def _out_dir():
@@ -101,8 +133,21 @@ def _prefix_suffix(suffix_default="_mod"):
     ]
 
 
-def _common_io(suffix_default="_mod"):
-    return [_in_single(), _in_batch(), _out_dir(), *_prefix_suffix(suffix_default)]
+def _common_io(suffix_default="_mod", root="extracted"):
+    single, batch = _in_single(), _in_batch()
+    single["root"] = batch["root"] = root
+    return [single, batch, _out_dir(), *_prefix_suffix(suffix_default)]
+
+
+def _mesh_io():
+    fields = _common_io("_baked", root="models")
+    fields[0].update(label="Costume file", help="Choose the costume model file you want to change.")
+    fields[1].update(label="Costume folder")
+    fields[2].update(label="Save folder", help="The changed costume is saved as a new file here.")
+    for field in fields[3:]:
+        field["expert"] = True
+    fields.insert(1, dict(_in_multi("models"), label="Costume files"))
+    return fields
 
 
 def _xyz(prefix_label, names, default="", help_first=None):
@@ -271,6 +316,10 @@ TOOLS = [
             {"name": "mode_select", "label": "Repair mode", "type": "select",
              "options": NODE_SCALING_MODES, "default": "rebase",
              "help": "rebase = re-anchor to current local; neutralize = reset; none = scan only."},
+            {"name": "height_scale", "label": "Saved height setting", "type": "number",
+             "default": "", "min": 0.1, "max": 3, "step": 0.001, "mode": "single",
+             "help": "Sets the game's saved heightScale value (0.1–3). Blank keeps it. "
+             "This is separate from the viewer's height percentage."},
             {"name": "set_entries", "label": "Edit entries (advanced, single-file)", "type": "textarea",
              "default": "",
              "help": "One per line, same grammar as the desktop --set: "
@@ -312,11 +361,12 @@ TOOLS = [
         "id": "costume_packer",
         "label": "Costume Mod Packer",
         "description": ("Package costume bundles into installer .zip packs (with thumbnail). "
-                        "Rina (209) needs BOTH the masked and no-mask bundles in one Batch "
-                        "run: they are detected and paired automatically by content. (If "
-                        "auto-pairing can't decide, name them '209rinamasked...' / "
-                        "'209rinaunmasked...' to pair explicitly.)"),
+                        "Rina (209) needs BOTH the masked and no-mask bundles selected "
+                        "together or in one Batch folder. Costume content and verified "
+                        "source receipts identify companions on the same native platform. "
+                        "Ambiguous or missing companions are reported before packing."),
         "modes": ["single", "batch"],
+        "group_selected_inputs": True,
         "run": run_costume_packer,
         "fields": [
             _in_single(), _in_batch(),
@@ -326,9 +376,35 @@ TOOLS = [
             {"name": "auto_chara_id", "label": "Auto-detect character ID", "type": "checkbox", "default": True},
             {"name": "manual_chara_id", "label": "Manual character ID", "type": "number", "default": "0",
              "help": "Used when auto-detect is off or fails."},
+            {"name": "thumbnail_mode", "label": "Costume thumbnail", "type": "select", "default": "texture",
+             "options": [{"value": "texture", "label": "Texture thumbnail"},
+                         {"value": "3d", "label": "Automatic high-quality 3D"}],
+             "help": "Automatically render the SDK costume camera and member-colored template when packing."},
+            {"name": "thumbnail_fit_full", "label": "Fit full character", "type": "checkbox", "default": False,
+             "help": "Include the whole character. Off keeps the face and upper costume larger."},
             {"name": "thumbnail_size", "label": "Thumbnail size", "type": "number", "default": "256"},
             {"name": "combine_pairs", "label": "Combine Android+iOS pairs", "type": "checkbox",
-             "default": True, "mode": "batch"},
+             "default": True},
+        ],
+    },
+    {
+        "id": "costume_thumbnail_replace",
+        "label": "Replace existing Mod thumbnail",
+        "description": "Create new copies of costume Mod ZIPs with automatic high-quality 3D thumbnails, preserving their models and other settings.",
+        "modes": ["single"],
+        "run": run_thumbnail_replace,
+        "fields": [
+            {"name": "in_path", "label": "Input costume Mod ZIP", "type": "path", "required": True,
+             "mode": "single", "root": "suit", "help": "An existing costume Mod ZIP; the original remains unchanged."},
+            {"name": "out_dir", "label": "Output folder", "type": "dir", "required": True,
+             "root": "modded", "help": "New costume ZIP copies are saved here; existing files are never overwritten."},
+            {"name": "thumbnail_size", "label": "Thumbnail size", "type": "number", "default": "256", "min": 64, "max": 1024, "step": 1},
+            {"name": "thumbnail_fit_full", "label": "Fit full character", "type": "checkbox", "default": False,
+             "help": "Include the whole character. Off keeps the face and upper costume larger."},
+            {"name": "variant", "label": "Thumbnail costume variant", "type": "select", "default": "auto",
+             "options": [{"value": "auto", "label": "Use Mod default variant"},
+                         {"value": "primary", "label": "Primary costume"},
+                         {"value": "unmasked", "label": "Rina unmasked costume"}]},
         ],
     },
     {
@@ -339,9 +415,9 @@ TOOLS = [
         "run": run_costume_transplant,
         "fields": [
             {"name": "donor", "label": "Donor (costume) bundle", "type": "path", "required": True,
-             "root": "extracted"},
+             "root": "extracted", "game_asset": True},
             {"name": "target", "label": "Target (wearer) bundle", "type": "path", "required": True,
-             "root": "extracted"},
+             "root": "extracted", "game_asset": True},
             {"name": "out_dir", "label": "Output folder", "type": "dir", "required": True, "root": "modded"},
             {"name": "suffix", "label": "Filename suffix", "type": "text", "default": "_transplant"},
             # option surface + defaults mirror the desktop tool's GUI (costume_transplant.py run_gui)
@@ -384,12 +460,19 @@ TOOLS = [
     {
         "id": "mesh_baker",
         "label": "Mesh Baker",
-        "description": "Bake bone scale/rotate/translate into mesh vertices.",
-        "modes": ["single", "batch"],
+        "description": "Choose a body part and adjust its size with a percentage. Both sides change together.",
+        "modes": ["single", "multi", "batch"],
         "run": run_mesh_baker,
         "fields": [
-            *_common_io("_baked"),
+            *_mesh_io(),
+            {"name": "reference_path", "label": "Example model for batch controls", "type": "path",
+             "root": "models", "mode": "batch",
+             "help": "Choose one model from the batch folder to show the available body parts. Each file is checked again when saving."},
+            {"name": "body_parts", "label": "Adjust body parts", "type": "body_parts",
+             "depends": ["reference_path"], "options_fn": inspect_body_parts,
+             "help": "100% keeps the original size. Thickness controls keep the length and nearby body parts unchanged. Press Save model to write a new model file."},
             {"name": "thigh", "label": "Thigh preset", "type": "select", "default": "",
+             "expert": True,
              "options": [
                  {"value": "", "label": "(none)"},
                  {"value": "slim:default", "label": "slim → default"},
@@ -400,9 +483,12 @@ TOOLS = [
                  {"value": "thick:default", "label": "thick → default"},
              ],
              "help": "One-click thigh resize: scales both UpLeg bones with child compensation."},
-            {"name": "target_spec", "label": "Target spec(s) — advanced", "type": "text", "default": "",
-             "help": "Optional manual bones, one per line: Bone;s=1.1,1.1,1.1;r=0,0,0;t=0,0,0;comp=1"},
+            {"name": "targets", "label": "Bone transforms", "type": "bone_targets",
+             "expert": True,
+             "depends": ["reference_path"], "options_fn": inspect_bones,
+             "help": "Select or type a bone, then add a transform. Scale is a multiplier; rotation is in degrees; movement uses bone-local units."},
             {"name": "spine_comp", "label": "Spine compensation target", "type": "select",
+             "expert": True,
              "default": "spine2",
              "options": [
                  {"value": "spine2", "label": "Spine2 (widens Spine+Spine1)"},
@@ -412,49 +498,74 @@ TOOLS = [
              ],
              "help": "Which child bone absorbs the inverse scale for compensated Spine* "
              "targets. Only affects Spine* bakes."},
-            {"name": "recompute_normals", "label": "Recompute normals", "type": "checkbox", "default": True},
-            {"name": "hierarchical", "label": "Hierarchical skinning", "type": "checkbox", "default": True},
+            {"name": "recompute_normals", "label": "Recompute normals", "type": "checkbox", "default": True, "expert": True},
+            {"name": "hierarchical", "label": "Hierarchical skinning", "type": "checkbox", "default": True, "expert": True},
             {"name": "include_hidden", "label": "Include hidden meshes (foot_shadow · Hair · Face)",
-             "type": "checkbox", "default": False},
+             "type": "checkbox", "default": False, "expert": True},
             {"name": "mesh_names", "label": "Only these meshes (advanced)", "type": "textarea",
+             "expert": True,
              "default": "",
              "help": "Comma/newline separated mesh names; blank = all skinned, non-hidden meshes."},
         ],
     },
     {
         "id": "iosapk_import",
-        "label": "iOS/APK Selective Import",
-        "description": "Copy matching objects from a donor into a target by pathID (iOS/APK variant transfer).",
+        "label": "Costume platform conversion",
+        "description": "Convert a modified costume body for Android (APK) or iOS using the same costume from the output platform.",
         "modes": ["single", "batch"],
         "run": run_iosapk_import,
         "fields": [
-            {"name": "donor", "label": "Donor bundle", "type": "path", "required": True,
-             "mode": "single", "root": "extracted"},
-            {"name": "target", "label": "Target bundle", "type": "path", "required": True,
-             "mode": "single", "root": "extracted"},
-            {"name": "donor_dir", "label": "Donor folder", "type": "dir", "required": True,
-             "mode": "batch", "root": "extracted"},
-            {"name": "target_dir", "label": "Target folder", "type": "dir", "required": True,
-             "mode": "batch", "root": "extracted"},
+            {"name": "direction", "label": "Conversion direction", "type": "select", "default": "android_to_ios",
+             "options": [{"value": "android_to_ios", "label": "Android (APK) → iOS"},
+                         {"value": "ios_to_android", "label": "iOS → Android (APK)"}]},
+            {"name": "donor", "label": "Modified costume (.unity or ZIP)", "type": "path", "required": True,
+             "mode": "single", "root": "modded",
+             "help": "Select a Unity bundle or a Mod ZIP containing a costume for the source platform."},
+            {"name": "donor_dir", "label": "Folder of modified costumes", "type": "dir", "required": True,
+             "mode": "batch", "root": "modded", "default": ""},
+            {"name": "base_mode", "label": "Where to find the matching costume", "type": "select", "default": "library",
+             "options": [{"value": "library", "label": "Find the same costume in game data"},
+                         {"value": "manual", "label": "Choose the original manually"}]},
+            {"name": "region", "label": "Game region", "type": "select", "default": "gl",
+             "options": [{"value": "gl", "label": "Global (GL)"}, {"value": "jp", "label": "Japan (JP)"}]},
+            {"name": "packs_dir", "label": "Game packs folder (optional)", "type": "dir", "root": "sukusta", "default": "",
+             "help": "Leave blank to use the configured packs folder. Only packs for the matching costume are read."},
+            {"name": "download_missing", "label": "Download any missing packs for the matching costume", "type": "checkbox", "default": False},
+            {"name": "target", "label": "Original costume bundle for the output platform", "type": "path",
+             "mode": "single", "root": "extracted", "game_asset": True},
+            {"name": "target_dir", "label": "Folder of extracted original costumes for the output platform", "type": "dir",
+             "mode": "batch", "root": "extracted", "default": ""},
             {"name": "out_dir", "label": "Output folder", "type": "dir", "required": True, "root": "modded"},
             {"name": "prefix", "label": "Filename prefix", "type": "text", "default": "", "mode": "batch"},
-            {"name": "suffix", "label": "Filename suffix", "type": "text", "default": "_import"},
-            {"name": "import_new_objects", "label": "Import new objects (transplant grafts)",
-             "type": "checkbox", "default": True},
-            {"name": "name_include", "label": "Name include (optional)", "type": "text", "default": ""},
-            {"name": "name_exclude", "label": "Name exclude (optional)", "type": "text",
-             "default": "ch*_co*_head, ch*_co*_head_rim, dropshadow, foot_shadow_Plane",
-             "help": "Objects whose m_Name matches are left as the target's (protects the "
-             "wearer's face/head + shadows). Desktop default shown."},
-            {"name": "script_exclude", "label": "Script class exclude (MonoBehaviour)", "type": "text",
-             "default": "SwingBone, SwingCollider",
-             "help": "Donor MonoBehaviours of these script classes are not copied, so the "
-             "wearer keeps its own swing physics. Desktop default shown."},
-            {"name": "digit_agnostic", "label": "Digit-agnostic name matching", "type": "checkbox",
-             "default": True,
-             "help": "Treat digits as wildcards, so ch0001_* matches any character id."},
-            {"name": "name_mode", "label": "Name match mode", "type": "select",
-             "options": ["glob", "regex"], "default": "glob"},
+            {"name": "suffix", "label": "Filename suffix", "type": "text", "default": "",
+             "help": "Leave blank to name the file for the output platform."},
+            {"name": "physics_source", "label": "Swing settings for existing bones and colliders", "type": "select", "default": "target",
+             "options": [{"value": "target", "label": "Use swing settings from the output platform’s original costume"},
+                         {"value": "donor", "label": "Bring over the modified costume’s swing settings"}],
+             "help": "Both options keep new objects and physics added by a costume transplant."},
+        ],
+    },
+    {
+        "id": "mv_timeline_platform",
+        "label": "MV timeline platform conversion",
+        "description": "Convert an MV timeline (.unity) or an MV timeline pack (.sifasmv) for Android (APK) or iOS "
+                       "using the same 3D MV's original timeline from the output platform.",
+        "modes": ["single"],
+        "run": run_mv_timeline_platform,
+        "fields": [
+            {"name": "direction", "label": "Conversion direction", "type": "select", "default": "android_to_ios",
+             "options": [{"value": "android_to_ios", "label": "Android (APK) → iOS"},
+                         {"value": "ios_to_android", "label": "iOS → Android (APK)"}]},
+            {"name": "source", "label": "MV timeline (.unity) or MV timeline pack (.sifasmv)", "type": "path",
+             "required": True, "root": "modded",
+             "help": "A pack names its own region and 3D MV; the platform it lacks is added."},
+            {"name": "region", "label": "Game region", "type": "select", "default": "gl",
+             "options": [{"value": "gl", "label": "Global (GL)"}, {"value": "jp", "label": "Japan (JP)"}]},
+            {"name": "asset_id", "label": "3D asset ID of the timeline's MV", "type": "text", "default": "",
+             "help": "For a .unity timeline: the 3D MV it was made from (MV Studio shows it, e.g. 3D 1012003)."},
+            {"name": "download_missing", "label": "Download the original timeline for the output platform if missing",
+             "type": "checkbox", "default": False},
+            {"name": "out_dir", "label": "Output folder", "type": "dir", "required": True, "root": "modded"},
         ],
     },
     {
@@ -571,15 +682,14 @@ TOOLS = [
              "blank_label": "(auto — biggest part)",
              "help": "Pick a part from the donor bundle (press Load to read its parts). "
                      "Blank / auto = the biggest costume-specific part."},
+            _uv_placement_field("same_position"),
             {"name": "preserve_physics", "label": "Preserve part physics", "type": "checkbox", "default": True},
             {"name": "restore_collision", "label": "Restore collision", "type": "checkbox", "default": True},
-            {"name": "new_submesh", "label": "Add the part as its own sub-mesh + material (keep its texture)",
-             "type": "checkbox", "default": False},
             {"name": "worldspace", "label": "World-space the body mesh (so swinging parts render correctly)",
              "type": "checkbox", "default": True},
             {"name": "fix_nodescaling", "label": "Re-anchor NodeScaling (keep the wearer's body shaping)",
              "type": "checkbox", "default": True},
-            {"name": "patch_texture", "label": "Patch part texture onto target atlas", "type": "checkbox", "default": False},
+            *_match_fields(),
         ],
     },
     {
@@ -621,8 +731,10 @@ TOOLS = [
              "help": "Keep only the donor's main body component (drops a thigh dagger, garter rings). "
                      "Turn OFF if the donor's hips/thighs are a SEPARATE mesh piece and got left out "
                      "(a cause of 'nothing to graft')."},
+            _uv_placement_field("atlas"),
             {"name": "open_cap", "label": "Open skirt cap lift (0 = off)", "type": "number", "default": "0",
-             "help": "Lift the open cap so a shorter donor lower body doesn't leave a hole; 0 = flat cap."},
+             "help": "Lift the open cap to close gaps above a shorter lower body. "
+                     "Open caps require a new texture atlas. Use 0 for a flat cap."},
             {"name": "open_cap_edge", "label": "Cap edge lift — all sides", "type": "number", "default": "0",
              "help": "Raise the cap's rim on every side (used together with the lift above)."},
             {"name": "cap_edge_front", "label": "Cap edge — front (blank = all)", "type": "number", "default": ""},
@@ -703,7 +815,7 @@ def _translate_field(field, lang):
     # string options are left as-is (the string IS the dispatch identifier).
     if isinstance(f.get("options"), list):
         f["options"] = [
-            {**o, "label": i18n.tr(o["label"], lang=lang)}
+            {**o, **{key: i18n.tr(o[key], lang=lang) for key in ("label", "help") if key in o}}
             if isinstance(o, dict) and "label" in o else o
             for o in f["options"]
         ]

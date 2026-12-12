@@ -22,7 +22,9 @@ Unity 에셋번들에 직접 수행한다. 본에 변형(스케일/회전/이동
   노멀/탄젠트도 같은 블렌드 행렬로 변환 후 재정규화.
 
 UI 언어는 영어. 실행 환경 자동 감지: 데스크톱 → Tkinter GUI / Termux·헤드리스 → 텍스트 메뉴(+CLI).
-의존성: UnityPy, numpy. 검증: Unity 2018.4 비압축 메시(SIFAS 모델팩). 압축 메시 미지원.
+의존성: UnityPy, numpy 및 같은 폴더의 sifas_body_profiles.py(공유 체형 데이터).
+별도로 배포할 때도 이 두 Python 파일을 함께 유지한다.
+검증: Unity 2018.4 비압축 메시(SIFAS 모델팩). 압축 메시 미지원.
 """
 
 import os
@@ -33,10 +35,25 @@ import importlib
 import subprocess
 from pathlib import Path
 
+from sifas_body_profiles import (THIGH_STATES, THIGH_BONES,
+                                 THIGH_TRANSITIONS, thigh_factor)
+
 # --- self-contained multi-language support (English default; 한국어 / 日本語) ---
 # Translations are embedded so this single file works on its own; the chosen
 # language is remembered/shared via ~/.config/sifas_modding_tools/config.json.
 import json as _json
+
+
+def _source_walk(root):
+    # Keep a copied standalone script usable without the optional web UI.
+    try:
+        from webtools.core.viewer_cache import source_walk
+    except ModuleNotFoundError as error:
+        if error.name not in ("webtools", "webtools.core", "webtools.core.viewer_cache"):
+            raise
+        import os
+        return os.walk(root)
+    return source_walk(root)
 
 
 class _LangStore:
@@ -379,22 +396,6 @@ class Target:
 #   thick : Nozomi, Mari, Karin, Emma  = (1.0, 1.03884,  1.0577)
 #   default(표준 체형)                  = (1.0, 1.0,      1.0)
 # 상태 A→B 전환 배율 = B/A(성분별). X는 1.0 고정(다리 길이 유지), Y/Z가 굵기.
-THIGH_STATES = {
-    "slim":    (1.0, 0.941748, 0.932695),
-    "default": (1.0, 1.0, 1.0),
-    "thick":   (1.0, 1.03884, 1.0577),
-}
-THIGH_BONES = ("LeftUpLeg", "RightUpLeg")
-THIGH_TRANSITIONS = [("slim", "default"), ("slim", "thick"),
-                     ("default", "slim"), ("default", "thick"),
-                     ("thick", "slim"), ("thick", "default")]
-
-
-def thigh_factor(src, dst):
-    """허벅지 상태 src→dst 전환 배율(성분별 B/A)."""
-    return tuple(b / a for a, b in zip(THIGH_STATES[src], THIGH_STATES[dst]))
-
-
 def thigh_targets(src, dst, compensate=True):
     """src→dst 허벅지 프리셋을 양쪽 UpLeg 타깃으로."""
     f = thigh_factor(src, dst)
@@ -497,8 +498,9 @@ def read_attr(buf_u8, attr, chans, stride, start, vc):
     s, off, dim, fmt = ch["stream"], ch["offset"], ch["dimension"], ch["format"]
     block = _stream_view(buf_u8, s, stride, start, vc)
     raw = block[:, off:off + dim * FMT_BYTES[fmt]]
-    if fmt == 0:
-        return raw.copy().view("<f4").reshape(vc, dim).astype(np.float64)
+    if fmt in (0, 1):
+        float_format = "<f4" if fmt == 0 else "<f2"
+        return raw.copy().view(float_format).reshape(vc, dim).astype(np.float64)
     if fmt == 11:
         return raw.copy().view("<i4").reshape(vc, dim).astype(np.int64)
     if fmt == 10:
@@ -514,9 +516,11 @@ def write_attr(buf_u8, arr, attr, chans, stride, start, vc):
     ch = chans[attr]
     s, off, dim, fmt = ch["stream"], ch["offset"], ch["dimension"], ch["format"]
     block = _stream_view(buf_u8, s, stride, start, vc)
-    if fmt == 0:
-        packed = np.ascontiguousarray(arr[:, :dim], dtype="<f4").view(np.uint8)
-        block[:, off:off + dim * 4] = packed.reshape(vc, dim * 4)
+    if fmt in (0, 1):
+        float_format = "<f4" if fmt == 0 else "<f2"
+        size = dim * FMT_BYTES[fmt]
+        packed = np.ascontiguousarray(arr[:, :dim], dtype=float_format).view(np.uint8)
+        block[:, off:off + size] = packed.reshape(vc, size)
     elif fmt == 2:
         clamped = np.clip(arr[:, :dim] * 255.0 + 0.5, 0, 255).astype(np.uint8)
         block[:, off:off + dim] = clamped
@@ -721,9 +725,13 @@ def _is_descendant(parent, node, ancestor):
     return False
 
 
-def expand_targets(targets, parent, name2idx, idx2leaf):
+def expand_targets(targets, parent, name2idx, idx2leaf, rest_world=None):
     """targets → deltas{bone_idx:4x4}. 보정 본은 스케일 역수 추가.
-    comp_bones 지정 시 그 본(자손인 것만)을 보정, 없으면 바로 아래 자식을 자동 보정."""
+    comp_bones 지정 시 그 본(자손인 것만)을 보정, 없으면 바로 아래 자식을 자동 보정.
+    Beginner controls use rest_world to carry the parent's inverse scale into
+    the compensated bone's full rest frame, including its rotation and pivot.
+    Legacy targets keep their original bone-local compensation behavior.
+    """
     explicit, missing = {}, []
     for tg in targets:
         if tg.is_identity():
@@ -745,22 +753,49 @@ def expand_targets(targets, parent, name2idx, idx2leaf):
             continue
         inv = trs(scale=(1.0 / sx, 1.0 / sy, 1.0 / sz))
 
+        def compensation_delta(child):
+            if not getattr(tg, "compensate_explicit", False):
+                return inv
+            if rest_world is None:
+                raise ValueError("Body part compensation requires the mesh's rest-world transforms.")
+            # A parent's scale acts before the child's relative rest matrix L.
+            # L^-1 S^-1 L cancels it at the original child pivot, even when L
+            # rotates its axes or translates its origin. Keep this matrix whole:
+            # decomposition into scale/rotation would discard needed shear.
+            relative = np.linalg.inv(rest_world[i]) @ rest_world[child]
+            return np.linalg.inv(relative) @ inv @ relative
+
         if tg.comp_bones:                       # 명시적 보정 대상(자손인 것만)
             used = False
             for bn in tg.comp_bones:
                 j = name2idx.get(bn)
-                if j is None or j in explicit or j in deltas:
+                if j is None:
                     continue
                 if not _is_descendant(parent, j, i):   # 대상 본 아래에 있어야 의미가 있음
                     continue
-                deltas[j] = inv; comp.append(idx2leaf[j]); used = True
+                if j in explicit:
+                    # Beginner body controls represent independent final
+                    # percentages. Preserve the explicit child's own edit
+                    # while cancelling this parent's inherited scale.
+                    if getattr(tg, "compensate_explicit", False):
+                        deltas[j] = compensation_delta(j) @ deltas[j]
+                        comp.append(idx2leaf[j]); used = True
+                    continue
+                if j in deltas:
+                    continue
+                deltas[j] = compensation_delta(j); comp.append(idx2leaf[j]); used = True
             if used:
                 continue                        # 명시 대상 처리 완료
             # 유효한 명시 대상이 없으면 자동 폴백
 
         for j in range(len(parent)):            # 자동: 바로 아래 자식
-            if parent[j] == i and j not in explicit and j not in deltas:
-                deltas[j] = inv
+            if parent[j] != i:
+                continue
+            if j in explicit and getattr(tg, "compensate_explicit", False):
+                deltas[j] = compensation_delta(j) @ deltas[j]
+                comp.append(idx2leaf[j])
+            elif j not in explicit and j not in deltas:
+                deltas[j] = compensation_delta(j)
                 comp.append(idx2leaf[j])
     return deltas, applied, comp, missing
 
@@ -803,6 +838,9 @@ def bone_table(bone_names, tree, buf_u8=None):
     return rows
 
 
+_BAKE_CHUNK_VERTICES = 8192
+
+
 def bake_mesh(tree, bone_names, parent, targets, recompute_normals=True, hierarchical=True):
     """제자리에서 tree 의 m_VertexData/m_LocalAABB 수정. stats 반환.
     bone_names/parent 는 resolve_bones() 결과(길이 = m_BindPose 수)."""
@@ -816,7 +854,12 @@ def bake_mesh(tree, bone_names, parent, targets, recompute_normals=True, hierarc
     for i, n in enumerate(idx2leaf):
         name2idx.setdefault(n, i)
 
-    deltas, applied, comp, missing = expand_targets(targets, parent, name2idx, idx2leaf)
+    bps = [mat_from(b) for b in bps_raw]
+    rest_world = [np.linalg.inv(b) for b in bps] if any(
+        getattr(target, "compensate_explicit", False) and target.compensate
+        for target in targets) else None
+    deltas, applied, comp, missing = expand_targets(
+        targets, parent, name2idx, idx2leaf, rest_world=rest_world)
     if not deltas:
         return {"skinned": True, "applied": [], "compensated": [],
                 "influenced": 0, "max_disp": 0.0, "missing": missing}
@@ -825,7 +868,6 @@ def bake_mesh(tree, bone_names, parent, targets, recompute_normals=True, hierarc
     buf = bytearray(tree["m_VertexData"]["m_DataSize"])
     u8 = np.frombuffer(buf, dtype=np.uint8)
 
-    bps = [mat_from(b) for b in bps_raw]
     nb = len(bps)
     M = (hierarchical_skin_matrices(bps, parent, deltas) if hierarchical
          else independent_skin_matrices(bps, deltas))
@@ -838,11 +880,16 @@ def bake_mesh(tree, bone_names, parent, targets, recompute_normals=True, hierarc
                 "error": "could not read vertex/skin data"}
     bidx = np.clip(bidx, 0, nb - 1)
 
-    Mb = M[bidx]
-    Bv = (Mb * w[..., None, None]).sum(axis=1)
+    def blended(begin, end):
+        # Keep the four weighted 4x4 matrices bounded even for large meshes.
+        # Retain the original multiplication/summation order for each vertex.
+        return (M[bidx[begin:end]] * w[begin:end, :, None, None]).sum(axis=1)
 
-    ph = np.concatenate([pos, np.ones((vc, 1))], axis=1)
-    newpos = np.einsum("vij,vj->vi", Bv, ph)[:, :3]
+    newpos = np.empty((vc, 3), dtype=np.float64)
+    for begin in range(0, vc, _BAKE_CHUNK_VERTICES):
+        end = min(vc, begin + _BAKE_CHUNK_VERTICES)
+        ph = np.concatenate([pos[begin:end], np.ones((end-begin, 1))], axis=1)
+        newpos[begin:end] = np.einsum("vij,vj->vi", blended(begin, end), ph)[:, :3]
     write_attr(u8, newpos, ATTR_POS, chans, stride, start, vc)
 
     moved_idx = set(deltas.keys())
@@ -852,24 +899,46 @@ def bake_mesh(tree, bone_names, parent, targets, recompute_normals=True, hierarc
     disp = np.linalg.norm(newpos - pos, axis=1)
 
     if recompute_normals:
-        R3 = Bv[:, :3, :3]
         n = read_attr(u8, ATTR_NORMAL, chans, stride, start, vc)
         if n is not None:
-            try:
-                NIT = np.linalg.inv(R3).transpose(0, 2, 1)
-            except np.linalg.LinAlgError:
-                NIT = R3.copy()
-                dets = np.linalg.det(R3)
-                ok = np.abs(dets) > 1e-12
-                NIT[ok] = np.linalg.inv(R3[ok]).transpose(0, 2, 1)
-            newn = np.einsum("vij,vj->vi", NIT, n)
-            ln = np.linalg.norm(newn, axis=1, keepdims=True); ln[ln == 0] = 1
-            write_attr(u8, newn / ln, ATTR_NORMAL, chans, stride, start, vc)
+            newn = np.empty_like(n)
+            singular = False
+
+            def normal_chunk(begin, end, inverse):
+                values = np.einsum("vij,vj->vi", inverse, n[begin:end])
+                lengths = np.linalg.norm(values, axis=1, keepdims=True)
+                lengths[lengths == 0] = 1
+                newn[begin:end] = values / lengths
+
+            for begin in range(0, vc, _BAKE_CHUNK_VERTICES):
+                end = min(vc, begin + _BAKE_CHUNK_VERTICES)
+                try:
+                    inverse = np.linalg.inv(blended(begin, end)[:, :3, :3]).transpose(0, 2, 1)
+                except np.linalg.LinAlgError:
+                    singular = True
+                    break
+                normal_chunk(begin, end, inverse)
+            if singular:
+                # The legacy whole-mesh inverse falls back for EVERY vertex
+                # when any frame is singular. Preserve that global decision,
+                # including near-singular frames in other chunks.
+                for begin in range(0, vc, _BAKE_CHUNK_VERTICES):
+                    end = min(vc, begin + _BAKE_CHUNK_VERTICES)
+                    linear = blended(begin, end)[:, :3, :3]
+                    inverse = linear.copy()
+                    ok = np.abs(np.linalg.det(linear)) > 1e-12
+                    inverse[ok] = np.linalg.inv(linear[ok]).transpose(0, 2, 1)
+                    normal_chunk(begin, end, inverse)
+            write_attr(u8, newn, ATTR_NORMAL, chans, stride, start, vc)
+            del newn, n
         t = read_attr(u8, ATTR_TANGENT, chans, stride, start, vc)
         if t is not None:
-            txyz = np.einsum("vij,vj->vi", R3, t[:, :3])
-            lt = np.linalg.norm(txyz, axis=1, keepdims=True); lt[lt == 0] = 1
-            t[:, :3] = txyz / lt
+            for begin in range(0, vc, _BAKE_CHUNK_VERTICES):
+                end = min(vc, begin + _BAKE_CHUNK_VERTICES)
+                txyz = np.einsum("vij,vj->vi", blended(begin, end)[:, :3, :3], t[begin:end, :3])
+                lt = np.linalg.norm(txyz, axis=1, keepdims=True)
+                lt[lt == 0] = 1
+                t[begin:end, :3] = txyz / lt
             write_attr(u8, t, ATTR_TANGENT, chans, stride, start, vc)
 
     mn, mx = newpos.min(0), newpos.max(0)
@@ -1134,7 +1203,7 @@ def find_asset_bundles(root):
     """Recursively collect Unity asset bundles under root (.unity files and any
     file whose header is UnityFS)."""
     found = []
-    for dirpath, _dirs, files in os.walk(root):
+    for dirpath, _dirs, files in _source_walk(root):
         for fn in files:
             p = os.path.join(dirpath, fn)
             if fn.lower().endswith(".unity"):

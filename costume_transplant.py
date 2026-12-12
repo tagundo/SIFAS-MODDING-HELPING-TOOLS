@@ -843,15 +843,8 @@ def apply_bone_edits(donor_id2, target_id2, bone_names, child_adds=None,
 
 
 def _body_smr(objs):
-    """The body SkinnedMeshRenderer: the skinned renderer with the most bones."""
-    best = None
-    best_n = -1
-    for o in objs:
-        if o.type.name == "SkinnedMeshRenderer":
-            n = len(o.read_typetree().get("m_Bones", []))
-            if n > best_n:
-                best_n, best = n, o
-    return best
+    from graft_game_compat import canonical_body_smr
+    return canonical_body_smr(objs)
 
 
 def _mesh_by_pid(id2, pid):
@@ -1091,6 +1084,167 @@ def _rand_pids(n, used):
     return out
 
 
+def physics_dependency_names(objs, id2, scriptnames, names, existing, *, head_paths=None):
+    """Keep unweighted physics tips and offset parents when copying a chain.
+
+    Mesh bone lists omit unweighted End transforms. A SwingBone still requires
+    its explicit child, and its sibling points to a SwingBone component (not a
+    Transform). Resolve both through their owning GameObject before allocating
+    new target PathIDs.
+    """
+    from graft_game_rules import head_game_object_paths
+    head_keys = head_game_object_paths(id2, head_paths)
+    transforms, owners, swings = {}, {}, {}
+    for obj in objs:
+        if obj.type.name not in ("Transform", "MonoBehaviour"):
+            continue
+        tree = obj.read_typetree()
+        go = tree.get("m_GameObject", {}).get("m_PathID")
+        name = head_keys.get(go, _go_name(id2, go))
+        owners[obj.path_id] = name
+        if obj.type.name == "Transform" and name is not None:
+            transforms[name] = tree
+        elif scriptnames.get(tree.get("m_Script", {}).get("m_PathID")) == "SwingBone" and name is not None:
+            swings[name] = tree
+    pending = list(dict.fromkeys(names))
+    chosen = set()
+    while pending:
+        name = pending.pop(0)
+        if name is None or name in existing or name in chosen:
+            continue
+        if name not in transforms:
+            raise ValueError(f"A donor physics transform is unavailable: {name}")
+        chosen.add(name)
+        parent = transforms[name].get("m_Father", {})
+        if parent.get("m_FileID", 0) == 0:
+            pending.append(owners.get(parent.get("m_PathID")))
+        swing = swings.get(name)
+        if swing:
+            for field in ("child", "sibling"):
+                pointer = swing.get(field, {})
+                if pointer.get("m_PathID"):
+                    if pointer.get("m_FileID", 0) != 0 or pointer["m_PathID"] not in owners:
+                        raise ValueError(f"The donor physics {field} cannot be resolved: {name}")
+                    pending.append(owners[pointer["m_PathID"]])
+    # Preserve the input order and use authored transform order for dependencies.
+    return [name for name in dict.fromkeys(list(names) + list(transforms)) if name in chosen]
+
+
+def repair_transplant_physics(out_path, donor_path, target_path, donor_names, *, restore_collision=True, verbose=True,
+                             provenance=None, donor_environment=None, scope_head_bones=False):
+    """Rebind the saved graph by typed source references and manager identities.
+
+    The source indices address bones+lodBones, and sibling PPtrs address
+    SwingBone components. Merely copying components leaves both wrong after a
+    graft changes the manager's main/LOD membership. This pass runs after the
+    geometry/hierarchy writes so none of those writes can overwrite the repair.
+    """
+    env = UnityPy.load(out_path)
+    from graft_game_rules import head_bone_paths, head_game_object_paths
+
+    def graph(environment):
+        os, ix = _index(environment)
+        sn = _scriptname_map(os)
+        head_keys = head_game_object_paths(ix, head_bone_paths(ix)) if scope_head_bones else {}
+        manager = _find_swingbone_manager(os, sn)
+        mt = manager.read_typetree() if manager else {}
+        owners, transforms, swings, colliders, files = {}, {}, {}, {}, {}
+        for o in os:
+            files.setdefault(id(o.assets_file), len(files))
+            if o.type.name not in ("Transform", "MonoBehaviour"):
+                continue
+            t = o.read_typetree()
+            gp = t.get("m_GameObject", {}).get("m_PathID")
+            name = head_keys.get(gp, _go_name(ix, gp))
+            owners[o.path_id] = name
+            if o.type.name == "Transform":
+                transforms[name] = o
+            else:
+                cls = sn.get(t.get("m_Script", {}).get("m_PathID"))
+                if cls == "SwingBone": swings[name] = o
+                elif cls == "SwingCollider": colliders[name] = o
+        combined = [owners.get(p.get("m_PathID")) for p in mt.get("bones", []) + mt.get("lodBones", [])]
+        return dict(manager=manager, tree=mt, owners=owners, transforms=transforms,
+                    swings=swings, colliders=colliders, combined=combined, files=files)
+
+    # The donor is read-only throughout a graft. Keep its operation-local
+    # environment; the written output and original wearer must still be read
+    # separately so their mutations and source physics cannot be confused.
+    donor_source = donor_environment if donor_environment is not None else UnityPy.load(donor_path)
+    out, donor, target = graph(env), graph(donor_source), graph(UnityPy.load(target_path))
+    if provenance is not None:
+        provenance["components"] = []
+    if not out["manager"]:
+        return 0
+    names = set(donor_names)
+    manager = out["tree"]
+    if "lodBones" in manager:
+        donor_lod = {donor["owners"].get(p.get("m_PathID")) for p in donor["tree"].get("lodBones", [])}
+        moved = [p for p in manager.get("bones", [])
+                 if out["owners"].get(p.get("m_PathID")) in donor_lod
+                 and out["owners"].get(p.get("m_PathID")) not in target["swings"]]
+        if moved:
+            removed = {p["m_PathID"] for p in moved}
+            manager["bones"] = [p for p in manager["bones"] if p["m_PathID"] not in removed]
+            manager["lodBones"] += moved
+            out["manager"].save_typetree(manager)
+    combined = manager.get("bones", []) + manager.get("lodBones", [])
+    indices = {out["owners"].get(p.get("m_PathID")): i for i, p in enumerate(combined)}
+    collider_indices = {out["owners"].get(p.get("m_PathID")): i for i, p in enumerate(manager.get("colliders", []))}
+    changed = 0
+    for name, obj in out["swings"].items():
+        source = donor if name in names or name not in target["swings"] else target
+        original = source["swings"].get(name)
+        if original is None:
+            continue
+        if provenance is not None:
+            provenance["components"].append({
+                "componentId": str(obj.path_id),
+                "serializedFile": out["files"][id(obj.assets_file)],
+                "source": "donor" if source is donor else "wearer",
+                "sourceComponentId": str(original.path_id),
+                "sourceSerializedFile": source["files"][id(original.assets_file)],
+            })
+        before = obj.read_typetree()
+        tree, source_tree = copy.deepcopy(before), original.read_typetree()
+        for field, objects in (("child", out["transforms"]), ("sibling", out["swings"])):
+            if field not in tree:
+                continue
+            pointer = source_tree.get(field, {})
+            owner = source["owners"].get(pointer.get("m_PathID")) if pointer.get("m_FileID", 0) == 0 else None
+            resolved = objects.get(owner)
+            if pointer.get("m_PathID") and resolved is None:
+                raise ValueError(f"The transplanted SwingBone {field} is unavailable: {name}")
+            tree[field] = {"m_FileID": 0, "m_PathID": resolved.path_id if resolved else 0}
+        for field in ("parentIndex", "childIndex", "siblingIndex"):
+            if field in tree:
+                position = source_tree.get(field, -1)
+                owner = source["combined"][position] if isinstance(position, int) and 0 <= position < len(source["combined"]) else None
+                tree[field] = indices.get(owner, -1)
+        if source is donor and restore_collision:
+            references, ids, bits = [], [], 0
+            for p in source_tree.get("colliders", []):
+                owner = donor["owners"].get(p.get("m_PathID")) if p.get("m_FileID", 0) == 0 else None
+                collider, ordinal = out["colliders"].get(owner), collider_indices.get(owner)
+                if collider is not None and ordinal is not None:
+                    references.append({"m_FileID": 0, "m_PathID": collider.path_id})
+                    ids.append(_collider_id_for_bone(owner[-1] if isinstance(owner, tuple) and owner else owner, ordinal))
+                    bits |= 1 << ordinal
+            for field, value in (("colliders", references), ("colliderIds", ids), ("colliderBits", bits)):
+                if field in tree:
+                    tree[field] = value
+        if tree != before:
+            obj.save_typetree(tree)
+            changed += 1
+    if changed or manager != out["manager"].read_typetree():
+        env.file.mark_changed()
+        with open(out_path, "wb") as output:
+            output.write(env.file.save(packer="original"))
+    if verbose and changed:
+        print(f"[physics] repaired {changed} saved SwingBone graph(s), including main/LOD indices and typed sibling links")
+    return changed
+
+
 def inject_appendage_bones(donor, target, inject_names, name2tf_target,
                            restore_collision=True, log=lambda *a: None):
     """Recreate donor costume-appendage bone chains (GameObject + Transform + their
@@ -1150,7 +1304,7 @@ def inject_appendage_bones(donor, target, inject_names, name2tf_target,
 
     used = set(t_sf.objects.keys())
     # allocate new path ids: GO + TF per bone, MB per swingbone
-    inject_names = [n for n in inject_names if n in d_go_by_name]
+    inject_names = physics_dependency_names(do, did, d_scripts, inject_names, name2tf_target)
     go_pid = dict(zip(inject_names, _rand_pids(len(inject_names), used)))
     used |= set(go_pid.values())
     tf_pid = dict(zip(inject_names, _rand_pids(len(inject_names), used)))
@@ -1211,7 +1365,7 @@ def inject_appendage_bones(donor, target, inject_names, name2tf_target,
     # becomes -1.
     d_mgr_tt = _find_swingbone_manager(do, d_scripts).read_typetree()
     donor_idx_name = []
-    for b in d_mgr_tt.get("bones", []):
+    for b in d_mgr_tt.get("bones", []) + d_mgr_tt.get("lodBones", []):
         co = did.get(b["m_PathID"])
         donor_idx_name.append(_go_name(did, co.read_typetree().get("m_GameObject", {}).get("m_PathID")) if co else None)
     t_existing_bones = t_mgr.read_typetree().get("bones", [])
@@ -1417,12 +1571,17 @@ def _is_body_identity_bone(name):
 
 
 def sync_costume_swing_physics(donor, target, costume_bone_names,
-                               restore_collision=True, log=lambda *a: None):
+                               restore_collision=True, log=lambda *a: None,
+                               *, target_objects=None):
     """Overwrite the wearer's SwingBone tuning + body-collision with the donor's on
     every costume dynamic bone the wearer also has (same name; typically the skirt).
     Structural pointers stay the wearer's. Returns the number of SwingBones updated."""
     do, did = _index(donor)
-    to, tid = _index(target)
+    if target_objects is None:
+        to, tid = _index(target)
+    else:
+        to = list(target_objects)
+        tid = {obj.path_id: obj for obj in to}
     d_scripts = _scriptname_map(do)
     t_scripts = _scriptname_map(to)
 
@@ -1499,7 +1658,7 @@ def sync_costume_swing_physics(donor, target, costume_bone_names,
 _SWING_LENGTH_FIELDS = ("radius", "kneeSpaceOffsetFront", "kneeSpaceOffsetOther")
 
 
-def scale_costume_swing_lengths(out_path, donor_path, costume_bone_names, verbose=True):
+def scale_costume_swing_lengths(out_path, donor_path, costume_bone_names, verbose=True, *, donor_environment=None):
     """Rescale donor-authored SwingBone length tuning on every costume dynamic bone by
     the target/donor body-scale ratio, so donor pieces keep their proportions when the
     target scales the body. Re-opens the written bundle (so it sees the final realigned
@@ -1510,7 +1669,7 @@ def scale_costume_swing_lengths(out_path, donor_path, costume_bone_names, verbos
     env = UnityPy.load(out_path)
     objs, id2 = _index(env)
     scripts = _scriptname_map(objs)
-    donor = UnityPy.load(donor_path)
+    donor = donor_environment if donor_environment is not None else UnityPy.load(donor_path)
     do, did = _index(donor)
 
     t_scale = _accumulated_scale_byname(id2)
@@ -1571,7 +1730,7 @@ def scale_costume_swing_lengths(out_path, donor_path, costume_bone_names, verbos
 # inserting the deeper segment back into the chain. Sibling links are left alone
 # (the root-level sibling ring already includes wearer-only bones like SkirtE1).
 # No-op when the donor and output chains already agree.
-def repair_costume_swing_chain(out_path, donor_path, costume_bone_names, verbose=True):
+def repair_costume_swing_chain(out_path, donor_path, costume_bone_names, verbose=True, *, donor_environment=None):
     """Insert donor-only deeper swing segments back into the chain by fixing each
     costume bone's child / childIndex to match the donor's topology. Returns the
     number of links repaired (0 = chains already agree)."""
@@ -1581,7 +1740,7 @@ def repair_costume_swing_chain(out_path, donor_path, costume_bone_names, verbose
     env = UnityPy.load(out_path)
     objs, id2 = _index(env)
     scripts = _scriptname_map(objs)
-    donor = UnityPy.load(donor_path)
+    donor = donor_environment if donor_environment is not None else UnityPy.load(donor_path)
     do, did = _index(donor)
     d_scripts = _scriptname_map(do)
     names = {n for n in costume_bone_names if n}
@@ -1740,7 +1899,7 @@ def repair_costume_swing_chain(out_path, donor_path, costume_bone_names, verbose
 # donor collider's radius / offset / sibling capsule link onto the wearer's same-named
 # collider, remapping the sibling to the wearer's collider of that name. Body identity
 # is unaffected (the wearer keeps its head/face; the body was already the donor's).
-def adopt_donor_body_colliders(out_path, donor_path, verbose=True):
+def adopt_donor_body_colliders(out_path, donor_path, verbose=True, *, donor_environment=None):
     """Copy each donor body collider's geometry + capsule sibling onto the wearer's
     same-named collider so the transplanted outfit collides with the body it was
     authored for. Returns the number of colliders updated."""
@@ -1750,7 +1909,7 @@ def adopt_donor_body_colliders(out_path, donor_path, verbose=True):
     env = UnityPy.load(out_path)
     objs, id2 = _index(env)
     scripts = _scriptname_map(objs)
-    donor = UnityPy.load(donor_path)
+    donor = donor_environment if donor_environment is not None else UnityPy.load(donor_path)
     do, did = _index(donor)
     d_scripts = _scriptname_map(do)
 
@@ -1776,6 +1935,11 @@ def adopt_donor_body_colliders(out_path, donor_path, verbose=True):
             if nm:
                 out_idx_of[nm] = i
 
+    # Donor assets often serialize a null runtime sibling PPtr plus the authored
+    # siblingIndex. Resolve that index in the donor manager before rebinding it;
+    # treating the null PPtr as "no capsule" drops every link on those assets.
+    donor_manager = _find_swingbone_manager(do, d_scripts)
+    donor_colliders = donor_manager.read_typetree().get("colliders", []) if donor_manager else []
     # donor: name -> (radius, offset, sibling collider name)
     donor_cfg = {}
     for o in do:
@@ -1789,6 +1953,10 @@ def adopt_donor_body_colliders(out_path, donor_path, verbose=True):
                 sco = did.get(sp)
                 sib = collider_name(did, sco) if sco and sco.type.name == "MonoBehaviour" else \
                     go_name(did, did.get(sp).read_typetree().get("m_GameObject", {}).get("m_PathID")) if sp in did else None
+            elif type(tt.get("siblingIndex")) is int and 0 <= tt["siblingIndex"] < len(donor_colliders):
+                sibling = did.get(donor_colliders[tt["siblingIndex"]].get("m_PathID"))
+                if sibling is not None and sibling.path_id != o.path_id:
+                    sib = collider_name(did, sibling)
             donor_cfg[nm] = (tt.get("radius"), tt.get("offset"), sib)
 
     n = 0
@@ -1809,8 +1977,11 @@ def adopt_donor_body_colliders(out_path, donor_path, verbose=True):
             want_pid = out_col[sib].path_id if (sib and sib in out_col) else 0
             if tt.get("sibling", {}).get("m_PathID", 0) != want_pid:
                 tt["sibling"] = {"m_FileID": 0, "m_PathID": want_pid}
-                if "siblingIndex" in tt:
-                    tt["siblingIndex"] = out_idx_of.get(sib, -1)
+                changed = True
+        if "siblingIndex" in tt:
+            want_index = out_idx_of.get(sib, -1)
+            if tt["siblingIndex"] != want_index:
+                tt["siblingIndex"] = want_index
                 changed = True
         if changed:
             o.save_typetree(tt)
@@ -1833,7 +2004,7 @@ def transplant(donor_path, target_path, out_path, verbose=True,
                preserve_physics=False, realign=True, restore_collision=True,
                worldspace=True, fix_nodescaling=True, mask_handling="auto",
                costume_physics="donor", sync_textures=True,
-               scale_swing_physics=True):
+               scale_swing_physics=True, physics_provenance=None):
     def log(*a):
         if verbose:
             print(*a)
@@ -1867,12 +2038,11 @@ def transplant(donor_path, target_path, out_path, verbose=True,
     d_smr_tt = d_smr.read_typetree()
     d_bone_names = [_transform_goname(did, b["m_PathID"]) for b in d_smr_tt["m_Bones"]]
     d_mesh_obj, d_mesh_tt = _mesh_by_pid(did, d_smr_tt["m_Mesh"]["m_PathID"])
-    d_mesh_name = d_mesh_tt.get("m_Name")
 
     # ---- target body renderer / mesh ----
     t_smr = _body_smr(to)
     t_smr_tt = t_smr.read_typetree()
-    t_mesh_obj = _mesh_name_pid(to, d_mesh_name) or _mesh_by_pid(tid, t_smr_tt["m_Mesh"]["m_PathID"])[0]
+    t_mesh_obj = _mesh_by_pid(tid, t_smr_tt["m_Mesh"]["m_PathID"])[0]
 
     name2tf = _name2transform(tid)
     native_target_bones = set(name2tf)   # before any appendage injection
@@ -2023,13 +2193,17 @@ def transplant(donor_path, target_path, out_path, verbose=True,
         costume_dyn = [n for n in dict.fromkeys(d_bone_names)
                        if n is not None and not _is_body_identity_bone(n)]
         sync_costume_swing_physics(donor, target, costume_dyn,
-                                   restore_collision=restore_collision, log=log)
+                                   restore_collision=restore_collision, log=log,
+                                   # New ObjectReaders still read their template
+                                   # bytes until reopen. Sync only the native
+                                   # shared swings captured before injection.
+                                   target_objects=to)
 
     # ---- write ----
     bf, _ = _serialized_file(target)
     bf.mark_changed()
-    with open(out_path, "wb") as f:
-        f.write(bf.save(packer="original"))
+    from transplant_bundle_io import write_working_bundle, finish_working_bundle
+    output_packer = write_working_bundle(bf, out_path)
 
     # ---- 6) bake the grafted body mesh into world space (re-read so it reflects the
     #         graft; needed so SwingBone-driven pieces like the ribbon render in the
@@ -2064,26 +2238,78 @@ def transplant(donor_path, target_path, out_path, verbose=True,
     #          1-segment wearer): re-insert the donor's lower segments so they
     #          simulate instead of staying rigid (legs would otherwise clip through). ----
     if costume_physics == "donor" and costume_dyn:
-        repair_costume_swing_chain(out_path, donor_path, costume_dyn, verbose=verbose)
+        repair_costume_swing_chain(out_path, donor_path, costume_dyn, verbose=verbose,
+                                  donor_environment=donor)
 
     # ---- 7a2) the grafted body is the donor's, so adopt the donor's body colliders
     #           (geometry + capsule links) onto the wearer's same-named colliders. Fixes
     #           one-sided skirt clipping where the wearer's leg capsule chain differs from
     #           what the donor outfit was authored for. Positions already match (realign). ----
-    adopt_donor_body_colliders(out_path, donor_path, verbose=verbose)
+    adopt_donor_body_colliders(out_path, donor_path, verbose=verbose, donor_environment=donor)
 
     # ---- 7b) if the target scales the whole body (e.g. the Rina board's Move~0.927),
     #          rescale the donor's swing-physics lengths so the grafted skirt/ribbon/
     #          wing/tail keeps its proportions instead of splaying on the smaller body.
     #          No-op on a standard target (scales match). Mesh untouched -> load-safe. ----
     if scale_swing_physics and costume_physics == "donor" and costume_dyn:
-        scale_costume_swing_lengths(out_path, donor_path, costume_dyn, verbose=verbose)
+        scale_costume_swing_lengths(out_path, donor_path, costume_dyn, verbose=verbose,
+                                   donor_environment=donor)
+    if preserve_physics:
+        repair_transplant_physics(out_path, donor_path, target_path,
+                                  costume_dyn if costume_physics == "donor" else (),
+                                  restore_collision=restore_collision, verbose=verbose,
+                                  provenance=physics_provenance, donor_environment=donor)
 
     # ---- 8) warn (read-only) if the result blows past the runtime combine limits
     check_combine_limits(out_path, verbose=verbose)
 
+    finish_working_bundle(out_path, output_packer)
     log(f"[done] wrote {out_path}")
     return out_path
+
+
+def physics_graph_issues(objs, id2):
+    """Validate typed endpoints and both manager arrays, not only nonzero IDs."""
+    scripts = _scriptname_map(objs)
+    def cls(obj):
+        return scripts.get(obj.read_typetree().get("m_Script", {}).get("m_PathID")) if obj and obj.type.name == "MonoBehaviour" else None
+    def resolve(pointer):
+        return id2.get(pointer.get("m_PathID")) if isinstance(pointer, dict) and pointer.get("m_FileID", 0) == 0 else None
+    issues = []
+    for manager in (obj for obj in objs if cls(obj) == "SwingBoneManager"):
+        tree = manager.read_typetree()
+        members = tree.get("bones", []) + tree.get("lodBones", [])
+        colliders = tree.get("colliders", [])
+        for pointer in members:
+            bone = resolve(pointer)
+            if cls(bone) != "SwingBone":
+                issues.append("manager bone reference")
+                continue
+            data = bone.read_typetree()
+            child = resolve(data.get("child"))
+            if child is None or child.type.name != "Transform":
+                issues.append("SwingBone child Transform")
+            sibling = data.get("sibling", {})
+            if sibling.get("m_PathID") and cls(resolve(sibling)) != "SwingBone":
+                issues.append("SwingBone sibling component")
+            for field in ("parentIndex", "childIndex", "siblingIndex"):
+                if type(data.get(field)) is int and data[field] >= len(members):
+                    issues.append("SwingBone " + field)
+            for collider in data.get("colliders", []):
+                if cls(resolve(collider)) != "SwingCollider":
+                    issues.append("SwingBone collider component")
+        for pointer in colliders:
+            collider = resolve(pointer)
+            if cls(collider) != "SwingCollider":
+                issues.append("manager collider reference")
+                continue
+            data = collider.read_typetree()
+            sibling = data.get("sibling", {})
+            if sibling.get("m_PathID") and cls(resolve(sibling)) != "SwingCollider":
+                issues.append("SwingCollider sibling component")
+            if type(data.get("siblingIndex")) is int and data["siblingIndex"] >= len(colliders):
+                issues.append("SwingCollider siblingIndex")
+    return issues
 
 
 def validate(out_path, verbose=True):
@@ -2133,6 +2359,7 @@ def validate(out_path, verbose=True):
                     pid = t.get(key, {}).get("m_PathID", 0)
                     if pid and pid not in id2:
                         dangling += 1
+    dangling += len(physics_graph_issues(objs, id2))
     if verbose:
         print(f"[validate] dangling references: {dangling}")
     return dangling == 0

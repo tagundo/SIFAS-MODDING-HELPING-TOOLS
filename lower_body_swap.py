@@ -36,6 +36,18 @@ import os, sys, json, math, struct, argparse, traceback
 # --------------------------------------------------------------------------- #
 #  Lazy / optional dependencies                                               #
 # --------------------------------------------------------------------------- #
+def _source_walk(root):
+    # Keep a copied standalone script usable without the optional web UI.
+    try:
+        from webtools.core.viewer_cache import source_walk
+    except ModuleNotFoundError as error:
+        if error.name not in ("webtools", "webtools.core", "webtools.core.viewer_cache"):
+            raise
+        import os
+        return os.walk(root)
+    return source_walk(root)
+
+
 def _require(mod, pipname=None):
     try:
         return __import__(mod)
@@ -287,8 +299,8 @@ WAIST = 0.92            # world Y near the top of the hips; default band top
 #   0.00  발바닥 / 바닥       sole / floor
 #
 # A replaced band is [cut_low, cut_high].  cut_low = bottom of the swap,
-# cut_high = top.  Example: cut_low 0.50, cut_high 0.96  ->  swap from the
-# knee up to just below the waist (the classic "11-shape thigh" fix).
+# cut_high = top.  Example: cut_low 0.50, cut_high 0.92  ->  swap from the
+# knee up to the top of the pelvis (the classic "11-shape thigh" fix).
 # SIFAS legs are vertex-coincident from ~0.40 to ~0.80, so a cut placed there
 # joins seamlessly; the graft auto-snaps cut_low to the best ring near it.
 # A "cut" preset is just a named (cut_low, cut_high) pair.  hip_fix only
@@ -296,7 +308,7 @@ WAIST = 0.92            # world Y near the top of the hips; default band top
 # ---------------------------------------------------------------------------
 # (cut_low, cut_high) in the rest-pose Y units of the chart above.
 CUT_PRESETS = {
- "hip_fix":     (0.500, 0.96),   # knee(0.50) -> just below waist(0.96).
+ "hip_fix":     (0.500, 0.92),   # knee(0.50) -> top of pelvis(0.92).
                                  #  RECOMMENDED: join at the knee (a clean
                                  #  vertex-coincident ring), graft thigh+hip+
                                  #  buttocks up to the waist.  The graft also
@@ -351,33 +363,28 @@ def _chan_locs(tt):
 
 class BodyMesh:
     """Decoded body skinned mesh + its renderer / material / textures."""
-    def __init__(self, env, path):
+    def __init__(self, env, path, renderer=None):
         self.env = env; self.path = path
         objs = list(env.objects); self.by_pid = {o.path_id: o for o in objs}
-        self.mesh_obj = None; self.tt = None
-        # body mesh = the one named "Body"; fall back to largest skinned mesh
-        best = None
-        for o in objs:
-            if o.type.name == "Mesh":
-                t = o.read_typetree()
-                if t.get("m_Name") == "Body":
-                    self.mesh_obj = o; self.tt = t
-                vc = t.get("m_VertexData", {}).get("m_VertexCount", 0)
-                if best is None or vc > best[0]:
-                    best = (vc, o, t)
-        if self.tt is None and best:
-            _, self.mesh_obj, self.tt = best
-        if self.tt is None:
+        self.mesh_obj = self.tt = self.smr_obj = self.smr = None
+        if renderer is not None:
+            selected = self.by_pid.get(int(renderer))
+            if selected is None or selected.type.name != "SkinnedMeshRenderer":
+                raise ValueError("Choose a valid skinned mesh.")
+        else:
+            from graft_game_compat import canonical_body_smr
+            selected = canonical_body_smr(objs)
+        if selected is None:
             raise ValueError(_tr("no body mesh found in %s") % os.path.basename(path))
-        # renderer that uses this mesh
-        self.smr_obj = self.smr = None
-        for o in objs:
-            if o.type.name == "SkinnedMeshRenderer":
-                d = o.read_typetree()
-                if d.get("m_Mesh", {}).get("m_PathID") == self.mesh_obj.path_id:
-                    self.smr_obj = o; self.smr = d; break
-        if self.smr is None:
-            raise ValueError(_tr("no body mesh found in %s") % os.path.basename(path))
+        # Detached originals may retain the name Body and a different renderer
+        # can still use a shared original. Follow the actual Body GameObject,
+        # rather than selecting whichever Mesh happened to serialize last.
+        self.smr_obj, self.smr = selected, selected.read_typetree()
+        pointer = self.smr.get("m_Mesh", {})
+        self.mesh_obj = self.by_pid.get(pointer.get("m_PathID")) if pointer.get("m_FileID", 0) == 0 else None
+        if self.mesh_obj is None or self.mesh_obj.type.name != "Mesh" or self.mesh_obj.assets_file is not selected.assets_file:
+            raise ValueError("The selected renderer has no local mesh.")
+        self.tt = self.mesh_obj.read_typetree()
         # bone index -> name
         tmap = {o.path_id: o.read_typetree() for o in objs if o.type.name == "Transform"}
         gname = {o.path_id: o.read_typetree().get("m_Name")
@@ -398,6 +405,7 @@ class BodyMesh:
 
     def _decode(self):
         import numpy as np
+        import costume_part_transplant as cpt
         tt = self.tt
         n, st, off, order = _layout(tt)
         data = bytes(tt["m_VertexData"]["m_DataSize"])
@@ -408,26 +416,21 @@ class BodyMesh:
         self.recs = {s: [data[off[s]+i*st[s]: off[s]+i*st[s]+st[s]] for i in range(n)]
                      for s in order}
         uv_s, uv_o = _uv_channel(tt)
-        b0, s0 = off[0], st[0]
         self.uv_s, self.uv_o = uv_s, uv_o
-        ub, us = off[uv_s], st[uv_s]
-        b2, s2 = off[2], st[2]
-        pos = np.zeros((n,3), np.float32); uv = np.zeros((n,2), np.float32)
-        bw  = np.zeros((n,4), np.float32); bi = np.zeros((n,4), np.int32)
-        for i in range(n):
-            pos[i] = struct.unpack_from('<3f', data, b0+i*s0)
-            uv[i]  = struct.unpack_from('<2f', data, ub+i*us+uv_o)
-            bw[i]  = struct.unpack_from('<4f', data, b2+i*s2)
-            bi[i]  = struct.unpack_from('<4i', data, b2+i*s2+16)
+        _, channels, stride, start, _ = cpt.stream_layout(tt)
+        u8 = np.frombuffer(data, np.uint8)
+        pos = cpt.read_attr(u8, 0, channels, stride, start, n)
+        uv = cpt.read_attr(u8, 4, channels, stride, start, n)
+        bw, bi = cpt.get_skin(u8, tt, channels, stride, start, n)
+        if pos is None or uv is None or bw is None:
+            raise ValueError("The selected body needs positions, UVs and skin weights.")
         self.pos, self.uv, self.bw, self.bi = pos, uv, bw, bi
 
     def tris(self):
         import numpy as np
-        tt = self.tt
-        ib = bytes(tt["m_IndexBuffer"])
-        cnt = tt["m_SubMeshes"][0]["indexCount"]
-        fmt = tt.get("m_IndexFormat", 0)
-        return np.frombuffer(ib, '<u2' if fmt == 0 else '<u4', cnt).reshape(-1,3).astype(np.int64)
+        import costume_part_transplant as cpt
+        groups = cpt.submesh_triangles(self.tt)
+        return np.concatenate(groups) if groups else np.empty((0, 3), np.int64)
 
     def dom_names(self):
         import numpy as np
@@ -625,17 +628,150 @@ def _open_cap(pos, tris, dom_names, lift, edge_front=0.0, edge_back=0.0,
 # --------------------------------------------------------------------------- #
 #  Core graft                                                                  #
 # --------------------------------------------------------------------------- #
+def _band_faces(positions, triangles, cut_low, cut_high, boundary):
+    """Use complementary face rules instead of discarding both seam surfaces.
+
+    A donor face touching the band supplies its complete original geometry.
+    A wearer face is removed only when it is wholly inside the band. Keeping
+    straddling wearer faces makes the boundary overlap rather than leave a hole
+    when the two costumes have different triangle layouts. UVs/skin stay exact.
+    """
+    import numpy as np
+    heights = np.asarray(positions)[triangles, 1]
+    if boundary == "inside":
+        return (heights.min(axis=1) >= cut_low) & (heights.max(axis=1) <= cut_high)
+    if boundary == "intersect":
+        return (heights.max(axis=1) >= cut_low) & (heights.min(axis=1) <= cut_high)
+    raise ValueError("Choose donor intersection or wearer interior selection.")
+
+
+def band_selection(body, cut_low, cut_high, region="lower", exclude_accessories=True,
+                   selection_scope="skin", *, boundary="intersect"):
+    """Boundary-safe face selection shared by donor preview and export.
+
+    Donor previews use ``intersect``; wearer removal explicitly uses ``inside``.
+    Islands are assessed inside the requested band. The largest island of an
+    entire costume can be its upper torso, with no legs at all.
+    """
+    import numpy as np
+    tris = body.tris()
+    names = body.dom_names()
+    anatomy = np.isin(names, list(ANATOMY))
+    region_mask = np.isin(names, list(REGIONS.get(region, LOWER)))
+    positions = body.pos
+    # Use the same effective saved transforms as the rigged viewer.
+    from webtools.core import model_edits
+    import costume_part_transplant as cpt
+    with open(body.path, "rb") as source:
+        original = source.read()
+    info = model_edits._inspect(original)
+    worlds = model_edits._worlds({key: model_edits._matrix(value) for key, value in info["effective"].items()}, info["parents"])
+    file_ordinal = info["file_indices"].get(id(body.mesh_obj.assets_file))
+    # _inspect owns a separate Unity environment; asset ordinals are stable.
+    file_ordinal = list(dict.fromkeys(id(o.assets_file) for o in body.env.objects)).index(id(body.mesh_obj.assets_file))
+    posed = np.zeros_like(positions, dtype=float)
+    homogeneous = np.column_stack([positions, np.ones(len(positions))])
+    bindposes = body.tt.get("m_BindPose", [])
+    for index, pointer in enumerate(body.smr.get("m_Bones", [])):
+        matrix = worlds.get((file_ordinal, pointer.get("m_PathID")))
+        if matrix is None or index >= len(bindposes): continue
+        weights = np.where(body.bi == index, body.bw, 0).sum(axis=1)
+        posed += (homogeneous @ (matrix @ cpt.mat_from(bindposes[index])).T)[:, :3] * weights[:, None]
+    if len(bindposes): positions = posed
+    selected = _band_faces(positions, tris, cut_low, cut_high, boundary)
+    if selection_scope == "skin":
+        selected &= anatomy[tris].all(axis=1) & (region_mask[tris].sum(axis=1) >= 2)
+        if exclude_accessories and np.any(selected):
+            components = _components(body.pos, tris, body.n)
+            # Keep all substantial selected anatomical islands (both legs can
+            # be disconnected). Tiny isolated jewellery remains excluded.
+            scores = {}
+            for face in tris[selected]:
+                component = int(components[face[0]])
+                scores[component] = scores.get(component, 0) + 1
+            threshold = max(1, max(scores.values()) * .04)
+            keep = [key for key, count in scores.items() if count >= threshold]
+            selected &= np.isin(components[tris[:, 0]], keep)
+    elif selection_scope != "mesh":
+        raise ValueError("Choose body skin or the selected whole mesh.")
+    return selected, positions
+
+
+def _graft_materials(target_path, donor_path, out_path, cut_low, cut_high, region,
+                     exclude_accessories, selection_scope, donor_renderer, target_renderer,
+                     dry_run, log, physics_provenance=None, uv_placement=None):
+    """Keep the selected skin and physics, then bake the game body material."""
+    import copy
+    import tempfile
+    import numpy as np
+    import costume_part_transplant as cpt
+    up = _require_unitypy()
+    target = BodyMesh(up.load(target_path), target_path, target_renderer)
+    donor = BodyMesh(up.load(donor_path), donor_path, donor_renderer)
+    drop, _ = band_selection(target, cut_low, cut_high, region, exclude_accessories, selection_scope,
+                             boundary="inside")
+    take, _ = band_selection(donor, cut_low, cut_high, region, exclude_accessories, selection_scope)
+    if not np.any(take):
+        raise ValueError("No donor triangles are selected in this band. Choose a wider band or select Whole mesh to include clothing/accessories.")
+    log("  band %.3f–%.3f: target remove %d triangles; donor insert %d triangles (%s)" %
+        (cut_low, cut_high, int(drop.sum()), int(take.sum()), selection_scope))
+    log("  target drop: %d tris   donor take: %d tris" % (int(drop.sum()), int(take.sum())))
+    if dry_run: return None
+    groups = cpt.submesh_triangles(target.tt)
+    width = 2 if target.tt.get("m_IndexFormat", 0) == 0 else 4
+    data = bytearray(); offset = 0
+    for sub, faces in zip(target.tt["m_SubMeshes"], groups):
+        kept = faces[~drop[offset:offset + len(faces)]]
+        offset += len(faces)
+        sub.update(firstByte=len(data), indexCount=int(kept.size), baseVertex=0,
+                   firstVertex=0, vertexCount=target.n)
+        data.extend(kept.astype("<u2" if width == 2 else "<u4").tobytes())
+    target.tt["m_IndexBuffer"] = bytes(data)
+    from graft_game_compat import save_isolated_mesh
+    target.mesh_obj = save_isolated_mesh(target.env, target.smr_obj, target.mesh_obj, target.tt)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    from transplant_bundle_io import write_working_bundle, finish_working_bundle, original_packer
+    output_packer = original_packer(target.env.file)
+    with tempfile.TemporaryDirectory(prefix="lower-graft-") as temporary:
+        removed = os.path.join(temporary, "wearer.unity")
+        write_working_bundle(target.env.file, removed)
+        cpt.transplant_part(donor_path, removed, out_path,
+            triangle_indices=np.flatnonzero(take), new_submesh="atlas", reuse_empty_uv=False,
+            uv_placement=uv_placement,
+            donor_renderer=donor.smr_obj.path_id, target_renderer=target.smr_obj.path_id,
+            worldspace=False, fix_nodescaling=False, verbose=False,
+            physics_provenance=physics_provenance, log_callback=log)
+    finish_working_bundle(out_path, output_packer)
+    log("  wearer and donor textures baked into the original body material; one game-compatible submesh")
+    return out_path
+
+
 def graft_one(target_path, donor_path, out_path, cut_low=-INF, cut_high=INF,
               region="lower", weld=True, open_cap_lift=0.0, open_cap_edge=0.0,
               open_cap_edge_front=None, open_cap_edge_back=None,
               open_cap_edge_left=None, open_cap_edge_right=None,
               exclude_accessories=True, merge_rim=True, mipmaps=True,
-              dry_run=False, log=print):
+              dry_run=False, log=print, selection_scope="skin", donor_renderer=None,
+              target_renderer=None, preserve_materials=True, physics_provenance=None,
+              uv_placement=None):
     """Graft donor body skin in the band [cut_low, cut_high] (world Y) onto the
     target.  `region` ("lower" / "lower_belly" / "central") bounds which bones
-    may be replaced so arms/head are never touched.  When `weld` is on, cut_low
-    is snapped to the nearest vertex-coincident ring so the seam lines up
-    exactly (no flaps/gap)."""
+    may be replaced so arms/head are never touched. Default grafts retain wearer
+    faces crossing the cut and include crossing donor faces, so different
+    triangle layouts meet with a small overlap while keeping skin weights.
+    Source textures and remapped UVs share the original game Body material and
+    one submesh. The legacy atlas/cap mode can additionally snap its
+    lower cut to a coincident vertex ring when ``weld`` is enabled."""
+    from graft_uv_reuse import UV_PLACEMENTS
+
+    if uv_placement is not None and (not isinstance(uv_placement, str) or
+                                     uv_placement not in UV_PLACEMENTS):
+        raise ValueError("Choose a supported UV placement strategy.")
+    game_materials = preserve_materials and not any((open_cap_lift, open_cap_edge, open_cap_edge_front,
+                                                     open_cap_edge_back, open_cap_edge_left, open_cap_edge_right))
+    if not game_materials and uv_placement not in (None, "atlas"):
+        raise ValueError("UV reuse requires the game-compatible material mode without Open Cap adjustments.")
+
     import numpy as np
     from PIL import Image
     from UnityPy.enums import TextureFormat
@@ -644,6 +780,11 @@ def graft_one(target_path, donor_path, out_path, cut_low=-INF, cut_high=INF,
     # if the output is a folder, write into it using the target's filename
     if os.path.isdir(out_path):
         out_path = os.path.join(out_path, os.path.basename(target_path))
+
+    if game_materials:
+        return _graft_materials(target_path, donor_path, out_path, cut_low, cut_high, region,
+            exclude_accessories, selection_scope, donor_renderer, target_renderer, dry_run, log,
+            physics_provenance=physics_provenance, uv_placement=uv_placement)
 
     bones = REGIONS.get(region, LOWER)
     T = BodyMesh(up.load(target_path), target_path)
@@ -671,7 +812,6 @@ def graft_one(target_path, donor_path, out_path, cut_low=-INF, cut_high=INF,
             % (cut_low, snapped, frac*100))
         cut_low = snapped
 
-    cyT = T.pos[trisT, 1].mean(1); cyD = D.pos[trisD, 1].mean(1)
     regT = regTv; regD = regDv
 
     # TARGET: only cut into BODY-SKIN connected components, never costume pieces
@@ -725,8 +865,8 @@ def graft_one(target_path, donor_path, out_path, cut_low=-INF, cut_high=INF,
     if capset:
         capT[list(capset)] = True
 
-    bandT = (cyT >= cut_low) & (cyT <= cut_high)
-    bandD = (cyD >= cut_low) & (cyD <= cut_high)
+    bandT = _band_faces(T.pos, trisT, cut_low, cut_high, "inside")
+    bandD = _band_faces(D.pos, trisD, cut_low, cut_high, "intersect")
     tdrop = (regT[trisT].sum(1) >= 2) & bandT & skinT[trisT].all(1) & (~capT[trisT].any(1))
     keepT = trisT[~tdrop]
     ttake = (regD[trisD].sum(1) >= 2) & skinD[trisD].all(1) & bandD
@@ -943,7 +1083,7 @@ def graft_one(target_path, donor_path, out_path, cut_low=-INF, cut_high=INF,
 #  Batch                                                                       #
 # --------------------------------------------------------------------------- #
 def iter_bundles(folder):
-    for root, _dirs, files in os.walk(folder):
+    for root, _dirs, files in _source_walk(folder):
         for fn in files:
             if fn.lower().endswith((".meta", ".png", ".txt", ".zip")):
                 continue
